@@ -267,6 +267,56 @@ final class TimelineCanvas: NSView {
                                        owner: self))
     }
 
+    // MARK: Accessibility
+
+    /// MOGA: la línea de tiempo se dibuja entera en esta vista, así que el lector de pantalla no veía los clips:
+    /// se le dan uno a uno, con su nombre, su pista y sus tiempos.
+    override func accessibilityChildren() -> [Any]? {
+        let p = model.project
+        var out: [Any] = []
+        for c in p.clips {
+            guard let r = rect(for: c), r.width > 1, r.height > 1 else { continue }
+            let kind: TrackKind = p.videoTracks.contains { $0.id == c.trackID } ? .video : .audio
+            let track = p.trackIndex(c.trackID, kind: kind).map { "\(kind == .video ? "V" : "A")\($0 + 1)" } ?? ""
+            out.append(TimelineClipElement(host: self, name: p.name(of: c),
+                                          detail: "\(Self.clock(c.start)) to \(Self.clock(c.end)), \(track)",
+                                          rect: r) { [weak self] in
+                self?.model.selection = [c.id]
+            })
+        }
+        return out
+    }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Timeline" }
+
+    /// MOGA: con el foco en la línea de tiempo, Tab y ⇧Tab recorren los clips. Las flechas son del cabezal
+    /// (las tienen los atajos globales), así que el recorrido va con el tabulador.
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 48 {   // Tab
+            selectNextClip(backwards: event.modifierFlags.contains(.shift))
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    /// El clip siguiente o anterior en el tiempo (por su principio), y lo deja elegido.
+    private func selectNextClip(backwards: Bool) {
+        let clips = model.project.clips.sorted { $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start }
+        guard !clips.isEmpty else { return }
+        let current = model.selection.compactMap { id in clips.firstIndex { $0.id == id } }
+        let from = current.min() ?? (backwards ? clips.count : -1)
+        let next = backwards ? (from - 1) : (from + 1)
+        guard next >= 0, next < clips.count else { return }
+        model.selection = [clips[next].id]
+    }
+
+    /// "1:23", como lo muestra el regla.
+    static func clock(_ t: Double) -> String {
+        let s = max(0, Int(t.rounded()))
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
     // MARK: Geometry
 
     private var pps: CGFloat { view.pps }

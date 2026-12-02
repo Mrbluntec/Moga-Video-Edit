@@ -185,10 +185,11 @@ enum Theme {
         // audio green, text plum, solids ochre.
         static func clipType(_ kind: ClipKind) -> NSColor {
             switch kind {
-            case .video, .image: return NSColor(hex: 0x3A5A80)
-            case .audio: return NSColor(hex: 0x2F6A47)
-            case .text: return NSColor(hex: 0x664675)
-            case .solid: return NSColor(hex: 0x7A6428)
+            // MOGA: los de la marca (morado, lima y el acento), no los de Premiere.
+            case .video, .image: return NSColor(hex: 0x53337E)
+            case .audio: return NSColor(hex: 0x9AC31C)
+            case .text: return NSColor(hex: 0x8A6FB0)
+            case .solid: return NSColor(hex: 0xFF4A1C)
             }
         }
     }

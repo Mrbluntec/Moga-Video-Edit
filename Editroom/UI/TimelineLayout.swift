@@ -62,6 +62,36 @@ struct TimelineLayout {
     }
 }
 
+/// MOGA: un clip de la línea de tiempo para el lector de pantalla. La línea se dibuja entera en una sola vista,
+/// así que sin esto el lector no encontraba nada: cada clip sale como un botón con su nombre y su sitio.
+final class TimelineClipElement: NSAccessibilityElement {
+    private let clipName: String
+    private let clipDetail: String
+    private let clipRect: NSRect
+    private let host: NSView
+    private let onPress: () -> Void
+
+    init(host: NSView, name: String, detail: String, rect: NSRect, press: @escaping () -> Void) {
+        self.clipName = name
+        self.clipDetail = detail
+        self.clipRect = rect
+        self.host = host
+        self.onPress = press
+        super.init()
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { clipName }
+    override func accessibilityValue() -> Any? { clipDetail }
+    override func accessibilityHelp() -> String? { "Select the clip" }
+    override func accessibilityChildren() -> [Any]? { nil }
+    override func accessibilityPerformPress() -> Bool { onPress(); return true }
+
+    /// El lector de pantalla la quiere en coordenadas de pantalla, no en las de la vista.
+    override func accessibilityFrame() -> NSRect { host.convert(clipRect, to: nil) }
+}
+
 /// NSMenuItem that runs a closure.
 final class ActionItem: NSMenuItem {
     private let handler: () -> Void

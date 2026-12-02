@@ -278,6 +278,10 @@ struct EffectsPanel: View {
             ("Levels", "slider.horizontal.3", "Black, white and midtone points.", true, { $0.levels = $0.levels ?? LevelsAdjust() }),
             ("Mask", "circle.square", "Keep or hide a shape of the picture.", false, { $0.mask = $0.mask ?? ClipMask() }),
             ("Green Screen", "person.crop.rectangle", "Key out a green or blue screen.", false, { $0.greenScreen = $0.greenScreen ?? ChromaKey() }),
+            // MOGA: las que el motor ya sabía dibujar y aquí no se ofrecían.
+            ("Vector Masks", "square.dashed", "Cut the picture with a drawn shape.", false, { $0.vectorMasks = ($0.vectorMasks ?? []).isEmpty ? [VectorMask()] : $0.vectorMasks }),
+            ("Drop Shadow", "shadow", "A soft shadow under the picture.", false, { $0.dropShadow = $0.dropShadow ?? TextShadow() }),
+            ("Blend", "circle.lefthalf.filled", "Mix the clip with what is under it.", false, { $0.blend = $0.blend ?? .normal }),
         ]
         for (name, sym, blurb, footageOnly, change) in adjust {
             out.append(Item(id: "ad/\(name)", name: name, group: "Adjust", symbol: sym, blurb: blurb, thumb: nil, run: edit(name, onFootageOnly: footageOnly, change)))

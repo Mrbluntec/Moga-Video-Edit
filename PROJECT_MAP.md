@@ -90,7 +90,7 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 
 **Sin comprobar (no se puede ver en este entorno):** `screencapture` no tiene permiso y el escritorio está tapado por otras aplicaciones, así que **ninguna** de las secciones nuevas se ha visto en pantalla: los botones del tracker, la sección 3D, la de cámara, el arrastre de vértices y de rombos. Se ha comprobado que compilan y que la misma lógica responde por MCP y por píxeles. Tampoco se ha probado exportar con estos sistemas.
 
-**Pendiente de la auditoría (P2/P3):** la línea de tiempo es un `NSView` único sin `accessibilityChildren` ni navegación por teclado (VoiceOver no la ve); el menú Undo no nombra la acción; `Theme.NS.clipType` sigue con los colores de Premiere, fuera de la paleta `moga`; el panel Effects no ofrece Drop Shadow, Vector Masks ni Blend en su carpeta Adjust.
+**Cerrado también de la auditoría:** la línea de tiempo expone cada clip al lector de pantalla (elementos propios, con su nombre, su pista y sus tiempos, y `accessibilityPerformPress` los elige) y con el foco en ella **Tab y ⇧Tab** recorren los clips (las flechas son del cabezal, las tienen los atajos globales); la carpeta Adjust del panel Effects ofrece ya Vector Masks, Drop Shadow y Blend; los colores de tipo de clip son los de la marca (morado, lima y el acento), no los de Premiere. **Queda:** el menú Undo no nombra la acción, y la navegación por teclado de la línea de tiempo (más allá de Tab) no está probada en pantalla.
 
 **Sin suite de pruebas:** un solo target, ningún XCTest, y el arnés `App/SelfTest.swift` va tras `#if MOGA_FULL_SELFTEST`. Las comprobaciones de este mapa son bancos sueltos en `/tmp`, no tests que se ejecuten.
 
