@@ -49,6 +49,8 @@ struct RenderLayer {
     let transform: ClipTransform?
     /// Added effects that are on (nil when there's none, or it's switched off).
     let mask: ClipMask?
+    /// MOGA: máscaras vectoriales encendidas (nil: ninguna).
+    let vectorMasks: [VectorMask]?
     let greenScreen: ChromaKey?
     let dropShadow: TextShadow?
     /// MOGA: efectos espaciales encendidos (nil: ninguno, o apagado).
@@ -79,6 +81,7 @@ struct RenderLayer {
         // Titles and sound have no effects.
         let effects = clip.kind == .video || clip.kind == .image || clip.kind == .solid
         mask = effects ? clip.mask.flatMap { $0.on ? $0 : nil } : nil
+        vectorMasks = effects ? clip.vectorMasks.flatMap { $0.isEmpty ? nil : $0 } : nil
         greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
         // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
         dropShadow = effects ? (mask?.dropShadow ?? clip.dropShadow.flatMap { $0.on ? $0 : nil }) : nil
@@ -152,7 +155,7 @@ struct RenderLayer {
     /// True when this layer is 100% opaque and covers every pixel of `canvas` at time `t`,
     /// allowing the compositor to skip decoding and rendering all layers underneath it.
     func occludesCanvas(at t: Double, opacity: Double) -> Bool {
-        guard fillsCanvas, opacity >= 0.999, blend == nil, mask == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil,
+        guard fillsCanvas, opacity >= 0.999, blend == nil, mask == nil, vectorMasks == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil,
               abs(rotation(at: t)) < 1e-6 else {
             return false
         }
@@ -396,6 +399,8 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             // Green screen, then the mask, on the clip's own picture (before Transform, so the mask goes with it).
             if let key = layer.greenScreen { image = ClipEffects.key(image, key) }
             if let mask = layer.mask { image = ClipEffects.mask(image, mask, canvas: size) }
+            // MOGA: las máscaras vectoriales, también sobre el dibujo propio del clip (antes de Transform).
+            if let masks = layer.vectorMasks { image = VectorMaskRenderer.apply(image, masks, canvas: size) }
             // MOGA: efectos espaciales sobre la imagen propia del clip, antes de Transform (viajan con él).
             if let fx = layer.stylize { image = StylizeEffects.apply(image, fx, time: t) }
             if let list = layer.fxList(at: t) { image = FXLibrary.apply(list, to: image, time: t) }

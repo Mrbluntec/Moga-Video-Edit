@@ -180,6 +180,8 @@ struct Clip: Identifiable, Codable, Hashable {
     var captioned: Bool?
     /// Effects added to a video, photo or solid (Add effect in the Inspector); nil until added.
     var mask: ClipMask?
+    /// MOGA: máscaras vectoriales (caminos de Bézier sobre el dibujo del clip, con modos de combinación); nil: ninguna.
+    var vectorMasks: [VectorMask]?
     var greenScreen: ChromaKey?
     var dropShadow: TextShadow?
     var hueSaturation: HueSaturation?

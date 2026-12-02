@@ -1,0 +1,251 @@
+import Foundation
+/// MOGA: máscara vectorial (de las máscaras de Deathcore Desktop: un camino de Bézier sobre el dibujo del clip, con
+/// los modos de combinación de After Effects). El camino va en fracciones del cuadro (0...1, con la y desde arriba),
+/// como el resto del proyecto; el difuminado y el engorde, en puntos de un cuadro de 1080 de alto.
+///
+/// El camino es la verdad del recorte: la forma y sus medidas son la manera de rehacerlo.
+struct VectorMaskVertex: Codable, Hashable {
+    /// El punto, en fracciones del cuadro.
+    var x: Double = 0
+    var y: Double = 0
+    /// Tangente de entrada (relativa al punto): el punto de control del tramo anterior.
+    var inX: Double = 0
+    var inY: Double = 0
+    /// Tangente de salida (relativa al punto): el punto de control del tramo siguiente.
+    var outX: Double = 0
+    var outY: Double = 0
+}
+/// El camino de una máscara: sus vértices y si se cierra (si el último tramo vuelve al primero).
+struct VectorMaskPath: Codable, Hashable {
+    var vertices: [VectorMaskVertex] = []
+    var closed: Bool = true
+    /// Un camino con menos de dos puntos no dibuja nada.
+    var isEmpty: Bool { vertices.count < 2 }
+    /// La caja que encierran los vértices (no las curvas, como en Deathcore).
+    var bounds: (minX: Double, minY: Double, maxX: Double, maxY: Double)? {
+        guard let f = vertices.first else { return nil }
+        var b = (f.x, f.y, f.x, f.y)
+        for v in vertices.dropFirst() {
+            b.0 = min(b.0, v.x); b.1 = min(b.1, v.y); b.2 = max(b.2, v.x); b.3 = max(b.3, v.y)
+        }
+        return b
+    }
+}
+/// Una máscara vectorial sobre el dibujo de un clip.
+struct VectorMask: Codable, Hashable {
+    /// Cómo se combina con las máscaras anteriores del clip (los modos de After Effects).
+    enum Mode: String, Codable, CaseIterable {
+        case add, subtract, intersect, difference
+        var label: String {
+            switch self {
+            case .add: "Add"
+            case .subtract: "Subtract"
+            case .intersect: "Intersect"
+            case .difference: "Difference"
+            }
+        }
+    }
+    /// La forma que puede rehacer el camino.
+    enum Shape: String, Codable, CaseIterable {
+        case rectangle, ellipse, star, polygon
+        var label: String {
+            switch self {
+            case .rectangle: "Rectangle"
+            case .ellipse: "Ellipse"
+            case .star: "Star"
+            case .polygon: "Polygon"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .rectangle: "rectangle"
+            case .ellipse: "circle"
+            case .star: "star"
+            case .polygon: "hexagon"
+            }
+        }
+    }
+    /// La forma que generó el camino (informativo: el camino es la verdad del recorte).
+    var shape: Shape = .rectangle
+    /// El camino que se dibuja.
+    var path: VectorMaskPath = VectorMaskPath()
+    /// El centro de la forma, en fracciones del cuadro (la y desde arriba).
+    var x = 0.5
+    var y = 0.5
+    /// El ancho y el alto de la forma, en fracciones del cuadro.
+    var width = 0.5
+    var height = 0.5
+    /// Las esquinas del rectángulo, 0...1 de su lado corto.
+    var corner = 0.0
+    /// Las puntas de la estrella o los lados del polígono.
+    var points = 5
+    /// El radio interior de la estrella, 0...1 del exterior.
+    var inner = 0.45
+    /// Cómo se combina con las máscaras anteriores.
+    var mode: Mode = .add
+    /// El difuminado del borde, en puntos de un cuadro de 1080 de alto.
+    var feather = 0.0
+    /// El engorde (positivo) o el adelgazamiento (negativo), en los mismos puntos.
+    var expansion = 0.0
+    /// La opacidad de la máscara, 0...1.
+    var opacity = 1.0
+    /// Invertir: lo de dentro se queda fuera.
+    var inverted = false
+    /// El desplazamiento de la máscara sobre el cuadro, en fracciones.
+    var offsetX = 0.0
+    var offsetY = 0.0
+    init(shape: Shape = .rectangle, x: Double = 0.5, y: Double = 0.5, width: Double = 0.5, height: Double = 0.5,
+         corner: Double = 0, points: Int = 5, inner: Double = 0.45, mode: Mode = .add,
+         feather: Double = 0, expansion: Double = 0, opacity: Double = 1, inverted: Bool = false,
+         offsetX: Double = 0, offsetY: Double = 0) {
+        self.shape = shape
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.corner = corner
+        self.points = points
+        self.inner = inner
+        self.mode = mode
+        self.feather = feather
+        self.expansion = expansion
+        self.opacity = opacity
+        self.inverted = inverted
+        self.offsetX = offsetX
+        self.offsetY = offsetY
+        path = VectorMaskPath.generated(shape: shape, x: x, y: y, width: width, height: height,
+                                        corner: corner, points: points, inner: inner)
+    }
+    /// Rehace el camino desde la forma y sus medidas (cambia la forma; borra los puntos movidos a mano).
+    mutating func regenerate() {
+        path = VectorMaskPath.generated(shape: shape, x: x, y: y, width: width, height: height,
+                                        corner: corner, points: points, inner: inner)
+    }
+    /// Tras mover un punto, las medidas siguen al camino (que es la verdad).
+    mutating func syncBounds() {
+        guard let b = path.bounds else { return }
+        x = (b.minX + b.maxX) / 2
+        y = (b.minY + b.maxY) / 2
+        width = max(0.001, b.maxX - b.minX)
+        height = max(0.001, b.maxY - b.minY)
+    }
+}
+/// MOGA: las formas del camino, con la misma geometría que las de Deathcore (`core/graphics/path.cpp`): las
+/// tangentes son relativas a su punto y un camino cerrado se cierra con su propio tramo (una curva, no una recta).
+extension VectorMaskPath {
+    /// Un rectángulo; con `radius` (en fracciones del cuadro) las esquinas son redondeadas.
+    static func rectangle(cx: Double, cy: Double, w: Double, h: Double, radius: Double) -> VectorMaskPath {
+        let x0 = cx - w / 2, y0 = cy - h / 2, x1 = cx + w / 2, y1 = cy + h / 2
+        let r = min(max(radius, 0), min(w, h) / 2)
+        var p = VectorMaskPath()
+        p.closed = true
+        guard r > 0.001 else {
+            p.vertices = [VectorMaskVertex(x: x0, y: y0), VectorMaskVertex(x: x1, y: y0),
+                          VectorMaskVertex(x: x1, y: y1), VectorMaskVertex(x: x0, y: y1)]
+            return p
+        }
+        // Los puntos de tangencia de los arcos (ocho vértices): los lados rectos unen dos de ellos con las tangentes
+        // a cero, y cada arco lleva sus dos tangentes (la constante del arco de círculo).
+        let k = r * 0.5523
+        p.vertices = [
+            VectorMaskVertex(x: x0 + r, y: y0, inX: -k, outX: 0),
+            VectorMaskVertex(x: x1 - r, y: y0, inX: 0, outX: k),
+            VectorMaskVertex(x: x1, y: y0 + r, inY: -k, outY: 0),
+            VectorMaskVertex(x: x1, y: y1 - r, inY: 0, outY: k),
+            VectorMaskVertex(x: x1 - r, y: y1, inX: k, outX: 0),
+            VectorMaskVertex(x: x0 + r, y: y1, inX: 0, outX: -k),
+            VectorMaskVertex(x: x0, y: y1 - r, inY: k, outY: 0),
+            VectorMaskVertex(x: x0, y: y0 + r, inY: 0, outY: -k),
+        ]
+        return p
+    }
+    /// Una elipse (cuatro tramos de Bézier, como la de Qt).
+    static func ellipse(cx: Double, cy: Double, w: Double, h: Double) -> VectorMaskPath {
+        let rx = w / 2, ry = h / 2
+        // La constante del arco de círculo (el cuadrado de 2/3 de la altura del cubo), la misma que usa Qt.
+        let kx = rx * 0.5522847498, ky = ry * 0.5522847498
+        var p = VectorMaskPath()
+        p.closed = true
+        p.vertices = [
+            VectorMaskVertex(x: cx, y: cy - ry, inX: -kx, outX: kx),
+            VectorMaskVertex(x: cx + rx, y: cy, inY: -ky, outY: ky),
+            VectorMaskVertex(x: cx, y: cy + ry, inX: kx, outX: -kx),
+            VectorMaskVertex(x: cx - rx, y: cy, inY: ky, outY: -ky),
+        ]
+        return p
+    }
+    /// Una estrella (los vértices alternan entre el radio exterior y el interior) o un polígono (`inner` >= 1).
+    static func star(cx: Double, cy: Double, w: Double, h: Double, points: Int, inner: Double) -> VectorMaskPath {
+        let n = max(3, points)
+        let star = inner < 0.999
+        let total = star ? n * 2 : n
+        let rx = w / 2, ry = h / 2
+        var p = VectorMaskPath()
+        p.closed = true
+        p.vertices = (0..<total).map { i in
+            let a = -Double.pi / 2 + 2 * Double.pi * Double(i) / Double(total)
+            let r = (star && i % 2 == 1) ? inner : 1.0
+            return VectorMaskVertex(x: cx + cos(a) * rx * r, y: cy + sin(a) * ry * r)
+        }
+        return p
+    }
+    /// El camino de una forma con sus medidas.
+    static func generated(shape: VectorMask.Shape, x: Double, y: Double, width: Double, height: Double,
+                          corner: Double, points: Int, inner: Double) -> VectorMaskPath {
+        switch shape {
+        case .rectangle: return .rectangle(cx: x, cy: y, w: width, h: height, radius: corner * min(width, height) / 2)
+        case .ellipse: return .ellipse(cx: x, cy: y, w: width, h: height)
+        case .star: return .star(cx: x, cy: y, w: width, h: height, points: points, inner: inner)
+        case .polygon: return .star(cx: x, cy: y, w: width, h: height, points: points, inner: 1)
+        }
+    }
+}
+/// MOGA: decodificar campo a campo, para que una máscara guardada antes de que existiera un campo siga abriendo.
+extension VectorMaskVertex {
+    enum CodingKeys: String, CodingKey { case x, y, inX, inY, outX, outY }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = VectorMaskVertex()
+        x = try c.value(.x, d.x)
+        y = try c.value(.y, d.y)
+        inX = try c.value(.inX, d.inX)
+        inY = try c.value(.inY, d.inY)
+        outX = try c.value(.outX, d.outX)
+        outY = try c.value(.outY, d.outY)
+    }
+}
+extension VectorMaskPath {
+    enum CodingKeys: String, CodingKey { case vertices, closed }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = VectorMaskPath()
+        vertices = try c.value(.vertices, d.vertices)
+        closed = try c.value(.closed, d.closed)
+    }
+}
+extension VectorMask {
+    enum CodingKeys: String, CodingKey {
+        case shape, path, x, y, width, height, corner, points, inner
+        case mode, feather, expansion, opacity, inverted, offsetX, offsetY
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = VectorMask()
+        shape = try c.value(.shape, d.shape)
+        path = try c.value(.path, d.path)
+        x = try c.value(.x, d.x)
+        y = try c.value(.y, d.y)
+        width = try c.value(.width, d.width)
+        height = try c.value(.height, d.height)
+        corner = try c.value(.corner, d.corner)
+        points = try c.value(.points, d.points)
+        inner = try c.value(.inner, d.inner)
+        mode = try c.value(.mode, d.mode)
+        feather = try c.value(.feather, d.feather)
+        expansion = try c.value(.expansion, d.expansion)
+        opacity = try c.value(.opacity, d.opacity)
+        inverted = try c.value(.inverted, d.inverted)
+        offsetX = try c.value(.offsetX, d.offsetX)
+        offsetY = try c.value(.offsetY, d.offsetY)
+    }
+}

@@ -626,6 +626,36 @@ struct InspectorView: View {
                 .opacity(m.on ? 1 : 0.5)
             }
         }
+        // MOGA: máscaras vectoriales (caminos de Bézier sobre el dibujo del clip, como las de After Effects).
+        if let c = clips.first(where: { !($0.vectorMasks ?? []).isEmpty }), let list = c.vectorMasks {
+            let have = clips.filter { !($0.vectorMasks ?? []).isEmpty }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Vector Masks", menu: sectionMenu("Vector Masks", source: have.count == 1 ? c : nil, targets: have,
+                                                               apply: { $0.vectorMasks = $1.vectorMasks },
+                                                               resettable: true,
+                                                               reset: { effect(ids) { $0.vectorMasks = nil } },
+                                                               remove: { effect(ids) { $0.vectorMasks = nil } })) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(list.enumerated()), id: \.offset) { i, m in
+                        vectorMaskRows(ids, i, m)
+                    }
+                    Button {
+                        effect(ids) { clip in
+                            var l = clip.vectorMasks ?? []
+                            l.append(VectorMask())
+                            clip.vectorMasks = l
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                            Text("Add mask").font(.system(size: 11.5))
+                        }
+                        .foregroundStyle(Theme.textDim)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
         if let c = clips.first(where: { $0.greenScreen != nil }), let k = c.greenScreen {
             let have = clips.filter { $0.greenScreen != nil }
             let ids = Set(have.map(\.id))
@@ -778,6 +808,7 @@ struct InspectorView: View {
             greenScreen: shown("Green Screen", add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() }),
             voiceIsolation: shown("Voice Isolation", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
             stylize: shown("Stylize", add(targets, lacking: { $0.stylize == nil }) { $0.stylize = Stylize.starter }),
+            vectorMask: shown("Vector Masks", add(targets, lacking: { ($0.vectorMasks ?? []).isEmpty }) { $0.vectorMasks = [VectorMask()] }),
             pastes: [paste("Paste Grade", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
                          c.grade = v.color; c.hueSaturation = v.hueSaturation; c.levels = v.levels },
                      paste("Paste Hue/Saturation", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
@@ -862,6 +893,92 @@ struct InspectorView: View {
         }
     }
 
+    /// MOGA: cambia una máscara vectorial (la número `index`) de cada clip elegido que tenga máscaras.
+    private func vectorMaskEdit(_ ids: Set<UUID>, _ index: Int, live: Bool = true,
+                                _ change: @escaping (inout VectorMask) -> Void) {
+        let body: (inout Clip) -> Void = { clip in
+            guard var list = clip.vectorMasks, index < list.count else { return }
+            change(&list[index])
+            clip.vectorMasks = list
+        }
+        if live { liveEffect(ids, body) } else { effect(ids, body) }
+    }
+    /// MOGA: las filas de una máscara vectorial: su forma, cómo se combina con las anteriores y sus medidas.
+    @ViewBuilder private func vectorMaskRows(_ ids: Set<UUID>, _ index: Int, _ m: VectorMask) -> some View {
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                MenuField(label: m.shape.label) {
+                    ForEach(VectorMask.Shape.allCases, id: \.self) { k in
+                        Button((k == m.shape ? "✓  " : "     ") + k.label) {
+                            vectorMaskEdit(ids, index, live: false) { $0.shape = k; $0.regenerate() }
+                        }
+                    }
+                }
+                MenuField(label: m.mode.label) {
+                    ForEach(VectorMask.Mode.allCases, id: \.self) { md in
+                        Button((md == m.mode ? "✓  " : "     ") + md.label) {
+                            vectorMaskEdit(ids, index, live: false) { $0.mode = md }
+                        }
+                    }
+                }
+                Button {
+                    effect(ids) { clip in
+                        guard var l = clip.vectorMasks, index < l.count else { return }
+                        l.remove(at: index)
+                        clip.vectorMasks = l.isEmpty ? nil : l
+                    }
+                } label: {
+                    Image(systemName: "minus.circle").font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.textDim)
+                .help("Remove this mask")
+            }
+            ParamRow(icon: .symbol("arrow.left.and.right"), label: "Width", value: m.width * 100, range: 2...300, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.width = (v / 100).clamped(to: 0.02...3); $0.regenerate() } },
+                     labelWidth: 66)
+            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Height", value: m.height * 100, range: 2...300, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.height = (v / 100).clamped(to: 0.02...3); $0.regenerate() } },
+                     labelWidth: 66)
+            if m.shape == .rectangle {
+                ParamRow(icon: .symbol("square.dashed"), label: "Corners", value: m.corner * 100, range: 0...100, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.corner = (v / 100).clamped(to: 0...1); $0.regenerate() } },
+                         labelWidth: 66)
+            }
+            if m.shape == .star || m.shape == .polygon {
+                ParamRow(icon: .symbol("star.leadinghalf.filled"), label: m.shape == .star ? "Points" : "Sides",
+                         value: Double(m.points), range: 3...12, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.points = Int(v.rounded()); $0.regenerate() } },
+                         labelWidth: 66)
+            }
+            if m.shape == .star {
+                ParamRow(icon: .symbol("circle.circle"), label: "Inner", value: m.inner * 100, range: 10...90, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.inner = (v / 100).clamped(to: 0...1); $0.regenerate() } },
+                         labelWidth: 66)
+            }
+            ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: m.feather, range: 0...200, step: 1,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.feather = v.rounded() } }, labelWidth: 66)
+            ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Expansion", value: m.expansion, range: -100...100, step: 1,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.expansion = v.rounded() } }, labelWidth: 66)
+            ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: m.opacity * 100, range: 0...100, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.opacity = (v / 100).clamped(to: 0...1) } }, labelWidth: 66)
+            titleRow("Invert", icon: "arrow.uturn.backward") {
+                Segments(options: ["Off", "On"], selected: m.inverted ? 1 : 0) { i in
+                    vectorMaskEdit(ids, index, live: false) { $0.inverted = i == 1 }
+                }
+                .frame(width: 120)
+            }
+        }
+    }
     /// MOGA: modo de fusión del clip con lo que hay debajo.
     /// MOGA: seguimiento de un punto: el objetivo se arrastra en el visor; después se estabiliza el clip o se pega el movimiento a otro.
     @ViewBuilder private func trackSection(_ c: Clip) -> some View {
@@ -2413,12 +2530,14 @@ private struct AddEffectButton: View {
     var voiceIsolation: (() -> Void)? = nil
     /// MOGA: Stylize (efectos espaciales de Deathcore).
     var stylize: (() -> Void)? = nil
+    /// MOGA: máscaras vectoriales.
+    var vectorMask: (() -> Void)? = nil
     /// Effects copied from another clip, to paste onto this one.
     var pastes: [(String, () -> Void)] = []
     @State private var hovering = false
 
     var body: some View {
-        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || stylize != nil || !pastes.isEmpty {
+        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || stylize != nil || vectorMask != nil || !pastes.isEmpty {
             Menu {
                 if let grade { Button("Color", action: grade) }
                 if let hueSaturation { Button("Hue/Saturation", action: hueSaturation) }
@@ -2426,6 +2545,7 @@ private struct AddEffectButton: View {
                 // Colour above, the rest below.
                 if (grade != nil || hueSaturation != nil || levels != nil) && (mask != nil || greenScreen != nil) { Divider() }
                 if let mask { Button("Mask", action: mask) }
+                if let vectorMask { Button("Vector Mask", action: vectorMask) }
                 if let greenScreen { Button("Green Screen", action: greenScreen) }
                 if let stylize { Button("Stylize", action: stylize) }
                 if let voiceIsolation {

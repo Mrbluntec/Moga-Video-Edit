@@ -166,6 +166,10 @@ struct PreviewView: View {
                     if let c = clip, c.isTransformable, let m = c.mask, m.on, !model.isPlaying, source.current == nil {
                         MaskHandles(model: model, clip: c, mask: m, w: w, h: h)
                     }
+                    // MOGA: los nodos de las máscaras vectoriales, para darle forma al recorte.
+                    if let c = clip, c.isTransformable, let vm = c.vectorMasks, !vm.isEmpty, !model.isPlaying, source.current == nil {
+                        VectorMaskHandles(model: model, clip: c, masks: vm, w: w, h: h)
+                    }
                     // MOGA: el objetivo del seguimiento, para llevarlo sobre lo que se quiere seguir.
                     if let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
                         TrackTargetHandle(model: model, clip: c, track: t, w: w, h: h)
@@ -283,6 +287,117 @@ private struct TrackTargetHandle: View {
     }
 }
 
+/// MOGA: los nodos de las máscaras vectoriales en el visor: el contorno de cada máscara y un punto en cada vértice,
+/// para darle forma (arrastrando un punto, la curva se mueve con él) y para llevarla sobre el dibujo.
+private struct VectorMaskHandles: View {
+    let model: EditorModel
+    let clip: Clip
+    let masks: [VectorMask]
+    let w: CGFloat
+    let h: CGFloat
+    /// La máscara y el nodo que se están moviendo.
+    @State private var drag: (mask: Int, node: Int)?
+    /// El punto de partida del arrastre, en el espacio del camino.
+    @State private var start: (mask: Int, node: Int, x: Double, y: Double)?
+    /// Cómo coloca el clip su dibujo ahora mismo (su escala y su desplazamiento, en fracciones del cuadro).
+    private var placed: (scale: CGFloat, dx: CGFloat, dy: CGFloat) {
+        guard let t = clip.transform?.at(model.playhead - clip.start) else { return (1, 0, 0) }
+        return (CGFloat(t.scale), CGFloat(t.x) * w, CGFloat(t.y) * h)
+    }
+    /// Un punto del camino (en fracciones del cuadro) donde se ve.
+    private func view(_ px: Double, _ py: Double, _ mask: VectorMask) -> CGPoint {
+        let p = placed
+        let x = px + mask.offsetX, y = py + mask.offsetY
+        return CGPoint(x: w / 2 + (CGFloat(x) * w - w / 2) * p.scale + p.dx,
+                       y: h / 2 + (CGFloat(y) * h - h / 2) * p.scale + p.dy)
+    }
+    /// Lo contrario: un punto de la pantalla, en fracciones del cuadro.
+    private func fraction(_ at: CGPoint, _ mask: VectorMask) -> (Double, Double) {
+        let p = placed
+        let x = Double((at.x - w / 2 - p.dx) / p.scale / w + 0.5) - mask.offsetX
+        let y = Double((at.y - h / 2 - p.dy) / p.scale / h + 0.5) - mask.offsetY
+        return (x, y)
+    }
+    /// El contorno de una máscara.
+    private func outline(_ mask: VectorMask) -> Path {
+        var p = Path()
+        let vs = mask.path.vertices
+        guard vs.count >= 2 else { return p }
+        p.move(to: view(vs[0].x, vs[0].y, mask))
+        for i in 1..<vs.count {
+            let a = vs[i - 1], b = vs[i]
+            p.addCurve(to: view(b.x, b.y, mask),
+                       control1: view(a.x + a.outX, a.y + a.outY, mask),
+                       control2: view(b.x + b.inX, b.y + b.inY, mask))
+        }
+        if mask.path.closed && vs.count > 2 {
+            let a = vs[vs.count - 1], b = vs[0]
+            p.addCurve(to: view(b.x, b.y, mask),
+                       control1: view(a.x + a.outX, a.y + a.outY, mask),
+                       control2: view(b.x + b.inX, b.y + b.inY, mask))
+            p.closeSubpath()
+        }
+        return p
+    }
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(masks.enumerated()), id: \.offset) { i, m in
+                outline(m)
+                    .stroke(Color.white.opacity(m.mode == .subtract ? 0.55 : 0.9),
+                            style: StrokeStyle(lineWidth: 1.2, dash: m.mode == .subtract ? [4, 3] : []))
+                    .allowsHitTesting(false)
+            }
+            ForEach(Array(masks.enumerated()), id: \.offset) { i, m in
+                ForEach(Array(m.path.vertices.enumerated()), id: \.offset) { j, v in
+                    node(i, j, at: view(v.x, v.y, m))
+                }
+            }
+        }
+        .frame(width: w, height: h, alignment: .topLeading)
+    }
+    /// Un nodo: el punto que se arrastra.
+    private func node(_ maskIndex: Int, _ nodeIndex: Int, at: CGPoint) -> some View {
+        ZStack {
+            Circle().fill(Color.white).frame(width: 8, height: 8)
+            Circle().strokeBorder(Color.black.opacity(0.4), lineWidth: 0.5)
+        }
+        .frame(width: 20, height: 20)
+        .contentShape(Rectangle())
+        .position(at)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("viewer"))
+                .onChanged { v in
+                    if start == nil {
+                        let m = masks[maskIndex]
+                        let (x, y) = fraction(v.startLocation, m)
+                        start = (maskIndex, nodeIndex, x, y)
+                    }
+                    guard let s = start, s.mask == maskIndex, s.node == nodeIndex else { return }
+                    let m = masks[maskIndex]
+                    let (x, y) = fraction(v.location, m)
+                    move(maskIndex, nodeIndex, to: (x, y), from: (s.x, s.y))
+                }
+                .onEnded { _ in
+                    start = nil
+                    model.commitLive()
+                })
+    }
+    /// Mueve un nodo (con sus tangentes, para que la curva no se deforme) o la máscara entera.
+    private func move(_ maskIndex: Int, _ nodeIndex: Int, to: (Double, Double), from: (Double, Double)) {
+        let dx = to.0 - from.0, dy = to.1 - from.1
+        model.live(autoCommit: false) { p in
+            guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, maskIndex < list.count else { return }
+            guard nodeIndex < list[maskIndex].path.vertices.count else { return }
+            var v = list[maskIndex].path.vertices[nodeIndex]
+            v.x += dx; v.y += dy
+            v.inX += dx; v.inY += dy
+            v.outX += dx; v.outY += dy
+            list[maskIndex].path.vertices[nodeIndex] = v
+            list[maskIndex].syncBounds()
+            p.clips[i].vectorMasks = list
+        }
+    }
+}
 /// A clip's mask in the viewer: its outline, a dot on each edge to size it (from its middle, snapping to a square),
 /// and a dot in the middle to move it over the picture. They follow the clip as Transform places it.
 private struct MaskHandles: View {

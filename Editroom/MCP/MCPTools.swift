@@ -844,6 +844,17 @@ enum MCPTools {
                          "feather": round3(m.feather), "corners": round3(m.corners),
                          "shadow": round3(m.shadow ?? 0)] as [String: Any]
         }
+        // MOGA: máscaras vectoriales.
+        if let vm = c.vectorMasks, !vm.isEmpty {
+            d["vector_masks"] = vm.map { m -> [String: Any] in
+                ["shape": m.shape.rawValue, "mode": m.mode.rawValue,
+                 "x": round3(m.x), "y": round3(m.y), "width": round3(m.width), "height": round3(m.height),
+                 "corner": round3(m.corner * 100), "points": m.points, "inner": round3(m.inner * 100),
+                 "feather": round3(m.feather), "expansion": round3(m.expansion), "opacity": round3(m.opacity * 100),
+                 "inverted": m.inverted, "offset_x": round3(m.offsetX), "offset_y": round3(m.offsetY),
+                 "nodes": m.path.vertices.count] as [String: Any]
+            }
+        }
         if let hs = c.hueSaturation {
             var ranges: [String: Any] = [:]
             for (r, v) in hs.shifts where !v.isZero { ranges[r.rawValue] = ["hue": v.hue, "saturation": v.saturation, "lightness": v.lightness] }
@@ -981,6 +992,7 @@ extension MCPTools {
                   "hue_saturation": ["type": "object", "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."],
                   "levels": ["type": "object", "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white), midtones (on the same 0...255 scale, between black and white: halfway leaves the midtones, nearer black brightens them, nearer white darkens them; it keeps them in proportion if black or white move after). Give black and white first when changing them too."],
                   "mask": ["type": "object", "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."],
+                  "vector_masks": ["type": "array", "items": ["type": "object"], "description": "Vector masks (a drawn shape cut out of the clip's picture, like After Effects' masks). A list: an entry without index adds a mask; an entry with index (0...n-1) changes that one; {index: 0, remove: true} takes it off. Fields: shape (rectangle, ellipse, star or polygon), mode (add, subtract, intersect or difference — how it combines with the masks before it; the first one starts from nothing), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corner (rectangle, 0...100), points (star points or polygon sides, 3...12), inner (star, 10...90), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), expansion (grow or shrink the edge, the same points, -100...100), opacity (0...100), inverted (boolean), offset_x and offset_y (move the mask, 0...1 of the frame)."],
                   "green_screen": ["type": "object", "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."],
                   "fx": ["type": "object", "description": "Catalogue effects, one entry per kind: {\"glow\": {\"intensity\": 80}, \"invert\": {\"remove\": true}}. Each takes remove (true), on (boolean), amount (0...100, how much of the effect shows; default 100) and its own controls. Kinds and controls (each 0...100 unless noted): \(FXLibrary.all.map { d in d.kind + " (" + (d.params.map { $0.key + ($0.range.lowerBound < 0 || $0.range.upperBound > 100 ? " \(Int($0.range.lowerBound))...\(Int($0.range.upperBound))" : "") }.joined(separator: ", ")) + ")" }.joined(separator: "; "))."],
                   "particles": ["type": "object", "description": "For a solid: make it a particle emitter, or change it ({remove: true} to make it a plain card). Fields: sprite (soft, dot, spark, square), rate (per second), life (seconds), speed (0-150), angle (degrees, 0 is up), spread (degrees), gravity (-150...150), size (percent of the short side), size_end (percent), x, y (percent from the top-left), width (percent), end_color (hex), fade_color (bool), prewarm (bool), seed. The solid's colour is the birth colour. Or preset: sparks, snow, embers, fireflies, stars, confetti."],
@@ -1363,6 +1375,51 @@ extension MCPTools {
                 if let v = double(o["shadow"]) { m.shadow = v.clamped(to: 0...100) }
                 mask = m
             }
+            // MOGA: máscaras vectoriales (caminos de Bézier). Una entrada sin index añade una; con index cambia esa.
+            var masks = c.vectorMasks ?? []
+            if let list = args["vector_masks"] as? [Any] {
+                for raw in list {
+                    guard let o = raw as? [String: Any] else { throw MCPToolError("Each vector mask must be an object.") }
+                    let index = o["index"].flatMap { double($0) }.map { Int($0.rounded()) }
+                    if removes(o) {
+                        guard let i = index, i >= 0, i < masks.count else {
+                            throw MCPToolError("A vector mask to remove needs an index (0...\(masks.count - 1)).")
+                        }
+                        masks.remove(at: i)
+                        continue
+                    }
+                    var m = index.flatMap { $0 >= 0 && $0 < masks.count ? masks[$0] : nil } ?? VectorMask()
+                    if let s = o["shape"] as? String {
+                        guard let kind = VectorMask.Shape(rawValue: s.lowercased()) else {
+                            throw MCPToolError("Vector mask shapes: \(VectorMask.Shape.allCases.map(\.rawValue).joined(separator: ", ")).")
+                        }
+                        m.shape = kind
+                    }
+                    if let s = o["mode"] as? String {
+                        guard let mode = VectorMask.Mode(rawValue: s.lowercased()) else {
+                            throw MCPToolError("Vector mask modes: \(VectorMask.Mode.allCases.map(\.rawValue).joined(separator: ", ")).")
+                        }
+                        m.mode = mode
+                    }
+                    if let v = double(o["x"]) { m.x = v.clamped(to: -1...2) }
+                    if let v = double(o["y"]) { m.y = v.clamped(to: -1...2) }
+                    if let v = double(o["width"]) { m.width = v.clamped(to: 0.01...4) }
+                    if let v = double(o["height"]) { m.height = v.clamped(to: 0.01...4) }
+                    if let v = double(o["corner"]) { m.corner = (v / 100).clamped(to: 0...1) }
+                    if let v = double(o["points"]) { m.points = Int(v.rounded()).clamped(to: 3...12) }
+                    if let v = double(o["inner"]) { m.inner = (v / 100).clamped(to: 0...1) }
+                    if let v = double(o["feather"]) { m.feather = v.clamped(to: 0...200) }
+                    if let v = double(o["expansion"]) { m.expansion = v.clamped(to: -100...100) }
+                    if let v = double(o["opacity"]) { m.opacity = (v / 100).clamped(to: 0...1) }
+                    if let v = o["inverted"] as? Bool { m.inverted = v }
+                    if let v = double(o["offset_x"]) { m.offsetX = v.clamped(to: -2...2) }
+                    if let v = double(o["offset_y"]) { m.offsetY = v.clamped(to: -2...2) }
+                    // El camino se rehace desde la forma y sus medidas.
+                    m.regenerate()
+                    if let i = index, i >= 0, i < masks.count { masks[i] = m } else { masks.append(m) }
+                }
+            }
+            let masksValue = masks.isEmpty ? nil : masks
             if removes(args["green_screen"]) { key = nil } else if let o = args["green_screen"] as? [String: Any] {
                 guard c.kind != .solid else { throw MCPToolError("A solid has no screen to take out.") }
                 var k = key ?? ChromaKey()
@@ -1489,6 +1546,7 @@ extension MCPTools {
             try await perform([.change(c.id, "Effects") { q in
                 guard let i = q.index(of: c.id) else { return }
                 q.clips[i].mask = m
+                q.clips[i].vectorMasks = masksValue
                 q.clips[i].greenScreen = k
                 q.clips[i].dropShadow = s
                 q.clips[i].hueSaturation = hs
