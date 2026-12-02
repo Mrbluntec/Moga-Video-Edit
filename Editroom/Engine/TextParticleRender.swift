@@ -45,7 +45,10 @@ struct TextAnimPlan {
             }
             out = piece.composited(over: out)
         }
-        return out
+        // Sin recortar, la imagen hereda la extensión infinita de `CIImage.empty()` y todo lo que viene detrás
+        // (efectos, Stylize, las máscaras de transición) la descarta con su `guard !box.isInfinite`. Se recorta a
+        // la caja, que es la misma que tiene la imagen en reposo.
+        return out.cropped(to: image.extent)
     }
 }
 

@@ -55,6 +55,14 @@ extension Clip {
         anim = a.isEmpty ? nil : a
     }
 
+    /// Quita las claves de los controles de un efecto que ya no está: si no, quedan rombos en la línea de tiempo
+    /// de unas claves que ya no existen.
+    mutating func clearFXTracks(_ id: UUID) {
+        guard var a = anim else { return }
+        a.clearFX(id)
+        anim = a.isEmpty ? nil : a
+    }
+
     /// Instantes (línea de tiempo) de todas las claves del clip, sin repetir y en orden.
     var keyTimes: [Double] {
         guard let a = anim else { return [] }

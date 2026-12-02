@@ -109,3 +109,31 @@ struct ParticleSpec: Codable, Hashable {
                       x: 0.5, y: 0.1, width: 0.2, endColor: RGBA(r: 0.2, g: 0.6, b: 1, a: 1))),
     ]
 }
+
+/// MOGA: decodificar campo a campo, para que un proyecto guardado antes de que existiera un campo siga abriendo.
+extension ParticleSpec {
+    enum CodingKeys: String, CodingKey {
+        case sprite, rate, life, speed, angle, spread, gravity, size, sizeEnd, x, y, width, endColor, fadeColor, prewarm, seed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ParticleSpec()
+        self.sprite = try c.value(.sprite, d.sprite)
+        self.rate = try c.value(.rate, d.rate)
+        self.life = try c.value(.life, d.life)
+        self.speed = try c.value(.speed, d.speed)
+        self.angle = try c.value(.angle, d.angle)
+        self.spread = try c.value(.spread, d.spread)
+        self.gravity = try c.value(.gravity, d.gravity)
+        self.size = try c.value(.size, d.size)
+        self.sizeEnd = try c.value(.sizeEnd, d.sizeEnd)
+        self.x = try c.value(.x, d.x)
+        self.y = try c.value(.y, d.y)
+        self.width = try c.value(.width, d.width)
+        self.endColor = try c.value(.endColor, d.endColor)
+        self.fadeColor = try c.value(.fadeColor, d.fadeColor)
+        self.prewarm = try c.value(.prewarm, d.prewarm)
+        self.seed = try c.value(.seed, d.seed)
+    }
+}

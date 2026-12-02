@@ -22,14 +22,10 @@ enum PointTracker {
                     progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> Output {
         guard !times.isEmpty, anchor >= 0, anchor < times.count else { return Output(samples: [], lostAt: nil) }
         let asset = AVURLAsset(url: url)
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 960, height: 960)
-        gen.requestedTimeToleranceBefore = CMTime(seconds: 0.02, preferredTimescale: 600)
-        gen.requestedTimeToleranceAfter = CMTime(seconds: 0.02, preferredTimescale: 600)
+        let gen = FrameGrab.generator(for: asset, maxSize: CGSize(width: 960, height: 960))
 
         func frame(_ i: Int) async -> CGImage? {
-            try? await gen.image(at: CMTime(seconds: max(times[i].source, 0), preferredTimescale: 600)).image
+            try? await gen.image(at: FrameGrab.time(times[i].source)).image
         }
         guard let first = await frame(anchor) else { throw Failure.noFrame }
         let W = Double(first.width), H = Double(first.height)

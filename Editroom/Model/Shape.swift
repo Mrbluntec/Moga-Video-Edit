@@ -73,3 +73,21 @@ struct ShapeSpec: Codable, Hashable {
         }
     }
 }
+
+/// MOGA: decodificar campo a campo, para que un proyecto guardado antes de que existiera un campo siga abriendo.
+extension ShapeSpec {
+    enum CodingKeys: String, CodingKey { case kind, width, height, corner, points, inner, outline, outlineColor }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ShapeSpec()
+        self.kind = try c.value(.kind, d.kind)
+        self.width = try c.value(.width, d.width)
+        self.height = try c.value(.height, d.height)
+        self.corner = try c.value(.corner, d.corner)
+        self.points = try c.value(.points, d.points)
+        self.inner = try c.value(.inner, d.inner)
+        self.outline = try c.value(.outline, d.outline)
+        self.outlineColor = try c.value(.outlineColor, d.outlineColor)
+    }
+}

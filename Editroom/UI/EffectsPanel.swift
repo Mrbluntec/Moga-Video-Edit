@@ -109,7 +109,11 @@ struct EffectsPanel: View {
         let count = picture.count
         let text: String
         if let note { text = note }
-        else if count == 0 { text = "Select a clip, then double-click an effect or press +." }
+        else if count == 0 {
+            text = model.selection.isEmpty
+                ? "Select a clip, then double-click an effect or press +."
+                : "Select a video, photo or solid."
+        }
         else if count == 1, let c = model.project.clip(picture.first!) { text = "Applies to \(model.project.name(of: c))." }
         else { text = "Applies to \(count) selected clips." }
         return HStack(spacing: 6) {
@@ -127,17 +131,25 @@ struct EffectsPanel: View {
 
     // MARK: - Qué se aplica
 
-    /// Clips elegidos que se pueden tocar: sin pistas bloqueadas ni sonido.
+    /// Clips elegidos que se pueden tocar: sin pistas bloqueadas y con imagen. El compositor no dibuja efectos en
+    /// un título, así que un título no entra aquí.
     private var picture: Set<UUID> {
         let p = model.project
-        return Set(p.unlocked(model.selection).filter { p.clip($0).map { $0.kind != .audio } ?? false })
+        return Set(p.unlocked(model.selection).filter { p.clip($0).map(\.isTransformable) ?? false })
     }
 
-    private func edit(_ name: String, _ change: @escaping (inout Clip) -> Void) -> () -> String? {
+    /// Aplica un cambio a los clips elegidos que lo admiten. `onFootageOnly` para lo que el compositor no puede
+    /// graduar: ni un sólido ni un título llevan grado de color (su color es el que se les pone).
+    private func edit(_ name: String, onFootageOnly: Bool = false, _ change: @escaping (inout Clip) -> Void) -> () -> String? {
         { [model] in
             let p = model.project
-            let ids = Set(p.unlocked(model.selection).filter { p.clip($0).map { $0.kind != .audio } ?? false })
-            guard !ids.isEmpty else { return "Select a clip first." }
+            let ids = Set(p.unlocked(model.selection).filter { id in
+                guard let c = p.clip(id) else { return false }
+                return onFootageOnly ? (c.kind == .video || c.kind == .image) : c.isTransformable
+            })
+            guard !ids.isEmpty else {
+                return onFootageOnly ? "Select a video or photo first." : "Select a video, photo or solid first."
+            }
             model.mutate { q in for i in q.clips.indices where ids.contains(q.clips[i].id) { change(&q.clips[i]) } }
             return "\(name) applied to \(ids.count) clip\(ids.count == 1 ? "" : "s")."
         }
@@ -251,22 +263,24 @@ struct EffectsPanel: View {
         for look in BuiltInLook.all {
             out.append(Item(id: "lk/\(look.name)", name: look.name, group: "Looks", symbol: "camera.filters", blurb: "Colour look.",
                             thumb: { await Thumbs.look(look.name) },
-                            run: edit(look.name) { c in
+                            run: edit(look.name, onFootageOnly: true) { c in
                                 var g = c.grade ?? ColorGrade()
                                 g.look = look.name
                                 c.grade = g
                             }))
         }
 
-        let adjust: [(String, String, String, (inout Clip) -> Void)] = [
-            ("Color", "circle.lefthalf.filled", "Colour wheels, exposure, contrast.", { $0.grade = $0.grade ?? ColorGrade() }),
-            ("Hue/Saturation", "paintpalette", "Shift hue, saturation and lightness.", { $0.hueSaturation = $0.hueSaturation ?? HueSaturation() }),
-            ("Levels", "slider.horizontal.3", "Black, white and midtone points.", { $0.levels = $0.levels ?? LevelsAdjust() }),
-            ("Mask", "circle.square", "Keep or hide a shape of the picture.", { $0.mask = $0.mask ?? ClipMask() }),
-            ("Green Screen", "person.crop.rectangle", "Key out a green or blue screen.", { $0.greenScreen = $0.greenScreen ?? ChromaKey() }),
+        // El último booleano dice si el ajuste sólo admite material grabado: el compositor no gradúa un sólido
+        // ni un título (su color es el que se les pone).
+        let adjust: [(String, String, String, Bool, (inout Clip) -> Void)] = [
+            ("Color", "circle.lefthalf.filled", "Colour wheels, exposure, contrast.", true, { $0.grade = $0.grade ?? ColorGrade() }),
+            ("Hue/Saturation", "paintpalette", "Shift hue, saturation and lightness.", true, { $0.hueSaturation = $0.hueSaturation ?? HueSaturation() }),
+            ("Levels", "slider.horizontal.3", "Black, white and midtone points.", true, { $0.levels = $0.levels ?? LevelsAdjust() }),
+            ("Mask", "circle.square", "Keep or hide a shape of the picture.", false, { $0.mask = $0.mask ?? ClipMask() }),
+            ("Green Screen", "person.crop.rectangle", "Key out a green or blue screen.", false, { $0.greenScreen = $0.greenScreen ?? ChromaKey() }),
         ]
-        for (name, sym, blurb, change) in adjust {
-            out.append(Item(id: "ad/\(name)", name: name, group: "Adjust", symbol: sym, blurb: blurb, thumb: nil, run: edit(name, change)))
+        for (name, sym, blurb, footageOnly, change) in adjust {
+            out.append(Item(id: "ad/\(name)", name: name, group: "Adjust", symbol: sym, blurb: blurb, thumb: nil, run: edit(name, onFootageOnly: footageOnly, change)))
         }
         return out
     }
@@ -384,6 +398,7 @@ private struct EffectCard: View {
     @State private var hovered = false
     @State private var image: NSImage?
     @State private var flash = false
+    @State private var lastTrigger = Date.distantPast
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -413,6 +428,8 @@ private struct EffectCard: View {
                 .buttonStyle(.plain)
                 .padding(5)
                 .opacity(hovered || flash ? 1 : 0)
+                // Invisible pero pulsable: sin esto, un clic en la esquina de la miniatura aplicaba el efecto.
+                .allowsHitTesting(hovered || flash)
             }
             Text(item.name)
                 .font(.system(size: 11)).foregroundStyle(hovered ? Theme.text : Theme.textDim)
@@ -428,6 +445,11 @@ private struct EffectCard: View {
     }
 
     private func trigger() {
+        // Un doble clic sobre el botón dispara su acción dos veces, y además la del doble clic de la tarjeta:
+        // la segunda se come, para no aplicar el efecto tres veces.
+        let now = Date()
+        guard now.timeIntervalSince(lastTrigger) > 0.35 else { return }
+        lastTrigger = now
         apply(item)
         flash = true
         Task { try? await Task.sleep(nanoseconds: 900_000_000); flash = false }

@@ -822,6 +822,22 @@ enum MCPTools {
             }
             d["transform"] = t
         }
+        // An analysed camera: what was measured and how far it moved.
+        if let tr = c.track {
+            var t: [String: Any] = ["mode": tr.planar ? "camera" : "point", "samples": tr.samples.count,
+                                    "anchor": round3(tr.anchor)]
+            if tr.planar, !tr.samples.isEmpty {
+                let rots = tr.samples.map(\.rot), scls = tr.samples.map(\.scl)
+                let dxs = tr.samples.map(\.dx), dys = tr.samples.map(\.dy)
+                t["rotation"] = [round3(rots.min() ?? 0), round3(rots.max() ?? 0)]
+                t["scale"] = [round3(scls.min() ?? 1), round3(scls.max() ?? 1)]
+                t["x"] = [round3(dxs.min() ?? 0), round3(dxs.max() ?? 0)]
+                t["y"] = [round3(dys.min() ?? 0), round3(dys.max() ?? 0)]
+            }
+            if let lost = tr.lostAt { t["lost_at"] = round3(lost) }
+            if !tr.cuts.isEmpty { t["cuts"] = tr.cuts.map { round3($0) } }
+            d["tracking"] = t
+        }
         // Added effects (an "on": false one is kept but not drawn).
         if let m = c.mask {
             d["mask"] = ["on": m.on, "x": round3(m.x), "y": round3(m.y), "width": round3(m.width), "height": round3(m.height),
@@ -1029,6 +1045,15 @@ extension MCPTools {
                   "particles": ["type": "object", "description": "Makes it a particle emitter instead of a full-frame card (same fields as set_effects particles, or just {preset: sparks|snow|embers|fireflies|stars|confetti}). The colour is the birth colour."],
                   "shape": ["type": "object", "description": "Makes it a vector shape instead of a full-frame card: {kind: rectangle, ellipse, triangle, polygon or star; width and height (percent of the frame's shorter side, 2...300); corner (rectangle, 0...100); points (polygon sides or star points, 3...12); inner (star, 10...90); outline (pixels on a 1080-high frame, 0...60); outline_color (hex)}. The solid's color is the fill."]]),
             tool("set_solid_color", "Solid color", "Changes a solid's color.", ["clip_id": str("A solid's id."), "color": str("Hex, like #1A1A1A.")], required: ["clip_id", "color"]),
+            tool("analyze_camera", "Analyze camera", "Measures the camera's movement over a video clip — position, rotation and scale — by registering every frame against the first one. Needs a shot with visible detail: a flat or empty picture can't be registered. The result is stored on the clip; apply_camera_track turns it into keys.",
+                 ["clip_id": str("A video clip's id.")], required: ["clip_id"]),
+            tool("apply_camera_track", "Stabilize or attach", "Turns an analysed clip into keys: with stabilize, the clip's own motion is cancelled (position, rotation and scale); without it, the movement is copied onto the clips named in clip_ids, so they follow the shot.",
+                 ["clip_id": str("The analysed clip's id."),
+                  "stabilize": ["type": "boolean", "description": "true (default): cancel the motion on the analysed clip. false: copy it onto clip_ids."],
+                  "clip_ids": ["type": "array", "items": ["type": "string"], "description": "Clips to attach the movement to (when stabilize is false)."]],
+                 required: ["clip_id"]),
+            tool("remove_camera_track", "Remove camera analysis", "Throws away the camera analysis of a clip, as the Inspector's Remove button does. The keys already written stay where they are.",
+                 ["clip_id": str("The analysed clip's id.")], required: ["clip_id"]),
         ]
     }
 
@@ -1362,7 +1387,10 @@ extension MCPTools {
             var fxList = c.fx
             if let o = args["fx"] as? [String: Any] {
                 var list = fxList ?? []
-                for (kind, raw) in o {
+                // El orden de las claves de un diccionario no está garantizado: se ordena para que la misma llamada
+                // aplique siempre los efectos en el mismo orden (y se dibujen igual).
+                for kind in o.keys.sorted() {
+                    let raw = o[kind]
                     guard let def = FXLibrary.def(kind) else {
                         throw MCPToolError("There's no effect '\(kind)'. Kinds: \(FXLibrary.all.map(\.kind).joined(separator: ", ")).")
                     }
@@ -1772,6 +1800,42 @@ extension MCPTools {
             guard let color = try colorArg(args["color"]) else { throw MCPToolError("color is needed, like #000000.") }
             try await perform([.change(c.id, "Color") { q in if let i = q.index(of: c.id) { q.clips[i].color = color } }], model, who, draft)
             return json(clipsJSON([c.id], now()))
+
+        case "analyze_camera":
+            if draft != nil { throw MCPToolError("The camera analysis isn't available while making a Magic edit.") }
+            let c = try clipArg(args, p)
+            guard c.kind == .video else { throw MCPToolError("Only a video clip has a camera to measure.") }
+            let report = await model.runPlanarTrack(c.id)
+            return text(report)
+
+        case "apply_camera_track":
+            if draft != nil { throw MCPToolError("The camera analysis isn't available while making a Magic edit.") }
+            let c = try clipArg(args, p)
+            guard let tr = c.track, tr.isTracked else {
+                throw MCPToolError("That clip isn't analysed yet: run analyze_camera on it first.")
+            }
+            let stabilize = (args["stabilize"] as? Bool) ?? true
+            var targets: [UUID] = []
+            if let raw = args["clip_ids"] as? [String] {
+                for s in raw {
+                    guard let id = UUID(uuidString: s), p.clip(id) != nil else {
+                        throw MCPToolError("No clip with id \(s). get_project has them.")
+                    }
+                    targets.append(id)
+                }
+            }
+            if !stabilize && targets.isEmpty {
+                throw MCPToolError("Give the clips to attach the movement to, or stabilize the analysed clip.")
+            }
+            let report = model.applyTrack(from: c.id, to: targets, stabilize: stabilize)
+            return text(report)
+
+        case "remove_camera_track":
+            if draft != nil { throw MCPToolError("The camera analysis isn't available while making a Magic edit.") }
+            let c = try clipArg(args, p)
+            guard c.track != nil else { throw MCPToolError("That clip has no camera analysis to remove.") }
+            model.removeTracking(c.id)
+            return text("Removed the camera analysis of \(p.name(of: c)).")
 
         default:
             return nil

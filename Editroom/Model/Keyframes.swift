@@ -206,6 +206,12 @@ struct ClipAnim: Codable, Hashable {
 
     mutating func clear(_ key: String) { tracks[key] = nil }
 
+    /// Quita las pistas de los controles de un efecto (las claves de sus valores), cuando el efecto desaparece.
+    mutating func clearFX(_ id: UUID) {
+        let prefix = "fx.\(id.uuidString)."
+        tracks = tracks.filter { !$0.key.hasPrefix(prefix) }
+    }
+
     mutating func shift(by d: Double, length: Double) {
         for k in tracks.keys { tracks[k]?.shift(by: d, length: length) }
         tracks = tracks.filter { !$0.value.isEmpty }
@@ -219,5 +225,35 @@ struct ClipAnim: Codable, Hashable {
         var a = self
         for (k, t) in tracks { a.tracks[k] = t.scaled(from: length, to: other) }
         return a
+    }
+}
+
+/// MOGA: decodificar campo a campo, para que un proyecto guardado antes de que existiera un campo siga abriendo.
+extension Keyframe {
+    enum CodingKeys: String, CodingKey { case t, v, ease }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        t = try c.decode(Double.self, forKey: .t)
+        v = try c.decode(Double.self, forKey: .v)
+        ease = try c.value(.ease, KeyEase.easeInOut)
+    }
+}
+
+extension KeyTrack {
+    enum CodingKeys: String, CodingKey { case keys }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        keys = try c.value(.keys, [Keyframe]())
+    }
+}
+
+extension ClipAnim {
+    enum CodingKeys: String, CodingKey { case tracks }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tracks = try c.value(.tracks, [String: KeyTrack]())
     }
 }

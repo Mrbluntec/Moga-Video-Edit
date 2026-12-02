@@ -11,6 +11,7 @@ struct InspectorView: View {
     @State private var speedOrigin: [Clip]?
     /// MOGA: avance del seguimiento en curso (nil: parado) y el último aviso.
     @State private var trackProgress: Double?
+    @State private var planarProgress: Double?
     @State private var trackNote: String?
     /// Which colours Hue/Saturation's sliders change (Master: all of them).
     @State private var hueRange = HueSaturation.Range.master
@@ -478,8 +479,11 @@ struct InspectorView: View {
                 reset: { fxEdit(ids, kind: kind, live: false) { $0.values = Dictionary(uniqueKeysWithValues: d.params.map { ($0.key, $0.def) }) } },
                 resettable: true,
                 remove: { effect(ids) { c in
+                    let gone = (c.fx ?? []).filter { $0.kind == kind }
                     let rest = (c.fx ?? []).filter { $0.kind != kind }
                     c.fx = rest.isEmpty ? nil : rest
+                    // Las claves de los controles del efecto se van con él.
+                    for inst in gone { c.clearFXTracks(inst.id) }
                 } })
             InspectorSection(d.name, menu: menu,
                              accessory: AnyView(CaptionEye(on: inst.on) { fxEdit(ids, kind: kind, live: false) { $0.on.toggle() } })) {
@@ -868,14 +872,19 @@ struct InspectorView: View {
                          collapsedByDefault: t == nil, marked: t?.isTracked == true) {
             Group {
                 if let t {
-                    ParamRow(icon: .symbol("viewfinder"), label: "Size", value: t.size * 100, range: TrackData.sizeRange.lowerBound * 100...TrackData.sizeRange.upperBound * 100, step: 1,
-                             format: { "\(Int($0.rounded()))%" },
-                             onEditing: { if !$0 { model.commitLive() } },
-                             onChange: { v in model.setTrackTarget(id, final: false) { $0.size = (v / 100).clamped(to: TrackData.sizeRange) } }, labelWidth: 66)
-                    Text(String(format: "Target at %.0f%%, %.0f%%, placed at %.1f s. Drag the ring in the viewer to move it.", t.x * 100, t.y * 100, t.anchor))
-                        .font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                    if !t.planar {
+                        ParamRow(icon: .symbol("viewfinder"), label: "Size", value: t.size * 100, range: TrackData.sizeRange.lowerBound * 100...TrackData.sizeRange.upperBound * 100, step: 1,
+                                 format: { "\(Int($0.rounded()))%" },
+                                 onEditing: { if !$0 { model.commitLive() } },
+                                 onChange: { v in model.setTrackTarget(id, final: false) { $0.size = (v / 100).clamped(to: TrackData.sizeRange) } }, labelWidth: 66)
+                        Text(String(format: "Target at %.0f%%, %.0f%%, placed at %.1f s. Drag the ring in the viewer to move it.", t.x * 100, t.y * 100, t.anchor))
+                            .font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Camera motion measured over the whole picture: position, rotation and scale.")
+                            .font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack(spacing: 6) {
-                        TrackButton(title: trackProgress.map { "Tracking \(Int($0 * 100))%" } ?? (t.isTracked ? "Track again" : "Track"), primary: true) {
+                        TrackButton(title: trackProgress.map { "Tracking \(Int($0 * 100))%" } ?? (t.isTracked && !t.planar ? "Track again" : "Track"), primary: true) {
                             guard trackProgress == nil else { return }
                             trackProgress = 0
                             trackNote = nil
@@ -885,7 +894,7 @@ struct InspectorView: View {
                                 trackNote = note
                             }
                         }
-                        if t.isTracked {
+                        if t.isTracked && !t.planar {
                             TrackButton(title: "Stabilize", primary: false) { trackNote = model.applyTrack(from: id, to: [id], stabilize: true) }
                             Menu {
                                 if others.isEmpty { Text("No other clip over this stretch") }
@@ -896,10 +905,35 @@ struct InspectorView: View {
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         }
                     }
+                    HStack(spacing: 6) {
+                        TrackButton(title: planarProgress.map { "Analyzing \(Int($0 * 100))%" } ?? "Analyze camera", primary: false) {
+                            guard planarProgress == nil else { return }
+                            planarProgress = 0
+                            trackNote = nil
+                            Task {
+                                let note = await model.runPlanarTrack(id) { v in Task { @MainActor in planarProgress = v } }
+                                planarProgress = nil
+                                trackNote = note
+                            }
+                        }
+                        if t.planar && t.isTracked {
+                            TrackButton(title: "Stabilize", primary: false) { trackNote = model.applyTrack(from: id, to: [id], stabilize: true) }
+                        }
+                    }
                 } else {
                     TrackButton(title: "Set target at playhead", primary: true) {
                         model.setTrackTarget(id, anchorAtPlayhead: true) { _ in }
                         trackNote = nil
+                    }
+                    TrackButton(title: "Analyze camera", primary: false) {
+                        guard planarProgress == nil else { return }
+                        planarProgress = 0
+                        trackNote = nil
+                        Task {
+                            let note = await model.runPlanarTrack(id) { v in Task { @MainActor in planarProgress = v } }
+                            planarProgress = nil
+                            trackNote = note
+                        }
                     }
                 }
                 if let n = trackNote, t != nil {

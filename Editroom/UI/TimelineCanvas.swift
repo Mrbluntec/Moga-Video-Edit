@@ -67,9 +67,14 @@ final class TimelineCanvas: NSView {
 
     // MARK: Interaction state
 
-    private enum Zone { case body, left, right, fadeIn, fadeOut, gain, transitionEdge
+    private enum Zone: Equatable {
+        case body, left, right, fadeIn, fadeOut, gain, transitionEdge
         /// MOGA: el cuadrito "+" de un corte sin transición.
-        case addTransition }
+        case addTransition
+        /// MOGA: un rombo de clave. `time` es el instante (tiempo de línea de tiempo) y `tracks` las pistas que
+        /// tienen clave en él: el rombo es un instante, no una pista.
+        case keyDiamond(time: Double, tracks: [String])
+    }
 
     private struct Hit {
         let clip: Clip
@@ -104,6 +109,9 @@ final class TimelineCanvas: NSView {
         /// footage back as the length comes down again.
         /// `outward` is +1 for an edge after the cut, -1 for one before it: past the cut the length stays at its least.
         case transitionEdge(into: UUID, cut: Double, outward: Double, dip: Bool, base: Project)
+        /// MOGA: arrastrar un rombo de clave: mueve el instante y todas sus pistas dentro del clip.
+        /// `local` es el instante en segundos desde el inicio del clip; se actualiza en cada paso del arrastre.
+        case keyDiamond(id: UUID, tracks: [String], local: Double)
     }
 
     private var drag = Drag.none
@@ -449,6 +457,46 @@ final class TimelineCanvas: NSView {
         menu.popUp(positioning: nil, at: CGPoint(x: r.minX, y: r.maxY + 4), in: self)
     }
 
+    /// MOGA: el rombo de clave que hay bajo el punto: su instante (tiempo de línea de tiempo) y las pistas que
+    /// tienen clave en él. Se dibuja en `r.maxY - 7` con medio lado de 4,5 px, así que se busca a 7 px del centro.
+    private func keyDiamondHit(_ c: Clip, _ r: CGRect, at p: CGPoint) -> (time: Double, tracks: [String])? {
+        // Sólo hay rombo si se dibuja: mismo tamaño que en el dibujo.
+        guard c.anim != nil, r.width > 26, r.height > 24 else { return nil }
+        let cy = r.maxY - 7
+        for kt in c.keyTimes {
+            let kx = x(kt)
+            guard kx > r.minX - 1, kx < r.maxX + 1 else { continue }
+            let dx = p.x - kx, dy = p.y - cy
+            guard dx * dx + dy * dy <= 49 else { continue }
+            return (kt, keyedTracks(c, at: kt))
+        }
+        return nil
+    }
+
+    /// MOGA: las pistas que tienen clave en un instante de un clip.
+    private func keyedTracks(_ c: Clip, at t: Double) -> [String] {
+        guard let a = c.anim else { return [] }
+        let u = c.animLocal(t)
+        return a.tracks.keys.filter { a.tracks[$0]?.key(at: u) != nil }.sorted()
+    }
+
+    /// MOGA: mueve el instante de las claves de un clip. Todas las pistas con clave en ese instante se mueven
+    /// juntas, porque el rombo es un instante y no una pista. Si la clave cae encima de otra de la misma pista,
+    /// la que está quieta cede el sitio: mueve `KeyTrack` borra la que choca.
+    private func moveKeys(in proj: inout Project, id: UUID, tracks: [String], from local: Double, to newLocal: Double) {
+        guard let i = proj.index(of: id), var a = proj.clips[i].anim else { return }
+        var dict = a.tracks
+        for track in tracks {
+            // Se busca la clave por su tiempo exacto en la pista: cada una tiene el suyo, aunque el rombo
+            // las junte en un solo instante.
+            guard var tr = dict[track], let k = tr.key(at: local) else { continue }
+            tr.move(from: k.t, to: newLocal)
+            dict[track] = tr
+        }
+        a.tracks = dict
+        proj.clips[i].anim = a
+    }
+
     private func hit(at p: CGPoint) -> Hit? {
         guard p.y >= TimelineLayout.ruler else { return nil }
         if let h = transitionEdgeHit(at: p) { return h }
@@ -472,6 +520,12 @@ final class TimelineCanvas: NSView {
                     }
                     return Hit(clip: c, zone: takeIn ? .fadeIn : .fadeOut, rect: r)
                 }
+            }
+            // MOGA: el rombo va antes que el borde del clip. Está pegado al borde inferior y una clave en el
+            // primer o el último fotograma cae justo sobre el borde izquierdo o derecho: si no, al pulsarlo se
+            // arrastraría el clip entero en vez de la clave.
+            if let k = keyDiamondHit(c, r, at: p) {
+                return Hit(clip: c, zone: .keyDiamond(time: k.time, tracks: k.tracks), rect: r)
             }
             let edge = min(7, max(2, r.width / 4))
             if p.x - r.minX <= edge { return Hit(clip: c, zone: .left, rect: r) }
@@ -554,6 +608,7 @@ final class TimelineCanvas: NSView {
             case .left, .right, .transitionEdge: newCursor = .resizeLeftRight
             case .fadeIn, .fadeOut, .addTransition: newCursor = .pointingHand
             case .gain: newCursor = .resizeUpDown
+            case .keyDiamond: newCursor = .resizeLeftRight
             case .body: newCursor = .arrow
             }
         }
@@ -668,6 +723,9 @@ final class TimelineCanvas: NSView {
             drag = .trim(grabbed: h.clip, left: h.zone == .left, time: time(atX: p.x), originals: originals)
         case .fadeIn, .fadeOut:
             drag = .fade(id: h.clip.id, fadeIn: h.zone == .fadeIn)
+        case .keyDiamond(let time, let tracks):
+            // MOGA: el rombo mueve la clave, no el clip: el instante y todas las pistas que tienen clave en él.
+            drag = .keyDiamond(id: h.clip.id, tracks: tracks, local: h.clip.animLocal(time))
         case .gain:
             if event.clickCount == 2 {
                 model.mutate { proj in
@@ -753,6 +811,20 @@ final class TimelineCanvas: NSView {
             bubble = (String(format: "%.2fs", length), CGPoint(x: p.x, y: p.y - 22))
             NSCursor.resizeLeftRight.set()
             needsDisplay = true
+        case .keyDiamond(let id, let tracks, let local):
+            guard let c = model.project.clip(id) else { return }
+            // La clave no sale del clip: se ajusta al fotograma, como el resto de la línea de tiempo, y se queda
+            // dentro. Fuera del clip no hay dónde ponerla.
+            var t = min(max(time(atX: p.x), c.start), c.end)
+            t = min(max(model.project.snapFrame(t), c.start), c.end)
+            let newLocal = t - c.start
+            guard abs(newLocal - local) > 1e-9 else { return }
+            model.live(autoCommit: false) { proj in
+                moveKeys(in: &proj, id: id, tracks: tracks, from: local, to: newLocal)
+            }
+            drag = .keyDiamond(id: id, tracks: tracks, local: newLocal)
+            bubble = (String(format: "%.2fs", t), CGPoint(x: p.x, y: p.y - 22))
+            needsDisplay = true
         case .rangeEdge(let isIn):
             var t = max(0, time(atX: p.x))
             if let s = snap([t], to: model.project.snapTargets(excluding: []) + [model.playhead], pixels: 6) { t += s.delta }
@@ -833,7 +905,7 @@ final class TimelineCanvas: NSView {
         case .rangeEdge:
             scrubReadout = nil
             model.commitLive()
-        case .fade, .gain:
+        case .fade, .gain, .keyDiamond:
             model.commitLive()
         case .transitionEdge:
             model.commitLive()
@@ -2016,15 +2088,19 @@ final class TimelineCanvas: NSView {
         // MOGA: keyframes — a small diamond at each key time along the clip's lower edge.
         if c.anim != nil, r.width > 26, r.height > 24 {
             let cy = r.maxY - 7
+            // MOGA: el rombo bajo el cursor se pinta en el color de acento: dice que ese es el que se mueve.
+            var hotKey: Double?
+            if case .some(.keyDiamond(let t, _)) = zone { hotKey = t }
             for kt in c.keyTimes {
                 let kx = x(kt)
                 guard kx > r.minX - 1, kx < r.maxX + 1 else { continue }
-                let d: CGFloat = 4.5
+                let hot = hotKey.map { abs($0 - kt) < 0.001 } ?? false
+                let d: CGFloat = hot ? 5.5 : 4.5
                 let dia = CGMutablePath()
                 dia.move(to: CGPoint(x: kx, y: cy - d)); dia.addLine(to: CGPoint(x: kx + d, y: cy))
                 dia.addLine(to: CGPoint(x: kx, y: cy + d)); dia.addLine(to: CGPoint(x: kx - d, y: cy)); dia.closeSubpath()
                 ctx.addPath(dia)
-                ctx.setFillColor(NSColor.white.cgColor)
+                ctx.setFillColor((hot ? Theme.NS.accent : NSColor.white).cgColor)
                 ctx.setStrokeColor(NSColor(white: 0, alpha: 0.7).cgColor)
                 ctx.setLineWidth(1)
                 ctx.drawPath(using: .fillStroke)

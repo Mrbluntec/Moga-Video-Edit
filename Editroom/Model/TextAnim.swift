@@ -76,3 +76,19 @@ struct TextAnim: Codable, Hashable {
         }
     }
 }
+
+/// MOGA: decodificar campo a campo, para que un proyecto guardado antes de que existiera un campo siga abriendo.
+extension TextAnim {
+    enum CodingKeys: String, CodingKey { case preset, unit, duration, stagger, distance, animateOut }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = TextAnim()
+        self.preset = try c.value(.preset, d.preset)
+        self.unit = try c.value(.unit, d.unit)
+        self.duration = try c.value(.duration, d.duration)
+        self.stagger = try c.value(.stagger, d.stagger)
+        self.distance = try c.value(.distance, d.distance)
+        self.animateOut = try c.value(.animateOut, d.animateOut)
+    }
+}
