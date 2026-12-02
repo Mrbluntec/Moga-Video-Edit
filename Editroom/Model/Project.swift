@@ -61,6 +61,8 @@ struct TextStyle: Codable, Hashable {
     var outline: TextOutline?
     /// A soft shadow under the letters; nil until one is set.
     var shadow: TextShadow?
+    /// MOGA: animación de entrada (y salida) por letras, palabras o líneas; nil: el título fijo de siempre.
+    var animation: TextAnim?
 
     var showsOutline: Bool { outline?.on == true && (outline?.width ?? 0) > 0 }
     var showsShadow: Bool { shadow?.on == true }
@@ -184,6 +186,20 @@ struct Clip: Identifiable, Codable, Hashable {
     var levels: LevelsAdjust?
     /// Voice Isolation, on a sound clip.
     var voiceIsolation: VoiceIsolation?
+    /// MOGA: efectos espaciales de Deathcore (viñeta, grano, aberración, pixelado, espejo); nil hasta añadirlos.
+    var stylize: Stylize?
+    /// MOGA: efectos del catálogo `FXLibrary` (desenfoques, brillos, distorsiones…), en orden. Un proyecto antiguo no lo trae.
+    var fx: [FXInstance]?
+    /// MOGA: animación por keyframes (posición, escala, rotación, opacidad y controles de efectos); nil sin animar.
+    var anim: ClipAnim?
+    /// MOGA: modo de fusión con lo de abajo; nil es Normal.
+    var blend: BlendMode?
+    /// MOGA: forma vectorial de un sólido (su color es el relleno); nil: el sólido de siempre, a cuadro entero.
+    var shape: ShapeSpec?
+    /// MOGA: emisor de partículas; un sólido con esto dibuja partículas en vez de un color plano.
+    var particles: ParticleSpec?
+    /// MOGA: seguimiento de un punto (objetivo y recorrido); nil sin seguir.
+    var track: TrackData?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
@@ -223,6 +239,8 @@ struct Clip: Identifiable, Codable, Hashable {
         transform?.zoom?.shift(by: d, length: duration)
         transform?.xMove?.shift(by: d, length: duration)
         transform?.yMove?.shift(by: d, length: duration)
+        anim?.shift(by: d, length: duration)
+        if anim?.isEmpty == true { anim = nil }
     }
 
     mutating func trimTail(to t: Double) {
@@ -231,6 +249,7 @@ struct Clip: Identifiable, Codable, Hashable {
         transform?.zoom?.fit(length: duration)
         transform?.xMove?.fit(length: duration)
         transform?.yMove?.fit(length: duration)
+        anim?.fit(length: duration)
     }
 }
 
@@ -240,14 +259,21 @@ extension Comparable {
 
 enum TransitionKind: String, Codable, CaseIterable {
     case dissolve, dipToBlack, wipe
+    /// MOGA: de Deathcore Studio (linear_wipe y venetian_blinds).
+    case linearWipe, blinds
 
     var label: String {
         switch self {
         case .dissolve: return "Dissolve"
         case .dipToBlack: return "Dip to Black"
         case .wipe: return "Wipe"
+        case .linearWipe: return "Diagonal Wipe"
+        case .blinds: return "Blinds"
         }
     }
+
+    /// Las que descubren la imagen con una máscara en vez de subir la opacidad.
+    var revealsByMask: Bool { self == .wipe || self == .linearWipe || self == .blinds }
 }
 
 struct Transition: Codable, Hashable {
@@ -1201,6 +1227,7 @@ extension Project {
             clips[i].transform?.zoom?.fit(length: length)
             clips[i].transform?.xMove?.fit(length: length)
             clips[i].transform?.yMove?.fit(length: length)
+            clips[i].anim?.fit(length: length)
         }
         // The caption track goes with the last captioned clip (deleted, or its captions taken off): it could
         // never show anything again. Undo brings both back.

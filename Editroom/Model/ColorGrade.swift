@@ -132,7 +132,7 @@ enum BuiltInLook {
         ("Bleach bypass", GradeRecipe(custom: LookMath.bleachBypass)),
         ("Mono", GradeRecipe(contrast: 14, saturation: -100)),
         ("Cool night", GradeRecipe(exposure: -0.25, contrast: 6, saturation: -15, temperature: -22)),
-    ]
+    ] + DeathcoreLooks.all  // MOGA: looks portados de Deathcore (Model/DeathcoreLooks.swift)
 
     /// No longer offered, but still read, so projects that used them look the same.
     private static let retired: [(name: String, recipe: GradeRecipe)] = [

@@ -20,7 +20,15 @@ struct ContentView: View {
             } else {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    LibraryView(model: model, media: model.media)
+                    if layout.showLibrary {
+                    VStack(spacing: 0) {
+                        LeftPanelTabs(layout: layout)
+                        if layout.leftTab == .effects {
+                            EffectsPanel(model: model)
+                        } else {
+                            LibraryView(model: model, media: model.media)
+                        }
+                    }
                         .frame(width: layout.libraryWidth)
                         // `--library-width N` (testing): the Media panel that wide.
                         .onAppear {
@@ -33,11 +41,14 @@ struct ContentView: View {
                     Splitter(vertical: true) { x in
                         layout.libraryWidth = min(440, max(190, x - frame.minX))
                     }
+                    }
                     PreviewView(model: model)
+                    if layout.showInspector {
                     Hairline(vertical: true)
                     InspectorView(model: model)
                         .frame(width: InspectorView.width)
                         .background(MagicAnchor(key: "inspector"))
+                    }
                 }
                 .allowsHitTesting(!locked)
                 Splitter(vertical: false) { y in

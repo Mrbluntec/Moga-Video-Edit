@@ -67,7 +67,9 @@ final class TimelineCanvas: NSView {
 
     // MARK: Interaction state
 
-    private enum Zone { case body, left, right, fadeIn, fadeOut, gain, transitionEdge }
+    private enum Zone { case body, left, right, fadeIn, fadeOut, gain, transitionEdge
+        /// MOGA: el cuadrito "+" de un corte sin transición.
+        case addTransition }
 
     private struct Hit {
         let clip: Clip
@@ -415,9 +417,42 @@ final class TimelineCanvas: NSView {
         return nil
     }
 
+    /// MOGA: el cuadrito de un corte sin transición, centrado en el corte y en el alto de la pista.
+    private func cutButtonRect(_ b: Clip) -> CGRect? {
+        guard b.kind != .audio, b.transitionIn == nil, let band = rect(for: b), band.height >= 30, band.width >= 44 else { return nil }
+        return CGRect(x: x(b.start) - 9, y: band.midY - 9, width: 18, height: 18)
+    }
+
+    private func cutButtonHit(at p: CGPoint) -> Hit? {
+        let project = model.project
+        let locked = Set(project.videoTracks.filter(\.locked).map(\.id))
+        for b in project.clips where b.transitionIn == nil && b.kind != .audio && abs(x(b.start) - p.x) <= 10 && !locked.contains(b.trackID) {
+            guard let r = cutButtonRect(b), r.contains(p), project.previous(touching: b) != nil else { continue }
+            return Hit(clip: b, zone: .addTransition, rect: r)
+        }
+        return nil
+    }
+
+    /// MOGA: menú para elegir la transición de un corte, abierto desde el cuadrito.
+    private func showTransitionMenu(into clip: Clip, below r: CGRect) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let title = NSMenuItem(title: "Add Transition", action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+        menu.addItem(.separator())
+        for kind in TransitionKind.allCases {
+            menu.addItem(ActionItem(kind.label) { [model] in
+                model.setTransition(into: clip.id, Transition(kind: kind, duration: 0.5))
+            })
+        }
+        menu.popUp(positioning: nil, at: CGPoint(x: r.minX, y: r.maxY + 4), in: self)
+    }
+
     private func hit(at p: CGPoint) -> Hit? {
         guard p.y >= TimelineLayout.ruler else { return nil }
         if let h = transitionEdgeHit(at: p) { return h }
+        if model.tool != .cut, let h = cutButtonHit(at: p) { return h }
         let project = model.project
         let locked = Set(project.videoTracks.filter(\.locked).map(\.id) + project.audioTracks.filter(\.locked).map(\.id))
         for c in project.clips where !locked.contains(c.trackID) {
@@ -517,7 +552,7 @@ final class TimelineCanvas: NSView {
             newHover = (h.clip.id, h.zone)
             switch h.zone {
             case .left, .right, .transitionEdge: newCursor = .resizeLeftRight
-            case .fadeIn, .fadeOut: newCursor = .pointingHand
+            case .fadeIn, .fadeOut, .addTransition: newCursor = .pointingHand
             case .gain: newCursor = .resizeUpDown
             case .body: newCursor = .arrow
             }
@@ -609,6 +644,10 @@ final class TimelineCanvas: NSView {
 
         let group = model.project.unlocked(model.project.linked([h.clip.id]))
         switch h.zone {
+        case .addTransition:
+            drag = .none
+            showTransitionMenu(into: h.clip, below: h.rect)
+            return
         case .transitionEdge:
             if !model.selection.contains(h.clip.id) { model.selection = group }
             model.commitLive()
@@ -1506,6 +1545,26 @@ final class TimelineCanvas: NSView {
             drawClip(c, ctx: ctx, alpha: 0.55, lockedTracks: lockedTracks, assetsByID: assetsByID, ghostIDs: ghostIDs)
         }
 
+        // MOGA: un cuadrito "+" en cada corte sin transición; al pulsarlo se elige cuál poner.
+        if case .none = drag {
+            for b in project.clips where b.transitionIn == nil && !lifted.contains(b.id) && !lockedTracks.contains(b.trackID) {
+                guard let r = cutButtonRect(b), r.maxX > 0, r.minX < bounds.width, project.previous(touching: b) != nil else { continue }
+                let hot = hover?.id == b.id && hover?.zone == .addTransition
+                let box = CGPath(roundedRect: r, cornerWidth: 4, cornerHeight: 4, transform: nil)
+                ctx.addPath(box)
+                ctx.setFillColor(NSColor(white: 0.07, alpha: hot ? 0.96 : 0.72).cgColor)
+                ctx.fillPath()
+                ctx.addPath(box)
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(hot ? 1 : 0.55).cgColor)
+                ctx.setLineWidth(hot ? 1.5 : 1)
+                ctx.strokePath()
+                ctx.move(to: CGPoint(x: r.midX - 4, y: r.midY)); ctx.addLine(to: CGPoint(x: r.midX + 4, y: r.midY))
+                ctx.move(to: CGPoint(x: r.midX, y: r.midY - 4)); ctx.addLine(to: CGPoint(x: r.midX, y: r.midY + 4))
+                ctx.setLineWidth(1.5)
+                ctx.strokePath()
+            }
+        }
+
         // Transitions: skip both O(N^2) loops completely when the project has no transitions.
         if project.clips.contains(where: { $0.transitionIn != nil }) {
             // Hatched block over the stretch each visual transition covers.
@@ -1952,6 +2011,24 @@ final class TimelineCanvas: NSView {
             ctx.fill(CGRect(x: r.minX, y: r.maxY - 5, width: r.width, height: 5))
         case .text:
             break
+        }
+
+        // MOGA: keyframes — a small diamond at each key time along the clip's lower edge.
+        if c.anim != nil, r.width > 26, r.height > 24 {
+            let cy = r.maxY - 7
+            for kt in c.keyTimes {
+                let kx = x(kt)
+                guard kx > r.minX - 1, kx < r.maxX + 1 else { continue }
+                let d: CGFloat = 4.5
+                let dia = CGMutablePath()
+                dia.move(to: CGPoint(x: kx, y: cy - d)); dia.addLine(to: CGPoint(x: kx + d, y: cy))
+                dia.addLine(to: CGPoint(x: kx, y: cy + d)); dia.addLine(to: CGPoint(x: kx - d, y: cy)); dia.closeSubpath()
+                ctx.addPath(dia)
+                ctx.setFillColor(NSColor.white.cgColor)
+                ctx.setStrokeColor(NSColor(white: 0, alpha: 0.7).cgColor)
+                ctx.setLineWidth(1)
+                ctx.drawPath(using: .fillStroke)
+            }
         }
 
         // Title strip

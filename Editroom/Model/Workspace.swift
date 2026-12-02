@@ -169,5 +169,16 @@ final class Workspace: ObservableObject {
 final class PanelLayout: ObservableObject {
     static let shared = PanelLayout()
     @Published var libraryWidth: CGFloat = 252
+    /// MOGA: qué se ve en la columna izquierda y qué paneles están a la vista (menú Window).
+    enum LeftTab: String { case media, effects }
+    @Published var leftTab = LeftTab(rawValue: UserDefaults.standard.string(forKey: "moga.leftTab") ?? "") ?? .media {
+        didSet { UserDefaults.standard.set(leftTab.rawValue, forKey: "moga.leftTab") }
+    }
+    @Published var showLibrary = UserDefaults.standard.object(forKey: "moga.showLibrary") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showLibrary, forKey: "moga.showLibrary") }
+    }
+    @Published var showInspector = UserDefaults.standard.object(forKey: "moga.showInspector") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showInspector, forKey: "moga.showInspector") }
+    }
     @Published var timelineHeight: CGFloat = 360
 }

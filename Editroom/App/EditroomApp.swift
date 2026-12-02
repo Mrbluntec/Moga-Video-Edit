@@ -350,6 +350,17 @@ struct EditroomApp: App {
                 Toggle("Audio Scrubbing", isOn: bind(\.audioScrub)).keyboardShortcut(keys.menu(.audioScrubbing))
             }
             CommandGroup(before: .windowArrangement) {
+                // MOGA: paneles a la vista, como el menú Window de Premiere.
+                Toggle("Media", isOn: Binding(
+                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .media },
+                    set: { on in PanelLayout.shared.leftTab = .media; PanelLayout.shared.showLibrary = on }))
+                Toggle("Effects", isOn: Binding(
+                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .effects },
+                    set: { on in PanelLayout.shared.leftTab = .effects; PanelLayout.shared.showLibrary = on }))
+                Toggle("Inspector", isOn: Binding(
+                    get: { PanelLayout.shared.showInspector },
+                    set: { PanelLayout.shared.showInspector = $0 }))
+                Divider()
                 Button("Show Previous Tab") { workspace.selectPrevious() }.keyboardShortcut(keys.menu(.previousTab))
                     .disabled(workspace.tabs.count < 2)
                 Button("Show Next Tab") { workspace.selectNext() }.keyboardShortcut(keys.menu(.nextTab))

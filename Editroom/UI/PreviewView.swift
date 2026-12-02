@@ -166,6 +166,10 @@ struct PreviewView: View {
                     if let c = clip, c.isTransformable, let m = c.mask, m.on, !model.isPlaying, source.current == nil {
                         MaskHandles(model: model, clip: c, mask: m, w: w, h: h)
                     }
+                    // MOGA: el objetivo del seguimiento, para llevarlo sobre lo que se quiere seguir.
+                    if let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
+                        TrackTargetHandle(model: model, clip: c, track: t, w: w, h: h)
+                    }
                 }
                 .frame(width: w, height: h, alignment: .topLeading)
                 .coordinateSpace(name: "viewer")
@@ -230,6 +234,52 @@ struct PreviewView: View {
                             model.commitLive()
                         }
                 )
+    }
+}
+
+/// MOGA: el objetivo de seguimiento en el visor: una caja con mira. Sigue lo seguido mientras no se haya estabilizado el clip.
+private struct TrackTargetHandle: View {
+    let model: EditorModel
+    let clip: Clip
+    let track: TrackData
+    let w: CGFloat
+    let h: CGFloat
+    @State private var start: CGPoint?
+
+    private var shown: CGPoint {
+        var x = track.x, y = track.y
+        if track.isTracked, !clip.hasTrack("x"), !clip.hasTrack("y") {
+            let o = track.offset(at: model.playhead - clip.start)
+            x += o.dx; y += o.dy
+        }
+        return CGPoint(x: x * w, y: y * h)
+    }
+
+    var body: some View {
+        let side = max(CGFloat(track.size) * h, 14)
+        let c = shown
+        ZStack {
+            RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(0.95), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+            RoundedRectangle(cornerRadius: 3).stroke(Color.black.opacity(0.35), lineWidth: 0.5).padding(-1)
+            Path { p in
+                p.move(to: CGPoint(x: side / 2 - 6, y: side / 2)); p.addLine(to: CGPoint(x: side / 2 + 6, y: side / 2))
+                p.move(to: CGPoint(x: side / 2, y: side / 2 - 6)); p.addLine(to: CGPoint(x: side / 2, y: side / 2 + 6))
+            }.stroke(Color.white, lineWidth: 1.5)
+        }
+        .frame(width: side, height: side)
+        .contentShape(Rectangle())
+        .position(c)
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("viewer"))
+                .onChanged { v in
+                    if start == nil { start = shown }
+                    guard let s = start else { return }
+                    let nx = min(max(Double((s.x + v.translation.width) / w), 0), 1)
+                    let ny = min(max(Double((s.y + v.translation.height) / h), 0), 1)
+                    model.setTrackTarget(clip.id, final: false, anchorAtPlayhead: true) { $0.x = nx; $0.y = ny }
+                }
+                .onEnded { _ in start = nil; model.commitLive() }
+        )
     }
 }
 

@@ -2053,7 +2053,16 @@ final class EditorModel: ObservableObject {
         let dur = payloadDuration(payload)
         switch payload {
         case .solid:
-            return [Clip(trackID: videoTrack, kind: .solid, start: start, duration: dur)]
+            var solid = Clip(trackID: videoTrack, kind: .solid, start: start, duration: dur)
+            if let spec = pendingShape {
+                solid.shape = spec
+                solid.color = RGBA(r: 0.96, g: 0.72, b: 0.24, a: 1)
+            }
+            if let spec = pendingParticles {
+                solid.particles = spec
+                solid.color = RGBA(r: 1, g: 0.78, b: 0.35, a: 1)
+            }
+            return [solid]
         case .text:
             return [Clip(trackID: videoTrack, kind: .text, start: start, duration: dur)]
         case .asset(let id):
@@ -2084,6 +2093,25 @@ final class EditorModel: ObservableObject {
             p.resolveOverlaps(keeping: ids)
         }
         selection = ids
+    }
+
+    /// MOGA: la forma que `makeClips` pone en el sólido que está creando (sólo durante `addShape`).
+    private var pendingShape: ShapeSpec?
+
+    /// MOGA: añade una forma vectorial en el cabezal (un sólido con forma), en la primera pista libre.
+    func addShape(_ spec: ShapeSpec) {
+        pendingShape = spec
+        addAtPlayhead(.solid)
+        pendingShape = nil
+    }
+
+    private var pendingParticles: ParticleSpec?
+
+    /// MOGA: añade un emisor de partículas en el cabezal (un sólido con partículas), en la primera pista libre.
+    func addParticles(_ spec: ParticleSpec) {
+        pendingParticles = spec
+        addAtPlayhead(.solid)
+        pendingParticles = nil
     }
 
     func addAtPlayhead(_ payload: DragPayload) {
@@ -2587,7 +2615,7 @@ final class EditorModel: ObservableObject {
     var canRemoveEffects: Bool {
         project.clips.contains { c in
             selection.contains(c.id) && (c.grade != nil || c.hueSaturation != nil || c.levels != nil || c.mask != nil
-                || c.greenScreen != nil || c.dropShadow != nil || c.voiceIsolation != nil)
+                || c.greenScreen != nil || c.dropShadow != nil || c.voiceIsolation != nil || c.stylize != nil || !(c.fx ?? []).isEmpty || c.anim != nil || c.blend != nil)
         }
     }
 
@@ -2621,6 +2649,8 @@ final class EditorModel: ObservableObject {
                 p.clips[i].mask = nil
                 p.clips[i].greenScreen = nil
                 p.clips[i].dropShadow = nil
+                p.clips[i].stylize = nil
+                p.clips[i].fx = nil; p.clips[i].anim = nil; p.clips[i].blend = nil
                 p.clips[i].voiceIsolation = nil
             }
         }

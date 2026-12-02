@@ -524,7 +524,7 @@ enum MCPTools {
             if kindName == "none" {
                 try await perform([.change(c.id, "No transition") { proj in if let i = proj.index(of: c.id) { proj.clips[i].transitionIn = nil } }], model, who, draft)
             } else {
-                guard let kind = TransitionKind(rawValue: kindName) else { throw MCPToolError("kind is dissolve, dipToBlack, wipe or none.") }
+                guard let kind = TransitionKind(rawValue: kindName) else { throw MCPToolError("kind is dissolve, dipToBlack, wipe, linearWipe, blinds or none.") }
                 guard p.clips.contains(where: { $0.trackID == c.trackID && $0.id != c.id && abs($0.end - c.start) < 1e-3 }) else {
                     throw MCPToolError("Nothing ends where this clip starts on its track, so there's nothing to transition from.")
                 }
@@ -838,6 +838,40 @@ enum MCPTools {
         if let k = c.greenScreen {
             d["green_screen"] = ["on": k.on, "screen": k.blue ? "blue" : "green", "threshold": round3(k.threshold), "feather": round3(k.feather)] as [String: Any]
         }
+        if let st = c.stylize {
+            d["stylize"] = ["on": st.on, "vignette": st.vignette, "grain": st.grain, "chroma": st.aberration, "pixelate": st.pixelate,
+                            "glitch": st.glitch, "mirror": st.mirror.rawValue] as [String: Any]
+        }
+        if let list = c.fx, !list.isEmpty {
+            d["fx"] = list.map { ["kind": $0.kind, "on": $0.on, "values": $0.values] as [String: Any] }
+        }
+        if let b = c.blend, b != .normal { d["blend"] = b.rawValue }
+        if let sp = c.particles {
+            d["particles"] = ["sprite": sp.sprite.rawValue, "rate": sp.rate, "life": sp.life, "speed": round3(sp.speed * 100), "angle": sp.angle,
+                              "spread": sp.spread, "gravity": round3(sp.gravity * 100), "size": round3(sp.size * 100), "size_end": round3(sp.sizeEnd * 100),
+                              "x": round3(sp.x * 100), "y": round3(sp.y * 100), "width": round3(sp.width * 100), "fade_color": sp.fadeColor,
+                              "prewarm": sp.prewarm, "seed": sp.seed] as [String: Any]
+        }
+        if let a = c.text.animation, c.kind == .text {
+            d["animation"] = ["preset": a.preset.rawValue, "by": a.unit.rawValue, "duration": a.duration, "delay": a.stagger,
+                              "distance": a.distance, "out": a.animateOut] as [String: Any]
+        }
+        if let sh = c.shape {
+            d["shape"] = ["kind": sh.kind.rawValue, "width": round3(sh.width * 100), "height": round3(sh.height * 100), "corner": sh.corner,
+                          "points": sh.points, "inner": sh.inner, "outline": sh.outline] as [String: Any]
+        }
+        if let a = c.anim, !a.isEmpty {
+            var out: [[String: Any]] = []
+            for (key, tr) in a.tracks.sorted(by: { $0.key < $1.key }) where !tr.isEmpty {
+                var name = key
+                if key.hasPrefix("fx."), let inst = (c.fx ?? []).first(where: { key.hasPrefix("fx.\($0.id.uuidString).") }) {
+                    name = "fx:" + inst.kind + "." + key.dropFirst("fx.\(inst.id.uuidString).".count)
+                }
+                out.append(["property": name,
+                            "keys": tr.keys.map { ["time": round3(c.start + $0.t), "value": round3($0.v), "ease": $0.ease.rawValue] as [String: Any] }])
+            }
+            d["keyframes"] = out
+        }
         if let s = c.dropShadow {
             d["drop_shadow"] = ["on": s.on, "color": hex(s.color), "opacity": round3(s.opacity), "blur": round3(s.blur), "distance": round3(s.distance)] as [String: Any]
         }
@@ -925,13 +959,19 @@ extension MCPTools {
             tool("delete_markers", "Delete markers", "Removes markers.", ["marker_ids": ["type": "array", "items": ["type": "string"]], "all": ["type": "boolean", "description": "Remove every marker."]]),
             tool("set_in_out", "Set in and out", "The in/out range: what Loop plays and what export can be limited to (range_only).",
                  ["in": num("Timeline seconds."), "out": num("Timeline seconds."), "clear": ["type": "boolean", "description": "Remove the range."]]),
-            tool("set_effects", "Hue/saturation, levels, mask, green screen and voice isolation",
-                 "Effects on a video, photo or solid, and Voice Isolation on sound. voice_isolation (a sound clip, or a video's linked sound): as Final Cut's, keeps the voice and takes out everything else (noise, room, music); amount (0...100, default 100: all of it out); it's made in the background the first time. hue_saturation (video and photos): Photoshop's Hue/Saturation, for all colors (range master) or one range of them. levels (video and photos): black and white points, 0...255. mask: a rectangle on the clip's picture (before set_transform moves and scales it, so it goes with it), corners 100 for fully round (a circle when square), a shadow under it; a rounded mask with a shadow plus a smaller scale makes a picture-in-picture. green_screen: takes the green (or blue) screen out of the picture, showing what's on the tracks below. Give an object to add or change one (leave out what shouldn't change); {\"remove\": true} takes it off.",
+            tool("set_effects", "Hue/saturation, levels, mask, green screen, stylize and voice isolation",
+                 "Effects on a video, photo or solid, and Voice Isolation on sound. voice_isolation (a sound clip, or a video's linked sound): as Final Cut's, keeps the voice and takes out everything else (noise, room, music); amount (0...100, default 100: all of it out); it's made in the background the first time. hue_saturation (video and photos): Photoshop's Hue/Saturation, for all colors (range master) or one range of them. levels (video and photos): black and white points, 0...255. mask: a rectangle on the clip's picture (before set_transform moves and scales it, so it goes with it), corners 100 for fully round (a circle when square), a shadow under it; a rounded mask with a shadow plus a smaller scale makes a picture-in-picture. green_screen: takes the green (or blue) screen out of the picture, showing what's on the tracks below. stylize (video, photos and solids): vignette, film grain, chroma (red/blue split), pixelate and glitch (each 0...100, 0 off) and mirror (none, left or top: that half is reflected over the other). Give an object to add or change one (leave out what shouldn't change); {\"remove\": true} takes it off.",
                  ["clip_id": str("A video, photo or solid clip's id."),
                   "hue_saturation": ["type": "object", "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."],
                   "levels": ["type": "object", "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white), midtones (on the same 0...255 scale, between black and white: halfway leaves the midtones, nearer black brightens them, nearer white darkens them; it keeps them in proportion if black or white move after). Give black and white first when changing them too."],
                   "mask": ["type": "object", "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."],
                   "green_screen": ["type": "object", "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."],
+                  "fx": ["type": "object", "description": "Catalogue effects, one entry per kind: {\"glow\": {\"intensity\": 80}, \"invert\": {\"remove\": true}}. Each takes remove (true), on (boolean), amount (0...100, how much of the effect shows; default 100) and its own controls. Kinds and controls (each 0...100 unless noted): \(FXLibrary.all.map { d in d.kind + " (" + (d.params.map { $0.key + ($0.range.lowerBound < 0 || $0.range.upperBound > 100 ? " \(Int($0.range.lowerBound))...\(Int($0.range.upperBound))" : "") }.joined(separator: ", ")) + ")" }.joined(separator: "; "))."],
+                  "particles": ["type": "object", "description": "For a solid: make it a particle emitter, or change it ({remove: true} to make it a plain card). Fields: sprite (soft, dot, spark, square), rate (per second), life (seconds), speed (0-150), angle (degrees, 0 is up), spread (degrees), gravity (-150...150), size (percent of the short side), size_end (percent), x, y (percent from the top-left), width (percent), end_color (hex), fade_color (bool), prewarm (bool), seed. The solid's colour is the birth colour. Or preset: sparks, snow, embers, fireflies, stars, confetti."],
+                  "shape": ["type": "object", "description": "For a solid: change its vector shape (or {remove: true} to make it a full-frame card again): {kind: rectangle, ellipse, triangle, polygon or star; width and height (percent of the frame's shorter side, 2...300); corner (rectangle, 0...100); points (polygon sides or star points, 3...12); inner (star, 10...90); outline (pixels on a 1080-high frame, 0...60); outline_color (hex)}. The solid's color is the fill."],
+                  "blend": ["type": "string", "description": "How the clip mixes with the tracks below it: \(BlendMode.allCases.map(\.rawValue).joined(separator: ", ")). normal takes it off. It only shows with something underneath (put the clip on V2 or higher)."],
+                  "keyframes": ["type": "array", "items": ["type": "object"], "description": "Animation by keyframes: a list of {property, time, value, ease} (set a key), {property, time, remove: true} (take one off) or {property, clear: true} (no longer animated). property: x, y (percent of the frame from the centre, positive y down), scale (percent, 100 = fitted), rotation (degrees, clockwise), opacity (0...100), or fx:<kind>.<control> for an added effect's control (e.g. fx:glow.intensity). time is on the timeline, in seconds, inside the clip. ease (curve to the next key): linear, easeIn, easeOut, easeInOut (default) or hold. Position and Scale keys take over from set_transform and its zoom."],
+                  "stylize": ["type": "object", "description": "remove (true takes it off), on (boolean), vignette, grain, chroma, pixelate, glitch (0...100 each; 0 off), mirror (none, left or top). Leave out what shouldn't change."],
                   "voice_isolation": ["type": "object", "description": "remove (true takes it off), on (boolean), amount (0...100: how much of everything but the voice is taken out; default 100)."]],
                  required: ["clip_id"]),
             tool("set_transform", "Position, scale and zoom", "Moves and scales a video, photo or solid in the frame, for reframing (keeping a subject in a vertical crop, a picture-in-picture). With zoom, it animates over the clip between the full frame and this scale and framing: pushing in on a moment, or following the action in a screen recording. A title's place is set with set_title_style.",
@@ -970,7 +1010,8 @@ extension MCPTools {
                   "shadow_color": str("Hex (default #000000; turns the shadow on)."),
                   "shadow_opacity": num("0...1 (default 0.6; turns the shadow on)."),
                   "shadow_blur": num("Softness in points, for a 1080-pixel-tall frame (0...60; default 14; turns the shadow on)."),
-                  "shadow_distance": num("How far down, in points for a 1080-pixel-tall frame (0...60; default 5; turns the shadow on).")],
+                  "shadow_distance": num("How far down, in points for a 1080-pixel-tall frame (0...60; default 5; turns the shadow on)."),
+                  "animation": ["type": "object", "description": "Animate the title in (and out) by letters, words or lines: {preset: fade|rise|drop|slide|pop|typewriter or none to remove, by: character|word|line, duration (s each piece takes), delay (s between pieces), distance (points, for rise/drop/slide), out (bool: also animate out at the end)}."]],
                  required: ["clip_id"]),
             tool("freeze_frame", "Freeze frame", "Holds one frame of a video clip: the clip is cut there, the held frame goes in, and what follows on its tracks moves along to make room.",
                  ["clip_id": str("A video clip's id."), "at": num("Timeline time inside the clip (default: its middle)."), "seconds": num("How long to hold (default 2).")],
@@ -984,13 +1025,88 @@ extension MCPTools {
                   "solo": ["type": "boolean", "description": "Audio tracks."], "locked": ["type": "boolean"], "gain_db": num("Audio tracks, -60...12.")],
                  required: ["track"]),
             tool("add_solid", "Add solid", "Adds a solid color (a background, a flash, a color card).",
-                 ["color": str("Hex, like #000000 (default black)."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there).")]),
+                 ["color": str("Hex, like #000000 (default black)."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there)."),
+                  "particles": ["type": "object", "description": "Makes it a particle emitter instead of a full-frame card (same fields as set_effects particles, or just {preset: sparks|snow|embers|fireflies|stars|confetti}). The colour is the birth colour."],
+                  "shape": ["type": "object", "description": "Makes it a vector shape instead of a full-frame card: {kind: rectangle, ellipse, triangle, polygon or star; width and height (percent of the frame's shorter side, 2...300); corner (rectangle, 0...100); points (polygon sides or star points, 3...12); inner (star, 10...90); outline (pixels on a 1080-high frame, 0...60); outline_color (hex)}. The solid's color is the fill."]]),
             tool("set_solid_color", "Solid color", "Changes a solid's color.", ["clip_id": str("A solid's id."), "color": str("Hex, like #1A1A1A.")], required: ["clip_id", "color"]),
         ]
     }
 
     static func hex(_ c: RGBA) -> String {
         String(format: "#%02X%02X%02X", Int((c.r * 255).rounded()), Int((c.g * 255).rounded()), Int((c.b * 255).rounded()))
+    }
+
+    /// MOGA: lee el objeto `particles` de add_solid / set_effects sobre un emisor de partida.
+    private static func particlesArg(_ o: [String: Any], base: ParticleSpec) throws -> ParticleSpec {
+        var s = base
+        if let n = o["preset"] as? String {
+            guard let hit = ParticleSpec.presets.first(where: { $0.name.caseInsensitiveCompare(n) == .orderedSame }) else {
+                throw MCPToolError("Particle presets: \(ParticleSpec.presets.map { $0.name.lowercased() }.joined(separator: ", ")).")
+            }
+            s = hit.spec
+        }
+        if let k = o["sprite"] as? String {
+            guard let sprite = ParticleSpec.Sprite(rawValue: k.lowercased()) else {
+                throw MCPToolError("Sprites: \(ParticleSpec.Sprite.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
+            s.sprite = sprite
+        }
+        if let v = double(o["rate"]) { s.rate = v.clamped(to: ParticleSpec.rateRange) }
+        if let v = double(o["life"]) { s.life = v.clamped(to: ParticleSpec.lifeRange) }
+        if let v = double(o["speed"]) { s.speed = v.clamped(to: 0...150) / 100 }
+        if let v = double(o["angle"]) { s.angle = v.clamped(to: -180...180) }
+        if let v = double(o["spread"]) { s.spread = v.clamped(to: 0...360) }
+        if let v = double(o["gravity"]) { s.gravity = v.clamped(to: -150...150) / 100 }
+        if let v = double(o["size"]) { s.size = v.clamped(to: 0.5...20) / 100 }
+        if let v = double(o["size_end"]) { s.sizeEnd = v.clamped(to: 0...300) / 100 }
+        if let v = double(o["x"]) { s.x = v.clamped(to: -10...110) / 100 }
+        if let v = double(o["y"]) { s.y = v.clamped(to: -10...110) / 100 }
+        if let v = double(o["width"]) { s.width = v.clamped(to: 0...120) / 100 }
+        if let c = try colorArg(o["end_color"]) { s.endColor = c; s.fadeColor = true }
+        if let b = o["fade_color"] as? Bool { s.fadeColor = b }
+        if let b = o["prewarm"] as? Bool { s.prewarm = b }
+        if let v = double(o["seed"]) { s.seed = Int(v.rounded()).clamped(to: 0...99) }
+        return s
+    }
+
+    /// MOGA: lee el objeto `animation` de set_title_style; nil si pide quitarla.
+    private static func textAnimArg(_ o: [String: Any], base: TextAnim?) throws -> TextAnim? {
+        var a = base ?? TextAnim()
+        if let n = o["preset"] as? String {
+            if n.lowercased() == "none" { return nil }
+            guard let k = TextAnim.Preset(rawValue: n.lowercased()) else {
+                throw MCPToolError("Animation presets: none, \(TextAnim.Preset.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
+            a.preset = k
+        }
+        if let n = o["by"] as? String {
+            guard let u = TextAnim.Unit(rawValue: n.lowercased()) else { throw MCPToolError("by is character, word or line.") }
+            a.unit = u
+        }
+        if let v = double(o["duration"]) { a.duration = v.clamped(to: TextAnim.durationRange) }
+        if let v = double(o["delay"]) { a.stagger = v.clamped(to: TextAnim.staggerRange) }
+        if let v = double(o["distance"]) { a.distance = v.clamped(to: TextAnim.distanceRange) }
+        if let b = o["out"] as? Bool { a.animateOut = b }
+        return a
+    }
+
+    /// MOGA: lee el objeto `shape` de add_solid / set_effects sobre una forma de partida.
+    private static func shapeArg(_ o: [String: Any], base: ShapeSpec) throws -> ShapeSpec {
+        var s = base
+        if let k = o["kind"] as? String {
+            guard let kind = ShapeSpec.Kind(rawValue: k.lowercased()) else {
+                throw MCPToolError("Shape kinds: \(ShapeSpec.Kind.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
+            s.kind = kind
+        }
+        if let v = double(o["width"]) { s.width = (v / 100).clamped(to: ShapeSpec.sizeRange) }
+        if let v = double(o["height"]) { s.height = (v / 100).clamped(to: ShapeSpec.sizeRange) }
+        if let v = double(o["corner"]) { s.corner = v.clamped(to: 0...100) }
+        if let v = double(o["points"]) { s.points = Int(v.rounded()).clamped(to: 3...12) }
+        if let v = double(o["inner"]) { s.inner = v.clamped(to: 10...90) }
+        if let v = double(o["outline"]) { s.outline = v.clamped(to: 0...60) }
+        if let c = try colorArg(o["outline_color"]) { s.outlineColor = c }
+        return s
     }
 
     private static func colorArg(_ v: Any?) throws -> RGBA? {
@@ -1231,6 +1347,92 @@ extension MCPTools {
                 if let v = double(o["feather"]) { k.feather = v.clamped(to: 0...100) }
                 key = k
             }
+            var stylize = c.stylize
+            if removes(args["stylize"]) { stylize = nil } else if let o = args["stylize"] as? [String: Any] {
+                var v = stylize ?? Stylize()
+                v.on = o["on"] as? Bool ?? true
+                if let x = double(o["vignette"]) { v.vignette = x.clamped(to: 0...100) }
+                if let x = double(o["grain"]) { v.grain = x.clamped(to: 0...100) }
+                if let x = double(o["chroma"]) { v.aberration = x.clamped(to: 0...100) }
+                if let x = double(o["pixelate"]) { v.pixelate = x.clamped(to: 0...100) }
+                if let x = double(o["glitch"]) { v.glitch = x.clamped(to: 0...100) }
+                if let m = (o["mirror"] as? String).flatMap({ Stylize.Mirror(rawValue: $0.lowercased()) }) { v.mirror = m }
+                stylize = v
+            }
+            var fxList = c.fx
+            if let o = args["fx"] as? [String: Any] {
+                var list = fxList ?? []
+                for (kind, raw) in o {
+                    guard let def = FXLibrary.def(kind) else {
+                        throw MCPToolError("There's no effect '\(kind)'. Kinds: \(FXLibrary.all.map(\.kind).joined(separator: ", ")).")
+                    }
+                    if removes(raw) { list.removeAll { $0.kind == kind }; continue }
+                    let vals = raw as? [String: Any] ?? [:]
+                    var inst = list.first { $0.kind == kind } ?? FXLibrary.newInstance(kind) ?? FXInstance(kind: kind)
+                    inst.on = vals["on"] as? Bool ?? true
+                    for p in def.params + [FXLibrary.amountParam] {
+                        if let x = double(vals[p.key]) { inst.values[p.key] = x.clamped(to: p.range) }
+                    }
+                    if let i = list.firstIndex(where: { $0.kind == kind }) { list[i] = inst } else { list.append(inst) }
+                }
+                fxList = list.isEmpty ? nil : list
+            }
+            var shapeValue = c.shape
+            if c.kind == .solid {
+                if removes(args["shape"]) { shapeValue = nil }
+                else if let o = args["shape"] as? [String: Any] { shapeValue = try shapeArg(o, base: c.shape ?? ShapeSpec()) }
+            } else if args["shape"] != nil { throw MCPToolError("Only a solid takes a shape: add one with add_solid.") }
+            var particlesValue = c.particles
+            if c.kind == .solid {
+                if removes(args["particles"]) { particlesValue = nil }
+                else if let o = args["particles"] as? [String: Any] { particlesValue = try particlesArg(o, base: c.particles ?? ParticleSpec()) }
+            } else if args["particles"] != nil { throw MCPToolError("Only a solid takes particles: add one with add_solid.") }
+            var blendValue = c.blend
+            if let b = args["blend"] as? String {
+                let key = b.lowercased().replacingOccurrences(of: " ", with: "")
+                guard let m = BlendMode.allCases.first(where: { $0.rawValue.lowercased() == key || $0.label.lowercased().replacingOccurrences(of: " ", with: "") == key }) else {
+                    throw MCPToolError("There's no blend mode '\(b)'. Modes: \(BlendMode.allCases.map(\.rawValue).joined(separator: ", ")).")
+                }
+                blendValue = m == .normal ? nil : m
+            }
+            var animEdits: [(inout Clip) -> Void] = []
+            if let list = args["keyframes"] as? [[String: Any]] {
+                for o in list {
+                    guard let prop = o["property"] as? String else { throw MCPToolError("Each keyframe needs a property.") }
+                    var key = prop
+                    var range: ClosedRange<Double>
+                    var k = 1.0
+                    if let ap = AnimProp(rawValue: prop) {
+                        range = ap.range
+                        k = ap.shown.k
+                    } else if prop.hasPrefix("fx:") {
+                        let parts = prop.dropFirst(3).split(separator: ".", maxSplits: 1).map(String.init)
+                        guard parts.count == 2, let def = FXLibrary.def(parts[0]),
+                              let param = (def.params + [FXLibrary.amountParam]).first(where: { $0.key == parts[1] }) else {
+                            throw MCPToolError("There's no effect control '\(prop)'. Use fx:<kind>.<control>, e.g. fx:glow.intensity.")
+                        }
+                        guard let inst = (fxList ?? []).first(where: { $0.kind == parts[0] }) else {
+                            throw MCPToolError("Add the effect '\(parts[0])' first (the fx argument) before animating it.")
+                        }
+                        key = ClipAnim.fxKey(inst.id, param.key)
+                        range = param.range
+                    } else {
+                        throw MCPToolError("Can't animate '\(prop)'. Use x, y, scale, rotation, opacity or fx:<kind>.<control>.")
+                    }
+                    let (lo, hi, kk, kind) = (range.lowerBound, range.upperBound, k, key)
+                    if o["clear"] as? Bool == true { animEdits.append { $0.clearTrack(kind) }; continue }
+                    guard let time = double(o["time"]) else { throw MCPToolError("A keyframe needs a time (seconds on the timeline).") }
+                    guard time >= c.start - 1e-6, time <= c.end + 1e-6 else {
+                        throw MCPToolError("Keyframe time \(round3(time)) is outside the clip (\(round3(c.start))...\(round3(c.end))).")
+                    }
+                    if o["remove"] as? Bool == true { animEdits.append { $0.removeKey(kind, at: time) }; continue }
+                    guard let raw = double(o["value"]) else { throw MCPToolError("A keyframe needs a value.") }
+                    let value = (raw / kk).clamped(to: lo...hi)
+                    let ease = (o["ease"] as? String).flatMap { KeyEase(rawValue: $0) }
+                    if o["ease"] != nil, ease == nil { throw MCPToolError("ease is one of: \(KeyEase.allCases.map(\.rawValue).joined(separator: ", ")).") }
+                    animEdits.append { $0.setKey(kind, value, at: time, ease: ease) }
+                }
+            }
             var hueSat = c.hueSaturation, levels = c.levels
             let footage = c.kind == .video || c.kind == .image
             if removes(args["hue_saturation"]) { hueSat = nil } else if let o = args["hue_saturation"] as? [String: Any] {
@@ -1255,7 +1457,7 @@ extension MCPTools {
                 if v.white <= v.black { v.white = min(255, v.black + 1) }
                 levels = v
             }
-            let (m, k, s, hs, lv) = (mask, key, shadow, hueSat, levels)
+            let (m, k, s, hs, lv, sty, fxs) = (mask, key, shadow, hueSat, levels, stylize, fxList)
             try await perform([.change(c.id, "Effects") { q in
                 guard let i = q.index(of: c.id) else { return }
                 q.clips[i].mask = m
@@ -1263,6 +1465,12 @@ extension MCPTools {
                 q.clips[i].dropShadow = s
                 q.clips[i].hueSaturation = hs
                 q.clips[i].levels = lv
+                q.clips[i].stylize = sty
+                q.clips[i].fx = fxs
+                q.clips[i].blend = blendValue
+                q.clips[i].shape = shapeValue
+                q.clips[i].particles = particlesValue
+                for edit in animEdits { edit(&q.clips[i]) }
             }] + enhanceEdits, model, who, draft)
             return json(clipsJSON([c.id], now()))
 
@@ -1403,10 +1611,13 @@ extension MCPTools {
             let shadowOpacity = double(args["shadow_opacity"]).map { $0.clamped(to: 0...1) }
             let shadowBlur = double(args["shadow_blur"]).map { $0.clamped(to: 0...60) }
             let shadowDistance = double(args["shadow_distance"]).map { $0.clamped(to: 0...60) }
+            var animSet = false
+            var animValue: TextAnim?
+            if let o = args["animation"] as? [String: Any] { animValue = try textAnimArg(o, base: c.text.animation); animSet = true }
             let outlineSet = outlineOn != nil || outlineColor != nil || outlineWidth != nil
             let shadowSet = shadowOn != nil || shadowColor != nil || shadowOpacity != nil || shadowBlur != nil || shadowDistance != nil
-            guard font != nil || color != nil || words != nil || size != nil || bold != nil || x != nil || y != nil || outlineSet || shadowSet else {
-                throw MCPToolError("Give at least one of text, font, size, bold, color, x, y, outline…, shadow….")
+            guard font != nil || color != nil || words != nil || size != nil || bold != nil || x != nil || y != nil || outlineSet || shadowSet || animSet else {
+                throw MCPToolError("Give at least one of text, font, size, bold, color, x, y, outline…, shadow…, animation.")
             }
             var edits: [MagicEdit] = []
             if let words { edits.append(.type(c.id, words)) }
@@ -1418,6 +1629,7 @@ extension MCPTools {
                 if let bold { q.clips[i].text.bold = bold }
                 if let x { q.clips[i].text.x = x }
                 if let y { q.clips[i].text.y = y }
+                if animSet { q.clips[i].text.animation = animValue }
                 if outlineSet {
                     var o = q.clips[i].text.outline ?? TextOutline()
                     o.on = outlineOn ?? true
@@ -1548,6 +1760,8 @@ extension MCPTools {
             }
             var solid = Clip(trackID: track, kind: .solid, start: start, duration: length)
             solid.color = color
+            if let o = args["shape"] as? [String: Any] { solid.shape = try shapeArg(o, base: ShapeSpec()) }
+            if let o = args["particles"] as? [String: Any] { solid.particles = try particlesArg(o, base: ParticleSpec()) }
             edits.append(.place([solid], asset: nil))
             try await perform(edits, model, who, draft)
             return json(clipsJSON([solid.id], now()))

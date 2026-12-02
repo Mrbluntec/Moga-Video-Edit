@@ -1,0 +1,463 @@
+import SwiftUI
+import AppKit
+import CoreImage
+
+/// MOGA: panel "Effects", como el de Premiere pero con miniaturas: cada tarjeta muestra el efecto ya aplicado a una imagen
+/// de muestra. Filtros por categoría arriba, buscador, y doble clic (o el botón "+") para aplicarlo al clip elegido.
+/// Es una vista más del editor: llama a los mismos cambios que el inspector y lee el catálogo `FXLibrary`.
+struct EffectsPanel: View {
+    @ObservedObject var model: EditorModel
+    @State private var query = ""
+    @State private var filter = "All"
+    @State private var note: String?
+
+    fileprivate struct Item: Identifiable {
+        let id: String
+        let name: String
+        let group: String
+        let symbol: String
+        let blurb: String
+        var thumb: (() async -> CIImage)?
+        let run: () -> String?              // devuelve un aviso (éxito o motivo de no aplicar)
+    }
+
+    private static let groupOrder = ["Shapes", "Text", "Particles", "Transitions", "Stylize", "Blur & Sharpen", "Light & Glow", "Distort", "Retro", "Color", "Looks", "Adjust"]
+    private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+
+    var body: some View {
+        let all = items
+        let shown = all.filter { item in
+            if !query.isEmpty { return item.name.localizedCaseInsensitiveContains(query) || item.blurb.localizedCaseInsensitiveContains(query) }
+            return filter == "All" || item.group == filter
+        }
+        VStack(spacing: 0) {
+            search
+            chips
+            ScrollViewReader { proxy in
+            ScrollView {
+                Color.clear.frame(height: 0).id("fx-top")
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(Self.groupOrder, id: \.self) { group in
+                        let rows = shown.filter { $0.group == group }
+                        if !rows.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if filter == "All" || !query.isEmpty {
+                                    Text(group.uppercased()).font(Theme.label()).kerning(1.2).foregroundStyle(Theme.textDim)
+                                }
+                                LazyVGrid(columns: columns, spacing: 10) {
+                                    ForEach(rows) { EffectCard(item: $0, apply: apply) }
+                                }
+                            }
+                        }
+                    }
+                    if shown.isEmpty {
+                        Text("Nothing matches \"\(query)\".")
+                            .font(.system(size: 11.5)).foregroundStyle(Theme.textDim)
+                            .frame(maxWidth: .infinity).padding(.top, 30)
+                    }
+                }
+                .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
+            }
+            .onAppear { DispatchQueue.main.async { proxy.scrollTo("fx-top", anchor: .top) } }
+            .onChange(of: filter) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
+            .onChange(of: query) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
+            }
+            Hairline()
+            footer
+        }
+        .background(Theme.panel)
+    }
+
+    // MARK: - Piezas
+
+    private var search: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.textDim)
+            TextField("Search effects", text: $query)
+                .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.text)
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)) }
+                    .buttonStyle(.plain).foregroundStyle(Theme.textDim)
+            }
+        }
+        .padding(.horizontal, 10).frame(height: 28)
+        .background(Theme.field, in: RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 6)
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(["All"] + Self.groupOrder, id: \.self) { name in
+                    let on = filter == name && query.isEmpty
+                    Button { filter = name; query = "" } label: {
+                        Text(name)
+                            .font(.system(size: 10.5, weight: on ? .semibold : .regular))
+                            .foregroundStyle(on ? Theme.onText : Theme.textDim)
+                            .padding(.horizontal, 9).frame(height: 22)
+                            .background(on ? Theme.accent : Theme.field, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .frame(height: 30)
+    }
+
+    private var footer: some View {
+        let count = picture.count
+        let text: String
+        if let note { text = note }
+        else if count == 0 { text = "Select a clip, then double-click an effect or press +." }
+        else if count == 1, let c = model.project.clip(picture.first!) { text = "Applies to \(model.project.name(of: c))." }
+        else { text = "Applies to \(count) selected clips." }
+        return HStack(spacing: 6) {
+            Image(systemName: count == 0 ? "cursorarrow.click" : "checkmark.circle").font(.system(size: 10.5))
+            Text(text).lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 10.5))
+        .foregroundStyle(Theme.textDim)
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .onChange(of: model.selection) { _, _ in note = nil }
+    }
+
+    private func apply(_ item: Item) { note = item.run() ?? "\(item.name) applied." }
+
+    // MARK: - Qué se aplica
+
+    /// Clips elegidos que se pueden tocar: sin pistas bloqueadas ni sonido.
+    private var picture: Set<UUID> {
+        let p = model.project
+        return Set(p.unlocked(model.selection).filter { p.clip($0).map { $0.kind != .audio } ?? false })
+    }
+
+    private func edit(_ name: String, _ change: @escaping (inout Clip) -> Void) -> () -> String? {
+        { [model] in
+            let p = model.project
+            let ids = Set(p.unlocked(model.selection).filter { p.clip($0).map { $0.kind != .audio } ?? false })
+            guard !ids.isEmpty else { return "Select a clip first." }
+            model.mutate { q in for i in q.clips.indices where ids.contains(q.clips[i].id) { change(&q.clips[i]) } }
+            return "\(name) applied to \(ids.count) clip\(ids.count == 1 ? "" : "s")."
+        }
+    }
+
+    private func stylize(_ name: String, _ f: @escaping (inout Stylize) -> Void) -> () -> String? {
+        edit(name) { c in
+            var s = c.stylize ?? Stylize()
+            s.on = true
+            f(&s)
+            c.stylize = s
+        }
+    }
+
+    private func fx(_ def: FXDef) -> () -> String? {
+        edit(def.name) { c in
+            var list = c.fx ?? []
+            if let i = list.firstIndex(where: { $0.kind == def.kind }) { list[i].on = true }
+            else if let n = FXLibrary.newInstance(def.kind) { list.append(n) }
+            c.fx = list
+        }
+    }
+
+    private func transition(_ kind: TransitionKind) -> () -> String? {
+        { [model] in
+            let p = model.project
+            let ids = Set(p.unlocked(model.selection).filter { id in
+                guard let c = p.clip(id), c.kind != .audio else { return false }
+                return p.previous(touching: c) != nil
+            })
+            guard !ids.isEmpty else { return "Select a clip that follows another one on its track." }
+            model.setTransitions(into: ids) { $0 = Transition(kind: kind, duration: 0.5) }
+            return "\(kind.label) added at the start of \(ids.count) clip\(ids.count == 1 ? "" : "s")."
+        }
+    }
+
+    // MARK: - Catálogo del panel
+
+    private var items: [Item] {
+        var out: [Item] = []
+
+        for (name, blurb, spec) in ShapeSpec.presets {
+            out.append(Item(id: "sh/\(name)", name: name, group: "Shapes", symbol: spec.kind.symbol, blurb: blurb,
+                            thumb: { Thumbs.shape(spec) },
+                            run: { [model] in model.addShape(spec); return "\(name) added at the playhead." }))
+        }
+
+        for preset in TextAnim.Preset.allCases {
+            out.append(Item(id: "tx/\(preset.rawValue)", name: preset.label, group: "Text", symbol: preset.symbol,
+                            blurb: "Animates a selected title letter by letter.",
+                            thumb: { Thumbs.text(preset) },
+                            run: { [model] in
+                                let p = model.project
+                                let ids = Set(p.unlocked(model.selection).filter { p.clip($0)?.kind == .text })
+                                guard !ids.isEmpty else { return "Select a title first." }
+                                model.mutate { q in
+                                    for i in q.clips.indices where ids.contains(q.clips[i].id) {
+                                        var a = q.clips[i].text.animation ?? TextAnim()
+                                        a.preset = preset
+                                        q.clips[i].text.animation = a
+                                    }
+                                }
+                                return "\(preset.label) added to \(ids.count) title\(ids.count == 1 ? "" : "s")."
+                            }))
+        }
+
+        for (name, blurb, spec) in ParticleSpec.presets {
+            out.append(Item(id: "pt/\(name)", name: name, group: "Particles", symbol: "sparkles", blurb: blurb,
+                            thumb: { Thumbs.particles(spec) },
+                            run: { [model] in model.addParticles(spec); return "\(name) added at the playhead." }))
+        }
+
+        for kind in TransitionKind.allCases {
+            out.append(Item(id: "tr/\(kind.rawValue)", name: kind.label, group: "Transitions", symbol: "rectangle.on.rectangle",
+                            blurb: "Goes at the start of a clip that follows another.",
+                            thumb: { Thumbs.transition(kind) }, run: transition(kind)))
+        }
+
+        let stylizeItems: [(String, String, String, Stylize)] = [
+            ("Vignette", "circle.dashed", "Darkens the edges.", Stylize(vignette: 55)),
+            ("Film Grain", "circle.grid.3x3", "Moving film grain.", Stylize(grain: 45)),
+            ("Chromatic Aberration", "camera.filters", "Splits red and blue like a cheap lens.", Stylize(aberration: 50)),
+            ("Pixelate", "square.grid.3x3", "Big square pixels.", Stylize(pixelate: 35)),
+            ("Glitch", "waveform.path", "Bands that jump sideways.", Stylize(glitch: 55)),
+            ("Mirror", "rectangle.split.2x1", "Reflects one half over the other.", Stylize(mirror: .left)),
+        ]
+        for (name, sym, blurb, sample) in stylizeItems {
+            out.append(Item(id: "st/\(name)", name: name, group: "Stylize", symbol: sym, blurb: blurb,
+                            thumb: { StylizeEffects.apply(Thumbs.sample, sample, time: 1.3) },
+                            run: stylize(name) { s in
+                                if sample.vignette > 0 { s.vignette = max(s.vignette, sample.vignette) }
+                                if sample.grain > 0 { s.grain = max(s.grain, sample.grain) }
+                                if sample.aberration > 0 { s.aberration = max(s.aberration, sample.aberration) }
+                                if sample.pixelate > 0 { s.pixelate = max(s.pixelate, sample.pixelate) }
+                                if sample.glitch > 0 { s.glitch = max(s.glitch, sample.glitch) }
+                                if sample.mirror != .none { s.mirror = sample.mirror }
+                            }))
+        }
+        for pr in Stylize.presets {
+            out.append(Item(id: "sp/\(pr.name)", name: pr.name, group: "Stylize", symbol: "wand.and.stars", blurb: "Stylize preset: several settings at once.",
+                            thumb: { StylizeEffects.apply(Thumbs.sample, pr.value, time: 1.3) },
+                            run: edit(pr.name) { $0.stylize = pr.value }))
+        }
+
+        for def in FXLibrary.all {
+            out.append(Item(id: "fx/\(def.kind)", name: def.name, group: def.category.rawValue, symbol: def.symbol, blurb: def.blurb,
+                            thumb: { FXLibrary.apply(FXLibrary.newInstance(def.kind)!, to: Thumbs.sample, time: 1.3) },
+                            run: fx(def)))
+        }
+
+        for look in BuiltInLook.all {
+            out.append(Item(id: "lk/\(look.name)", name: look.name, group: "Looks", symbol: "camera.filters", blurb: "Colour look.",
+                            thumb: { await Thumbs.look(look.name) },
+                            run: edit(look.name) { c in
+                                var g = c.grade ?? ColorGrade()
+                                g.look = look.name
+                                c.grade = g
+                            }))
+        }
+
+        let adjust: [(String, String, String, (inout Clip) -> Void)] = [
+            ("Color", "circle.lefthalf.filled", "Colour wheels, exposure, contrast.", { $0.grade = $0.grade ?? ColorGrade() }),
+            ("Hue/Saturation", "paintpalette", "Shift hue, saturation and lightness.", { $0.hueSaturation = $0.hueSaturation ?? HueSaturation() }),
+            ("Levels", "slider.horizontal.3", "Black, white and midtone points.", { $0.levels = $0.levels ?? LevelsAdjust() }),
+            ("Mask", "circle.square", "Keep or hide a shape of the picture.", { $0.mask = $0.mask ?? ClipMask() }),
+            ("Green Screen", "person.crop.rectangle", "Key out a green or blue screen.", { $0.greenScreen = $0.greenScreen ?? ChromaKey() }),
+        ]
+        for (name, sym, blurb, change) in adjust {
+            out.append(Item(id: "ad/\(name)", name: name, group: "Adjust", symbol: sym, blurb: blurb, thumb: nil, run: edit(name, change)))
+        }
+        return out
+    }
+}
+
+// MARK: - Miniaturas
+
+/// Imagen de muestra y miniaturas hechas con Core Image, una sola vez cada una y fuera del hilo principal.
+private enum Thumbs {
+    static let sample = FXSample.make(width: 200, height: 124)
+
+    /// Una forma sobre el fondo oscuro de las miniaturas.
+    static func shape(_ spec: ShapeSpec) -> CIImage {
+        let fill = RGBA(r: 0.96, g: 0.72, b: 0.24, a: 1)
+        guard let img = ShapeRenderer.image(spec, fill: fill, size: sample.extent.size) else { return back }
+        return img.composited(over: back)
+    }
+    /// Partículas a mitad de vida sobre el fondo oscuro.
+    static func particles(_ spec: ParticleSpec) -> CIImage {
+        var s = spec
+        s.prewarm = true
+        let color = RGBA(r: 1, g: 0.78, b: 0.35, a: 1)
+        let plan = ParticlePlan(spec: s, color: color, start: 0, canvas: sample.extent.size)
+        guard let img = plan.image(at: 1.5) else { return back }
+        return img.composited(over: back)
+    }
+
+    /// Cuatro letras con la animación a medias: las primeras ya puestas, las últimas por llegar.
+    static func text(_ preset: TextAnim.Preset) -> CIImage {
+        let size = sample.extent.size
+        guard let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return back }
+        let anim = TextAnim(preset: preset)
+        let font = NSFont.systemFont(ofSize: 44, weight: .bold)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        for (i, ch) in "MOGA".enumerated() {
+            let pose = anim.pose([1, 0.8, 0.45, 0.15][i])
+            let str = NSAttributedString(string: String(ch), attributes: [
+                .font: font, .foregroundColor: NSColor(srgbRed: 0.96, green: 0.72, blue: 0.24, alpha: pose.alpha)])
+            let box = str.size()
+            let x = size.width / 2 - 2 * 40 + CGFloat(i) * 40 + pose.dx * 0.4
+            let y = size.height / 2 - box.height / 2 + pose.dy * 0.4
+            ctx.saveGState()
+            ctx.translateBy(x: x + box.width / 2, y: y + box.height / 2)
+            ctx.scaleBy(x: pose.scale, y: pose.scale)
+            str.draw(at: CGPoint(x: -box.width / 2, y: -box.height / 2))
+            ctx.restoreGState()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cg = ctx.makeImage() else { return back }
+        return CIImage(cgImage: cg).composited(over: back)
+    }
+
+    private static var back: CIImage { CIImage(color: CIColor(red: 0.07, green: 0.05, blue: 0.11)).cropped(to: sample.extent) }
+
+    /// El horneado del color vive en el hilo principal; el dibujo de la miniatura, no.
+    static func look(_ name: String) async -> CIImage {
+        let cube: Data? = await MainActor.run {
+            var g = ColorGrade()
+            g.look = name
+            return GradeBaker.cube(for: g)
+        }
+        guard let cube else { return sample }
+        return sample.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": GradeCube.dimension, "inputCubeData": cube])
+    }
+
+    /// La transición a medio camino: la imagen entrante sobre el fondo oscuro.
+    static func transition(_ kind: TransitionKind) -> CIImage {
+        let box = sample.extent
+        switch kind {
+        case .dissolve:
+            return sample.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0.5)]).composited(over: back)
+        case .dipToBlack:
+            return sample.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.3, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.3, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.3, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)])
+        case .wipe:
+            return sample.cropped(to: CGRect(x: 0, y: 0, width: box.width * 0.5, height: box.height)).composited(over: back)
+        case .linearWipe:
+            return TransitionMasks.linearWipe(sample, progress: 0.5).composited(over: back)
+        case .blinds:
+            return TransitionMasks.blinds(sample, progress: 0.5, width: 0.2).composited(over: back)
+        }
+    }
+}
+
+private final class ThumbCache: @unchecked Sendable {
+    static let shared = ThumbCache()
+    private let context = CIContext()
+    private let lock = NSLock()
+    private var cache: [String: NSImage] = [:]
+
+    func image(_ key: String, make: @escaping () async -> CIImage) async -> NSImage? {
+        lock.lock(); let hit = cache[key]; lock.unlock()
+        if let hit { return hit }
+        return await Task.detached(priority: .utility) { [self] () -> NSImage? in
+            let box = Thumbs.sample.extent
+            let made = await make()
+            guard let cg = context.createCGImage(made.cropped(to: box), from: box) else { return nil }
+            let ns = NSImage(cgImage: cg, size: NSSize(width: 100, height: 62))
+            lock.lock(); cache[key] = ns; lock.unlock()
+            return ns
+        }.value
+    }
+}
+
+// MARK: - Tarjeta
+
+private struct EffectCard: View {
+    let item: EffectsPanel.Item
+    let apply: (EffectsPanel.Item) -> Void
+    @State private var hovered = false
+    @State private var image: NSImage?
+    @State private var flash = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let image {
+                        Image(nsImage: image).resizable().scaledToFill()
+                    } else {
+                        ZStack {
+                            Theme.field
+                            Image(systemName: item.symbol).font(.system(size: 18)).foregroundStyle(Theme.textDim)
+                        }
+                    }
+                }
+                .frame(height: 62)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(hovered ? Theme.accent : Theme.stroke, lineWidth: hovered ? 1.5 : 1))
+
+                Button { trigger() } label: {
+                    Image(systemName: flash ? "checkmark" : "plus")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(Theme.onText)
+                        .frame(width: 20, height: 20)
+                        .background(Theme.accent, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(5)
+                .opacity(hovered || flash ? 1 : 0)
+            }
+            Text(item.name)
+                .font(.system(size: 11)).foregroundStyle(hovered ? Theme.text : Theme.textDim)
+                .lineLimit(1)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(count: 2) { trigger() }
+        .help("\(item.blurb)\nDouble-click or press + to apply to the selected clip.")
+        .task(id: item.id) {
+            if let make = item.thumb { image = await ThumbCache.shared.image(item.id, make: make) }
+        }
+    }
+
+    private func trigger() {
+        apply(item)
+        flash = true
+        Task { try? await Task.sleep(nanoseconds: 900_000_000); flash = false }
+    }
+}
+
+/// MOGA: pestañas de la columna izquierda: Media y Effects.
+struct LeftPanelTabs: View {
+    @ObservedObject var layout: PanelLayout
+    var body: some View {
+        HStack(spacing: 0) {
+            tab("MEDIA", .media)
+            tab("EFFECTS", .effects)
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(Theme.panel)
+    }
+
+    private func tab(_ title: String, _ value: PanelLayout.LeftTab) -> some View {
+        let on = layout.leftTab == value
+        return Button { layout.leftTab = value } label: {
+            Text(title)
+                .font(Theme.label()).kerning(1.4)
+                .foregroundStyle(on ? Theme.text : Theme.textDim)
+                .padding(.horizontal, 8).frame(height: 28)
+                .overlay(alignment: .bottom) { Rectangle().fill(on ? Theme.accent : .clear).frame(height: 2) }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

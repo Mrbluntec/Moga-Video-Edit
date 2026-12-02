@@ -9,6 +9,9 @@ struct InspectorView: View {
     /// For saying when the speech language can't be heard (the captions section).
     @ObservedObject private var transcripts = Transcripts.shared
     @State private var speedOrigin: [Clip]?
+    /// MOGA: avance del seguimiento en curso (nil: parado) y el último aviso.
+    @State private var trackProgress: Double?
+    @State private var trackNote: String?
     /// Which colours Hue/Saturation's sliders change (Master: all of them).
     @State private var hueRange = HueSaturation.Range.master
     /// A section just added from the + (by its title): the Inspector scrolls to it, so it's never added out of view.
@@ -269,6 +272,8 @@ struct InspectorView: View {
                             }
                         }
                     }
+                    if let sh = c.shape { shapeRows(c, sh) }
+                    if let sp = c.particles { particleRows(c, sp) }
                 }
             }
         }
@@ -350,6 +355,9 @@ struct InspectorView: View {
         let movable = visual.filter(\.isTransformable)
         if !movable.isEmpty {
             transformSection(movable)
+            if movable.count == 1 { keyframeSection(movable[0]) }
+            if movable.count == 1, movable[0].kind == .video { trackSection(movable[0]) }
+            blendSection(movable)
         } else if visual.count == 1, visual[0].kind == .text {
             textTransformSection(visual[0])
         }
@@ -448,6 +456,59 @@ struct InspectorView: View {
 
     private func liveEffect(_ ids: Set<UUID>, _ body: @escaping (inout Clip) -> Void) {
         model.live(autoCommit: false) { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { body(&p.clips[i]) } }
+    }
+
+    /// MOGA: cambia un efecto del catálogo (el de ese tipo) en cada clip elegido que lo tenga.
+    private func fxEdit(_ ids: Set<UUID>, kind: String, live: Bool, _ change: @escaping (inout FXInstance) -> Void) {
+        let body: (inout Clip) -> Void = { clip in
+            guard var list = clip.fx, let i = list.firstIndex(where: { $0.kind == kind }) else { return }
+            change(&list[i])
+            clip.fx = list
+        }
+        if live { liveEffect(ids, body) } else { effect(ids, body) }
+    }
+
+    @ViewBuilder private func fxCard(_ inst: FXInstance, clips: [Clip], done: @escaping (Bool) -> Void) -> some View {
+        if let d = FXLibrary.def(inst.kind) {
+            let kind = inst.kind
+            let ids = Set(clips.filter { ($0.fx ?? []).contains { $0.kind == kind } }.map(\.id))
+            let rows = d.params + [FXLibrary.amountParam]
+            let labelWidth = CGFloat(min(110, max(52, Double(rows.map { $0.label.count }.max() ?? 6) * 6.4 + 8)))
+            let menu = SectionMenu(
+                reset: { fxEdit(ids, kind: kind, live: false) { $0.values = Dictionary(uniqueKeysWithValues: d.params.map { ($0.key, $0.def) }) } },
+                resettable: true,
+                remove: { effect(ids) { c in
+                    let rest = (c.fx ?? []).filter { $0.kind != kind }
+                    c.fx = rest.isEmpty ? nil : rest
+                } })
+            InspectorSection(d.name, menu: menu,
+                             accessory: AnyView(CaptionEye(on: inst.on) { fxEdit(ids, kind: kind, live: false) { $0.on.toggle() } })) {
+                Group {
+                    ForEach(rows, id: \.key) { p in
+                        if clips.count == 1 {
+                            AnimatedParamRow(model: model, clipID: clips[0].id, key: ClipAnim.fxKey(inst.id, p.key), icon: p.symbol,
+                                             label: p.label, k: 1, suffix: p.unit == .percent ? "%" : p.unit == .degrees ? "°" : "",
+                                             range: p.range, labelWidth: labelWidth,
+                                             base: { _ in inst.values[p.key] ?? p.def },
+                                             staticChange: { v in fxEdit(ids, kind: kind, live: true) { $0.values[p.key] = v.rounded() } })
+                        } else {
+                        ParamRow(icon: .symbol(p.symbol), label: p.label, value: inst.values[p.key] ?? p.def, range: p.range,
+                                 format: { v in
+                                     let n = Int(v.rounded())
+                                     switch p.unit {
+                                     case .percent: return "\(n)%"
+                                     case .degrees: return "\(n)°"
+                                     default: return "\(n)"
+                                     }
+                                 }, onEditing: done,
+                                 onChange: { v in fxEdit(ids, kind: kind, live: true) { $0.values[p.key] = v.rounded() } },
+                                 labelWidth: labelWidth)
+                        }
+                    }
+                }
+                .opacity(inst.on ? 1 : 0.5)
+            }
+        }
     }
 
     /// The added effects' sections, for one clip or several: a section shows when any picked clip has that effect,
@@ -584,6 +645,55 @@ struct InspectorView: View {
                 .opacity(k.on ? 1 : 0.5)
             }
         }
+        // MOGA: Stylize (viñeta, grano, aberración cromática, pixelado, espejo), de Deathcore Studio.
+        if let c = clips.first(where: { $0.stylize != nil }), let fx = c.stylize {
+            let have = clips.filter { $0.stylize != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Stylize", menu: sectionMenu("Stylize", source: have.count == 1 ? c : nil, targets: have, apply: { $0.stylize = $1.stylize },
+                                                           resettable: true,
+                                                           reset: fx.isNeutral ? nil : { effect(ids) { $0.stylize = Stylize() } },
+                                                           remove: { effect(ids) { $0.stylize = nil } }),
+                             accessory: AnyView(CaptionEye(on: fx.on) { effect(ids) { $0.stylize?.on.toggle() } })) {
+                Group {
+                    titleRow("Preset", icon: "wand.and.stars") {
+                        MenuField(label: Stylize.presets.first(where: { $0.value.sameLook(as: fx) })?.name ?? "Custom") {
+                            ForEach(Stylize.presets, id: \.name) { pr in
+                                Button(pr.name) { effect(ids) { $0.stylize = pr.value } }
+                            }
+                        }
+                        .frame(width: 150)
+                    }
+                    ParamRow(icon: .symbol("circle.dashed"), label: "Vignette", value: fx.vignette, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.stylize?.vignette = v.rounded() } })
+                    ParamRow(icon: .symbol("circle.grid.3x3"), label: "Film grain", value: fx.grain, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.stylize?.grain = v.rounded() } })
+                    ParamRow(icon: .symbol("camera.filters"), label: "Chroma", value: fx.aberration, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.stylize?.aberration = v.rounded() } })
+                    ParamRow(icon: .symbol("square.grid.3x3"), label: "Pixelate", value: fx.pixelate, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.stylize?.pixelate = v.rounded() } })
+                    ParamRow(icon: .symbol("waveform.path"), label: "Glitch", value: fx.glitch, range: 0...100,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.stylize?.glitch = v.rounded() } })
+                    titleRow("Mirror", icon: "rectangle.split.2x1") {
+                        MenuField(label: fx.mirror.label) {
+                            ForEach(Stylize.Mirror.allCases, id: \.self) { m in
+                                Button(m.label) { effect(ids) { $0.stylize?.mirror = m } }
+                            }
+                        }
+                        .frame(width: 150)
+                    }
+                }
+                .opacity(fx.on ? 1 : 0.5)
+            }
+        }
+        // MOGA: efectos del catálogo FXLibrary: una tarjeta por efecto, con los controles que declara su definición.
+        if let c = clips.first(where: { !($0.fx ?? []).isEmpty }) {
+            ForEach(c.fx ?? []) { inst in fxCard(inst, clips: clips, done: done) }
+        }
         if let c = clips.first(where: { $0.dropShadow != nil }), let sh = c.dropShadow {
             let have = clips.filter { $0.dropShadow != nil }
             let ids = Set(have.map(\.id))
@@ -663,6 +773,7 @@ struct InspectorView: View {
             mask: shown("Mask", add(targets, lacking: { $0.mask == nil }) { $0.mask = ClipMask() }),
             greenScreen: shown("Green Screen", add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() }),
             voiceIsolation: shown("Voice Isolation", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
+            stylize: shown("Stylize", add(targets, lacking: { $0.stylize == nil }) { $0.stylize = Stylize.starter }),
             pastes: [paste("Paste Grade", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
                          c.grade = v.color; c.hueSaturation = v.hueSaturation; c.levels = v.levels },
                      paste("Paste Hue/Saturation", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
@@ -699,6 +810,146 @@ struct InspectorView: View {
         model.live(autoCommit: false) { p in
             p.clips = origin
             p.setSpeed(ids: p.linked(ids), speed: speed, sticky: model.sticky)
+        }
+    }
+
+    /// MOGA: los controles de una forma vectorial (bajo Fill, en la sección del sólido).
+    @ViewBuilder private func shapeRows(_ c: Clip, _ sh: ShapeSpec) -> some View {
+        let id = c.id
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let set: (@escaping (inout ShapeSpec) -> Void) -> Void = { body in
+            liveEffect([id]) { clip in if var s = clip.shape { body(&s); clip.shape = s } }
+        }
+        titleRow("Shape", icon: sh.kind.symbol) {
+            MenuField(label: sh.kind.label) {
+                ForEach(ShapeSpec.Kind.allCases, id: \.self) { k in
+                    Button((k == sh.kind ? "✓  " : "     ") + k.label) { effect(id) { $0.shape?.kind = k } }
+                }
+            }
+            .frame(width: 150)
+        }
+        ParamRow(icon: .symbol("arrow.left.and.right"), label: "Width", value: sh.width * 100, range: 2...300, step: 1,
+                 format: { "\(Int($0.rounded()))%" }, onEditing: done, onChange: { v in set { $0.width = (v / 100).clamped(to: ShapeSpec.sizeRange) } },
+                 labelWidth: 66)
+        ParamRow(icon: .symbol("arrow.up.and.down"), label: "Height", value: sh.height * 100, range: 2...300, step: 1,
+                 format: { "\(Int($0.rounded()))%" }, onEditing: done, onChange: { v in set { $0.height = (v / 100).clamped(to: ShapeSpec.sizeRange) } },
+                 labelWidth: 66)
+        if sh.kind == .rectangle {
+            ParamRow(icon: .symbol("square.dashed"), label: "Corners", value: sh.corner, range: 0...100, step: 1,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done, onChange: { v in set { $0.corner = v.rounded() } }, labelWidth: 66)
+        }
+        if sh.kind == .polygon || sh.kind == .star {
+            ParamRow(icon: .symbol("star.leadinghalf.filled"), label: sh.kind == .star ? "Points" : "Sides", value: Double(sh.points), range: 3...12, step: 1,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done, onChange: { v in set { $0.points = Int(v.rounded()) } }, labelWidth: 66)
+        }
+        if sh.kind == .star {
+            ParamRow(icon: .symbol("circle.circle"), label: "Inner", value: sh.inner, range: 10...90, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done, onChange: { v in set { $0.inner = v.rounded() } }, labelWidth: 66)
+        }
+        ParamRow(icon: .symbol("scribble.variable"), label: "Outline", value: sh.outline, range: 0...60, step: 1,
+                 format: { "\(Int($0.rounded())) px" }, onEditing: done, onChange: { v in set { $0.outline = v.rounded() } }, labelWidth: 66)
+        if sh.outline > 0 {
+            HStack(spacing: 8) {
+                RowIconView(icon: .symbol("paintbrush.pointed")).foregroundStyle(Theme.textDim).frame(width: 18)
+                Text("Outline colour").font(.system(size: 11.5)).foregroundStyle(Theme.text)
+                Spacer()
+                ColorField(color: sh.outlineColor) { col in set { $0.outlineColor = col } }
+            }
+        }
+    }
+
+    /// MOGA: modo de fusión del clip con lo que hay debajo.
+    /// MOGA: seguimiento de un punto: el objetivo se arrastra en el visor; después se estabiliza el clip o se pega el movimiento a otro.
+    @ViewBuilder private func trackSection(_ c: Clip) -> some View {
+        let id = c.id
+        let t = c.track
+        let others = model.project.clips.filter { $0.id != id && $0.kind != .audio && $0.start < c.end && $0.end > c.start }
+        InspectorSection("Track", menu: SectionMenu(reset: t == nil ? nil : { model.removeTracking(id) }, resettable: true),
+                         collapsedByDefault: t == nil, marked: t?.isTracked == true) {
+            Group {
+                if let t {
+                    ParamRow(icon: .symbol("viewfinder"), label: "Size", value: t.size * 100, range: TrackData.sizeRange.lowerBound * 100...TrackData.sizeRange.upperBound * 100, step: 1,
+                             format: { "\(Int($0.rounded()))%" },
+                             onEditing: { if !$0 { model.commitLive() } },
+                             onChange: { v in model.setTrackTarget(id, final: false) { $0.size = (v / 100).clamped(to: TrackData.sizeRange) } }, labelWidth: 66)
+                    Text(String(format: "Target at %.0f%%, %.0f%%, placed at %.1f s. Drag the ring in the viewer to move it.", t.x * 100, t.y * 100, t.anchor))
+                        .font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        TrackButton(title: trackProgress.map { "Tracking \(Int($0 * 100))%" } ?? (t.isTracked ? "Track again" : "Track"), primary: true) {
+                            guard trackProgress == nil else { return }
+                            trackProgress = 0
+                            trackNote = nil
+                            Task {
+                                let note = await model.runTrack(id) { v in Task { @MainActor in trackProgress = v } }
+                                trackProgress = nil
+                                trackNote = note
+                            }
+                        }
+                        if t.isTracked {
+                            TrackButton(title: "Stabilize", primary: false) { trackNote = model.applyTrack(from: id, to: [id], stabilize: true) }
+                            Menu {
+                                if others.isEmpty { Text("No other clip over this stretch") }
+                                ForEach(others) { o in
+                                    Button(model.project.name(of: o)) { trackNote = model.applyTrack(from: id, to: [o.id], stabilize: false) }
+                                }
+                            } label: { TrackButtonLabel(title: "Attach to…", primary: false) }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        }
+                    }
+                } else {
+                    TrackButton(title: "Set target at playhead", primary: true) {
+                        model.setTrackTarget(id, anchorAtPlayhead: true) { _ in }
+                        trackNote = nil
+                    }
+                }
+                if let n = trackNote, t != nil {
+                    Text(n).font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func blendSection(_ clips: [Clip]) -> some View {
+        let ids = Set(clips.map(\.id))
+        let mode = clips[0].blend ?? .normal
+        InspectorSection("Blend", menu: SectionMenu(reset: mode == .normal ? nil : { effect(ids) { $0.blend = nil } }, resettable: true),
+                         collapsedByDefault: mode == .normal, marked: mode != .normal) {
+            titleRow("Mode", icon: "square.on.square.intersection.dashed") {
+                MenuField(label: mode.label) {
+                    ForEach(BlendMode.groups.indices, id: \.self) { g in
+                        if g > 0 { Divider() }
+                        ForEach(BlendMode.groups[g], id: \.self) { m in
+                            Button((m == mode ? "✓  " : "     ") + m.label) { effect(ids) { $0.blend = m == .normal ? nil : m } }
+                        }
+                    }
+                }
+                .frame(width: 150)
+            }
+            Text("How this clip mixes with the tracks below it. It shows when something is underneath.")
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.textDim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// MOGA: Keyframes. Posición, escala, giro y opacidad animables: cada fila tiene su rombo (clave en el cabezal),
+    /// flechas a la clave anterior y siguiente, y un menú (clic derecho) con la curva del tramo y quitar la animación.
+    @ViewBuilder private func keyframeSection(_ c: Clip) -> some View {
+        let id = c.id
+        InspectorSection("Keyframes", menu: SectionMenu(reset: c.anim == nil ? nil : {
+            model.mutate { p in if let i = p.index(of: id) { p.clips[i].anim = nil } }
+        }, resettable: true), collapsedByDefault: c.anim == nil, marked: c.anim != nil) {
+            Group {
+                ForEach(AnimProp.allCases, id: \.self) { p in
+                    AnimatedParamRow(model: model, clipID: id, key: p.rawValue, icon: p.symbol, label: p.label,
+                                     k: p.shown.k, suffix: p.shown.suffix, range: p.range, labelWidth: 66,
+                                     base: { clip in clip.baseValue(p, at: model.playhead) }, staticChange: nil)
+                }
+                Text("Move a value or press the diamond to set a keyframe at the playhead. Position and Scale keys take over from Transform and Zoom.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -1169,6 +1420,7 @@ struct InspectorView: View {
         }
         textOutlineSection(c, update: update)
         textShadowSection(c, update: update)
+        textAnimSection(c)
     }
 
     /// A title's outline: on or off with its eye, its colour and how wide. Folded until it's used.
@@ -1201,6 +1453,104 @@ struct InspectorView: View {
                      onChange: { v in set { $0.width = v.rounded() } })
                 .opacity(o.on ? 1 : 0.5)
         }
+    }
+
+    /// MOGA: animación de entrada y salida de un título, por letras, palabras o líneas.
+    @ViewBuilder private func textAnimSection(_ c: Clip) -> some View {
+        let a = c.text.animation
+        let id = c.id
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let set: (@escaping (inout TextAnim) -> Void) -> Void = { body in
+            liveEffect([id]) { clip in var v = clip.text.animation ?? TextAnim(); body(&v); clip.text.animation = v }
+        }
+        InspectorSection("Animate", menu: sectionMenu("Animate", source: c, targets: [c], apply: { $0.text.animation = $1.text.animation }),
+                         collapsedByDefault: a == nil, marked: a != nil) {
+            titleRow("Preset", icon: "textformat.abc") {
+                MenuField(label: a?.preset.label ?? "None") {
+                    Button((a == nil ? "✓  " : "     ") + "None") { effect(id) { $0.text.animation = nil } }
+                    Divider()
+                    ForEach(TextAnim.Preset.allCases, id: \.self) { k in
+                        Button((a?.preset == k ? "✓  " : "     ") + k.label) {
+                            effect(id) { clip in var v = clip.text.animation ?? TextAnim(); v.preset = k; clip.text.animation = v }
+                        }
+                    }
+                }
+                .frame(width: 150)
+            }
+            if let a {
+                titleRow("By", icon: "rectangle.split.3x1") {
+                    MenuField(label: a.unit.label) {
+                        ForEach(TextAnim.Unit.allCases, id: \.self) { u in
+                            Button((a.unit == u ? "✓  " : "     ") + u.label) { effect(id) { $0.text.animation?.unit = u } }
+                        }
+                    }
+                    .frame(width: 150)
+                }
+                ParamRow(icon: .symbol("timer"), label: "Duration", value: a.duration, range: TextAnim.durationRange, step: 0.05,
+                         format: { String(format: "%.2f s", $0) }, onEditing: done, onChange: { v in set { $0.duration = v } })
+                ParamRow(icon: .symbol("arrow.right.to.line"), label: "Delay", value: a.stagger, range: TextAnim.staggerRange, step: 0.01,
+                         format: { String(format: "%.2f s", $0) }, onEditing: done, onChange: { v in set { $0.stagger = v } })
+                if a.preset == .rise || a.preset == .drop || a.preset == .slide {
+                    ParamRow(icon: .symbol("arrow.up.and.down"), label: "Distance", value: a.distance, range: TextAnim.distanceRange, step: 1,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done, onChange: { v in set { $0.distance = v.rounded() } })
+                }
+                titleRow("Animate out", icon: "arrow.uturn.right") {
+                    Toggle("", isOn: Binding(get: { a.animateOut }, set: { on in effect(id) { $0.text.animation?.animateOut = on } }))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                }
+            }
+        }
+    }
+
+    /// MOGA: los controles de un emisor de partículas (bajo Fill, en la sección del sólido).
+    @ViewBuilder private func particleRows(_ c: Clip, _ sp: ParticleSpec) -> some View {
+        let id = c.id
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let set: (@escaping (inout ParticleSpec) -> Void) -> Void = { body in
+            liveEffect([id]) { clip in if var s = clip.particles { body(&s); clip.particles = s } }
+        }
+        let pct: (Double) -> String = { "\(Int(($0 * 100).rounded()))%" }
+        titleRow("Particles", icon: "sparkles") {
+            MenuField(label: sp.sprite.label) {
+                ForEach(ParticleSpec.Sprite.allCases, id: \.self) { k in
+                    Button((k == sp.sprite ? "✓  " : "     ") + k.label) { effect(id) { $0.particles?.sprite = k } }
+                }
+            }
+            .frame(width: 150)
+        }
+        ParamRow(icon: .symbol("dot.radiowaves.right"), label: "Rate", value: sp.rate, range: ParticleSpec.rateRange, step: 1,
+                 format: { "\(Int($0.rounded()))/s" }, onEditing: done, onChange: { v in set { $0.rate = v.rounded() } }, labelWidth: 66)
+        ParamRow(icon: .symbol("hourglass"), label: "Life", value: sp.life, range: ParticleSpec.lifeRange, step: 0.1,
+                 format: { String(format: "%.1f s", $0) }, onEditing: done, onChange: { v in set { $0.life = v } }, labelWidth: 66)
+        ParamRow(icon: .symbol("speedometer"), label: "Speed", value: sp.speed * 100, range: 0...150, step: 1,
+                 format: { "\(Int($0.rounded()))" }, onEditing: done, onChange: { v in set { $0.speed = v / 100 } }, labelWidth: 66)
+        ParamRow(icon: .symbol("location.north"), label: "Direction", value: sp.angle, range: -180...180, step: 1,
+                 format: { "\(Int($0.rounded()))°" }, onEditing: done, onChange: { v in set { $0.angle = v.rounded() } }, labelWidth: 66)
+        ParamRow(icon: .symbol("fan"), label: "Spread", value: sp.spread, range: 0...360, step: 1,
+                 format: { "\(Int($0.rounded()))°" }, onEditing: done, onChange: { v in set { $0.spread = v.rounded() } }, labelWidth: 66)
+        ParamRow(icon: .symbol("arrow.down.to.line"), label: "Gravity", value: sp.gravity * 100, range: -150...150, step: 1,
+                 format: { "\(Int($0.rounded()))" }, onEditing: done, onChange: { v in set { $0.gravity = v / 100 } }, labelWidth: 66)
+        ParamRow(icon: .symbol("circle.dotted"), label: "Size", value: sp.size * 100, range: 0.5...20, step: 0.5,
+                 format: { String(format: "%.1f%%", $0) }, onEditing: done, onChange: { v in set { $0.size = v / 100 } }, labelWidth: 66)
+        ParamRow(icon: .symbol("arrow.down.right.and.arrow.up.left"), label: "End size", value: sp.sizeEnd * 100, range: 0...300, step: 5,
+                 format: { "\(Int($0.rounded()))%" }, onEditing: done, onChange: { v in set { $0.sizeEnd = v / 100 } }, labelWidth: 66)
+        ParamRow(icon: .symbol("arrow.left.and.right"), label: "Origin X", value: sp.x * 100, range: -10...110, step: 1,
+                 format: { "\(Int($0.rounded()))%" }, onEditing: done, onChange: { v in set { $0.x = v / 100 } }, labelWidth: 66)
+        ParamRow(icon: .symbol("arrow.up.and.down"), label: "Origin Y", value: sp.y * 100, range: -10...110, step: 1,
+                 format: { "\(Int($0.rounded()))%" }, onEditing: done, onChange: { v in set { $0.y = v / 100 } }, labelWidth: 66)
+        ParamRow(icon: .symbol("rectangle.expand.vertical"), label: "Line width", value: sp.width * 100, range: 0...120, step: 1,
+                 format: { "\(Int($0.rounded()))%" }, onEditing: done, onChange: { v in set { $0.width = v / 100 } }, labelWidth: 66)
+        titleRow("Fade colour", icon: "paintbrush.pointed") {
+            Toggle("", isOn: Binding(get: { sp.fadeColor }, set: { on in effect(id) { $0.particles?.fadeColor = on } }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            ColorField(color: sp.endColor) { col in set { $0.endColor = col } }
+        }
+        titleRow("Start filled", icon: "forward.end") {
+            Toggle("", isOn: Binding(get: { sp.prewarm }, set: { on in effect(id) { $0.particles?.prewarm = on } }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+        }
+        ParamRow(icon: .symbol("dice"), label: "Seed", value: Double(sp.seed), range: 0...99, step: 1,
+                 format: { "\(Int($0.rounded()))" }, onEditing: done, onChange: { v in set { $0.seed = Int(v.rounded()) } }, labelWidth: 66)
     }
 
     /// A title's drop shadow: on or off with its eye, its colour, how strong, how soft and how far down.
@@ -2027,12 +2377,14 @@ private struct AddEffectButton: View {
     let greenScreen: (() -> Void)?
     /// For sound: grading, masking and sound each in a group of their own.
     var voiceIsolation: (() -> Void)? = nil
+    /// MOGA: Stylize (efectos espaciales de Deathcore).
+    var stylize: (() -> Void)? = nil
     /// Effects copied from another clip, to paste onto this one.
     var pastes: [(String, () -> Void)] = []
     @State private var hovering = false
 
     var body: some View {
-        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || !pastes.isEmpty {
+        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || stylize != nil || !pastes.isEmpty {
             Menu {
                 if let grade { Button("Color", action: grade) }
                 if let hueSaturation { Button("Hue/Saturation", action: hueSaturation) }
@@ -2041,6 +2393,7 @@ private struct AddEffectButton: View {
                 if (grade != nil || hueSaturation != nil || levels != nil) && (mask != nil || greenScreen != nil) { Divider() }
                 if let mask { Button("Mask", action: mask) }
                 if let greenScreen { Button("Green Screen", action: greenScreen) }
+                if let stylize { Button("Stylize", action: stylize) }
                 if let voiceIsolation {
                     if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil { Divider() }
                     Button("Voice Isolation", action: voiceIsolation)
@@ -3726,5 +4079,136 @@ private struct CaptionTextField: View {
         } else {
             model.commitLive()
         }
+    }
+}
+
+
+// MARK: - MOGA: keyframes
+
+/// El rombo de una propiedad animable: clave en el cabezal, saltar a la anterior/siguiente, y (clic derecho) la curva.
+private struct KeyDiamond: View {
+    let animated: Bool
+    let onKey: Bool
+    let ease: KeyEase?
+    let toggle: () -> Void
+    let jump: (Bool) -> Void
+    let setEase: (KeyEase) -> Void
+    let clear: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 1) {
+            if animated { arrow("chevron.left", forward: false) }
+            Button(action: toggle) {
+                Image(systemName: onKey ? "diamond.fill" : "diamond")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(animated ? Theme.accent : Theme.textDim)
+                    .frame(width: 18, height: 18)
+                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(animated ? Theme.accent.opacity(onKey ? 0.16 : 0.07) : Theme.ink.opacity(hovering ? 0.12 : 0.06)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help(onKey ? "Remove the keyframe at the playhead" : "Set a keyframe at the playhead")
+            .contextMenu {
+                if let ease {
+                    Section("Curve to the next keyframe") {
+                        ForEach(KeyEase.allCases, id: \.self) { e in
+                            Button((e == ease ? "✓  " : "     ") + e.label) { setEase(e) }
+                        }
+                    }
+                }
+                if animated { Button("Remove all keyframes", role: .destructive, action: clear) }
+            }
+            if animated { arrow("chevron.right", forward: true) }
+        }
+    }
+
+    private func arrow(_ name: String, forward: Bool) -> some View {
+        Button { jump(forward) } label: {
+            Image(systemName: name)
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(Theme.textDim)
+                .frame(width: 12, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(forward ? "Next keyframe" : "Previous keyframe")
+    }
+}
+
+/// Un control animable: muestra el valor en el cabezal (el de las claves, o el fijo), y moverlo pone una clave allí
+/// cuando ya está animado. `staticChange` es lo que hace mover el control mientras no hay claves (nil: crea la primera).
+private struct AnimatedParamRow: View {
+    let model: EditorModel
+    @ObservedObject private var clock: Clock
+    let clipID: UUID
+    let key: String
+    let icon: String
+    let label: String
+    /// Multiplicador y sufijo con que se muestra el valor guardado.
+    let k: Double
+    let suffix: String
+    let range: ClosedRange<Double>
+    let labelWidth: CGFloat
+    let base: (Clip) -> Double
+    let staticChange: ((Double) -> Void)?
+
+    init(model: EditorModel, clipID: UUID, key: String, icon: String, label: String, k: Double, suffix: String,
+         range: ClosedRange<Double>, labelWidth: CGFloat, base: @escaping (Clip) -> Double, staticChange: ((Double) -> Void)?) {
+        self.model = model; self.clipID = clipID; self.key = key; self.icon = icon; self.label = label; self.k = k
+        self.suffix = suffix; self.range = range; self.labelWidth = labelWidth; self.base = base; self.staticChange = staticChange
+        _clock = ObservedObject(wrappedValue: model.clock)
+    }
+
+    var body: some View {
+        let _ = clock.frame
+        if let c = model.project.clip(clipID) {
+            let t = model.playhead
+            let shown = c.animValue(key, base: base(c), at: t)
+            let animated = c.hasTrack(key)
+            let id = clipID, key = key, range = range, k = k
+            ParamRow(icon: .symbol(icon), label: label, value: shown * k, range: range.lowerBound * k...range.upperBound * k,
+                     step: 1, format: { v in
+                         let n = (v * 10).rounded() / 10
+                         return (n == n.rounded() ? "\(Int(n))" : String(format: "%.1f", n)) + suffix
+                     },
+                     onEditing: { if !$0 { model.commitLive() } },
+                     onChange: { v in
+                         let stored = (((v * 10).rounded() / 10) / k).clamped(to: range)
+                         if !animated, let staticChange { staticChange(stored * k); return }
+                         model.live(autoCommit: false) { p in if let i = p.index(of: id) { p.clips[i].setKey(key, stored, at: t) } }
+                     },
+                     trailing: AnyView(KeyDiamond(
+                        animated: animated, onKey: c.hasKey(key, at: t), ease: c.anim?.track(key)?.key(at: c.animLocal(t))?.ease,
+                        toggle: { model.mutate { p in if let i = p.index(of: id) { p.clips[i].toggleKey(key, current: shown, at: t) } } },
+                        jump: { forward in if let s = c.neighbourKey(key, from: t, forward: forward) { model.seek(to: s) } },
+                        setEase: { e in model.mutate { p in if let i = p.index(of: id) { p.clips[i].setEase(key, e, at: t) } } },
+                        clear: { model.mutate { p in if let i = p.index(of: id) { p.clips[i].clearTrack(key) } } })),
+                     labelWidth: labelWidth)
+        }
+    }
+}
+
+
+private struct TrackButtonLabel: View {
+    let title: String
+    let primary: Bool
+    var body: some View {
+        Text(title)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(primary ? Theme.onText : Theme.text)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(primary ? Theme.accent : Theme.button))
+    }
+}
+
+private struct TrackButton: View {
+    let title: String
+    let primary: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { TrackButtonLabel(title: title, primary: primary) }.buttonStyle(.plain)
     }
 }

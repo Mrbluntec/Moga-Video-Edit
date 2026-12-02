@@ -211,12 +211,28 @@ enum CompositionBuilder {
                         layers.append(RenderLayer(clip: clip, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: fills))
                     case .solid:
                         let c = clip.color
+                        // MOGA: un sólido con forma se dibuja como imagen (el relleno es su color).
+                        if let sp = clip.particles {
+                            var l = RenderLayer(clip: clip, source: .color(CIColor(red: 0, green: 0, blue: 0, alpha: 0)), cube: nil, plan: plan)
+                            l.particles = ParticlePlan(spec: sp, color: c, start: clip.start, canvas: canvas)
+                            layers.append(l)
+                            break
+                        }
+                        if let sh = clip.shape, let img = ShapeRenderer.image(sh, fill: c, size: canvas) {
+                            layers.append(RenderLayer(clip: clip, source: .image(img), cube: nil, plan: plan))
+                            break
+                        }
                         // Solids aren't graded, like titles: their colour is what's set.
                         layers.append(RenderLayer(clip: clip, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan, fillsCanvas: c.a >= 0.999))
                     case .text:
                         guard let img = TextRenderer.image(clip.text, renderSize: canvas) else { continue }
                         // Titles aren't graded (one from before keeps its grade saved, but it isn't drawn), nor are solids.
-                        layers.append(RenderLayer(clip: clip, source: .image(img), cube: nil, plan: plan))
+                        var l = RenderLayer(clip: clip, source: .image(img), cube: nil, plan: plan)
+                        if let a = clip.text.animation {
+                            let pieces = TextRenderer.pieces(clip.text, unit: a.unit, renderSize: canvas)
+                            if !pieces.isEmpty { l.textAnim = TextAnimPlan(spec: a, image: img, pieces: pieces, start: clip.start, length: clip.duration, k: canvas.height / 1080) }
+                        }
+                        layers.append(l)
                     case .audio:
                         continue
                     }
@@ -576,12 +592,15 @@ enum TextRenderer {
         return NSFont.systemFont(ofSize: size, weight: style.bold ? .bold : .regular)
     }
 
-    @MainActor
-    static func image(_ style: TextStyle, renderSize: CGSize) -> CIImage? {
-        guard !style.string.isEmpty else { return nil }
-        let key = Key(style: style, w: Int(renderSize.width), h: Int(renderSize.height))
-        if let hit = cache[key] { return hit }
+    /// Medidas del título: el texto con atributos, su caja, el margen y el tamaño de la imagen.
+    private struct Metrics {
+        let attr: NSAttributedString
+        let pt: CGFloat, k: CGFloat
+        let tw: CGFloat, th: CGFloat, pad: CGFloat
+        let w: Int, h: Int
+    }
 
+    private static func metrics(_ style: TextStyle, renderSize: CGSize) -> Metrics {
         let pt = CGFloat(style.size) * renderSize.height / 1080
         let para = NSMutableParagraphStyle()
         para.alignment = .center
@@ -601,7 +620,91 @@ enum TextRenderer {
         let shadowReach = shadow.map { CGFloat($0.blur * 1.5 + $0.distance) * k } ?? 0
         let pad = ceil(pt * 0.25 + outlineW + shadowReach)
         let tw = ceil(bounds.width), th = ceil(bounds.height)
-        let w = Int(tw + pad * 2), h = Int(th + pad * 2)
+        return Metrics(attr: attr, pt: pt, k: k, tw: tw, th: th, pad: pad, w: Int(tw + pad * 2), h: Int(th + pad * 2))
+    }
+
+    /// MOGA: las cajas (en el cuadro, y hacia arriba) de cada letra, palabra o línea del título, en orden de lectura.
+    /// Cubren la imagen del título sin solaparse, para recortarlas y moverlas por separado.
+    @MainActor
+    static func pieces(_ style: TextStyle, unit: TextAnim.Unit, renderSize: CGSize) -> [CGRect] {
+        guard !style.string.isEmpty else { return [] }
+        let m = metrics(style, renderSize: renderSize)
+        guard m.w > 0, m.h > 0, m.w < 16384, m.h < 16384 else { return [] }
+        let storage = NSTextStorage(attributedString: m.attr)
+        let lm = NSLayoutManager()
+        let tc = NSTextContainer(size: CGSize(width: m.tw, height: .greatestFiniteMagnitude))
+        tc.lineFragmentPadding = 0
+        lm.addTextContainer(tc)
+        storage.addLayoutManager(lm)
+        lm.ensureLayout(for: tc)
+
+        struct Glyph { var x0: CGFloat, x1: CGFloat; let line: Int; let blank: Bool }
+        var lineTops: [CGFloat] = []      // y de cada línea, en el contenedor (hacia abajo)
+        var glyphs: [Glyph] = []
+        let ns = style.string as NSString
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byComposedCharacterSequences) { sub, range, _, _ in
+            let gr = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard gr.length > 0 else { return }
+            let frag = lm.lineFragmentRect(forGlyphAt: gr.location, effectiveRange: nil)
+            let line: Int
+            if let i = lineTops.firstIndex(where: { abs($0 - frag.minY) < 0.5 }) { line = i } else { lineTops.append(frag.minY); line = lineTops.count - 1 }
+            let r = lm.boundingRect(forGlyphRange: gr, in: tc)
+            let blank = (sub ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            glyphs.append(Glyph(x0: r.minX, x1: r.maxX, line: line, blank: blank))
+        }
+        // Unidades: cada una es un tramo horizontal dentro de una línea.
+        var units: [Glyph] = []
+        switch unit {
+        case .character:
+            units = glyphs.filter { !$0.blank }
+        case .word:
+            var cur: Glyph?
+            for g in glyphs {
+                if g.blank { if let c = cur { units.append(c); cur = nil }; continue }
+                if var c = cur, c.line == g.line { c.x1 = max(c.x1, g.x1); c.x0 = min(c.x0, g.x0); cur = c }
+                else { if let c = cur { units.append(c) }; cur = g }
+            }
+            if let c = cur { units.append(c) }
+        case .line:
+            for g in glyphs where !g.blank {
+                if let i = units.firstIndex(where: { $0.line == g.line }) { units[i].x0 = min(units[i].x0, g.x0); units[i].x1 = max(units[i].x1, g.x1) }
+                else { units.append(g) }
+            }
+        }
+        guard !units.isEmpty else { return [] }
+
+        // Del contenedor (y abajo) a la imagen (y arriba) y de ahí al cuadro.
+        let c = (style.x * renderSize.width, (1 - style.y) * renderSize.height)
+        let ox = (c.0 - CGFloat(m.w) / 2).rounded(), oy = (c.1 - CGFloat(m.h) / 2).rounded()
+        let order = lineTops.enumerated().sorted { $0.element < $1.element }.map(\.offset)   // de arriba a abajo
+        let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) })
+        var out: [CGRect] = []
+        for (n, u) in units.enumerated() {
+            let r = rank[u.line] ?? 0
+            let top = r == 0 ? CGFloat(m.h) : m.pad + m.th - lineTops[order[r]]
+            let nextTop = r + 1 < order.count ? m.pad + m.th - lineTops[order[r + 1]] : 0
+            // Hacia los lados: hasta donde empieza la siguiente de la misma línea; la primera y la última, hasta el borde.
+            let prevSame = n > 0 && units[n - 1].line == u.line
+            let nextSame = n + 1 < units.count && units[n + 1].line == u.line
+            let left = prevSame ? m.pad + u.x0 : 0
+            let right = nextSame ? m.pad + units[n + 1].x0 : CGFloat(m.w)
+            out.append(CGRect(x: ox + left, y: oy + nextTop, width: max(right - left, 1), height: max(top - nextTop, 1)))
+        }
+        return out
+    }
+
+    @MainActor
+    static func image(_ style: TextStyle, renderSize: CGSize) -> CIImage? {
+        guard !style.string.isEmpty else { return nil }
+        let key = Key(style: style, w: Int(renderSize.width), h: Int(renderSize.height))
+        if let hit = cache[key] { return hit }
+
+        let m = metrics(style, renderSize: renderSize)
+        let (attr, pt, k, tw, th, pad, w, h) = (m.attr, m.pt, m.k, m.tw, m.th, m.pad, m.w, m.h)
+        let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        let outline = style.showsOutline ? style.outline : nil
+        let shadow = style.showsShadow ? style.shadow : nil
+        let outlineW = CGFloat(outline?.width ?? 0) * k
         guard w > 0, h > 0, w < 16384, h < 16384,
               let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,

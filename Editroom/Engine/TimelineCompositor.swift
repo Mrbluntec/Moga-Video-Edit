@@ -51,6 +51,17 @@ struct RenderLayer {
     let mask: ClipMask?
     let greenScreen: ChromaKey?
     let dropShadow: TextShadow?
+    /// MOGA: efectos espaciales encendidos (nil: ninguno, o apagado).
+    let stylize: Stylize?
+    let fx: [FXInstance]?
+    /// MOGA: keyframes del clip (nil: sin animar).
+    let anim: ClipAnim?
+    /// MOGA: modo de fusión (nil: Normal).
+    let blend: BlendMode?
+    /// MOGA: título animado por piezas (nil: título fijo).
+    var textAnim: TextAnimPlan?
+    /// MOGA: emisor de partículas (nil: ninguno).
+    var particles: ParticlePlan?
     /// Hue/Saturation and Levels, as one colour table (nil: neither, or both off).
     let adjust: Data?
     /// A video layer's place in its file, for scrubbing from made-ahead frames (nil: not from them).
@@ -71,6 +82,10 @@ struct RenderLayer {
         greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
         // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
         dropShadow = effects ? (mask?.dropShadow ?? clip.dropShadow.flatMap { $0.on ? $0 : nil }) : nil
+        stylize = effects ? clip.stylize.flatMap { $0.on && !$0.isNeutral ? $0 : nil } : nil
+        fx = effects ? clip.fx.flatMap { $0.contains(where: \.on) ? $0 : nil } : nil
+        anim = (effects || clip.kind == .text) ? clip.anim.flatMap { $0.isEmpty ? nil : $0 } : nil
+        blend = effects ? clip.blend.flatMap { $0 == .normal ? nil : $0 } : nil
         let footage = clip.kind == .video || clip.kind == .image
         adjust = footage ? ClipEffects.adjustTable(hueSaturation: clip.hueSaturation.flatMap { $0.on ? $0 : nil },
                                                    levels: clip.levels.flatMap { $0.on ? $0 : nil }) : nil
@@ -93,14 +108,43 @@ struct RenderLayer {
         let ft = min(max(t, fadeStart), fadeEnd)
         if fadeIn > 0 { o = min(o, inCurve.apply((ft - fadeStart) / fadeIn)) }
         if fadeOut > 0 { o = min(o, outCurve.apply((fadeEnd - ft) / fadeOut)) }
-        if let r = reveal, r.kind != .wipe { o *= r.progress(t) }
+        if let r = reveal, !r.kind.revealsByMask { o *= r.progress(t) }
         if let c = conceal { o *= 1 - c.progress(t) }
+        if let k = anim?.value(.opacity, at: ft - fadeStart) { o *= min(max(k, 0), 1) }
         return max(0, min(1, o))
+    }
+
+    /// El encuadre en `t`: el de siempre (zoom y movimientos X/Y) con las claves de Position y Scale encima.
+    func framing(at t: Double) -> ClipTransform? {
+        let u = t - fadeStart
+        guard let a = anim, a.hasFraming else { return transform?.at(u) }
+        var f = transform?.at(u) ?? ClipTransform()
+        if let v = a.value(.scale, at: u) { f.scale = v }
+        if let v = a.value(.x, at: u) { f.x = v }
+        if let v = a.value(.y, at: u) { f.y = v }
+        return f.isIdentity ? nil : f
+    }
+
+    /// Giro en grados (positivo: en el sentido del reloj).
+    func rotation(at t: Double) -> Double { anim?.value(.rotation, at: t - fadeStart) ?? 0 }
+
+    /// Los efectos con los controles animados puestos al valor que tienen en `t`.
+    func fxList(at t: Double) -> [FXInstance]? {
+        guard let list = fx else { return nil }
+        guard let a = anim, a.hasFX else { return list }
+        let u = t - fadeStart
+        return list.map { inst in
+            var i = inst
+            for key in Set(inst.values.keys).union([FXLibrary.amountKey]) {
+                if let v = a.value(ClipAnim.fxKey(inst.id, key), at: u) { i.values[key] = v }
+            }
+            return i
+        }
     }
 
     /// For a wipe in progress, how much of the picture (from the left) is showing.
     func wipe(at t: Double) -> Double? {
-        guard let r = reveal, r.kind == .wipe, t < r.end else { return nil }
+        guard let r = reveal, r.kind.revealsByMask, t < r.end else { return nil }
         let p = r.progress(t)
         return p * p * (3 - 2 * p)
     }
@@ -108,10 +152,11 @@ struct RenderLayer {
     /// True when this layer is 100% opaque and covers every pixel of `canvas` at time `t`,
     /// allowing the compositor to skip decoding and rendering all layers underneath it.
     func occludesCanvas(at t: Double, opacity: Double) -> Bool {
-        guard fillsCanvas, opacity >= 0.999, mask == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil else {
+        guard fillsCanvas, opacity >= 0.999, blend == nil, mask == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil,
+              abs(rotation(at: t)) < 1e-6 else {
             return false
         }
-        if let tf = transform?.at(t - fadeStart) {
+        if let tf = framing(at: t) {
             guard tf.scale >= 1 - 1e-4 else { return false }
             let margin = (tf.scale - 1) / 2
             guard abs(tf.x) <= margin + 1e-4, abs(tf.y) <= margin + 1e-4 else { return false }
@@ -336,8 +381,14 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 // HDR: HDR clips are HLG (PQ arrives as HLG); SDR and Log (Rec.709 by now) go in at standard white.
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: layer.color.isHDR ? hlg : rec709) ?? image }
             case .image(let img):
-                image = img
+                image = layer.textAnim?.image(at: t) ?? img
             case .color(let color):
+                if let pp = layer.particles {
+                    // Sin partículas vivas no hay nada que dibujar en este instante.
+                    guard let img = pp.image(at: t) else { continue }
+                    image = img
+                    break
+                }
                 // HDR: a solid's colour is SDR (sRGB), at standard white at most.
                 let c = instruction.hdr ? CIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha, colorSpace: sRGB) ?? color : color
                 image = CIImage(color: c).cropped(to: frame)
@@ -345,14 +396,23 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             // Green screen, then the mask, on the clip's own picture (before Transform, so the mask goes with it).
             if let key = layer.greenScreen { image = ClipEffects.key(image, key) }
             if let mask = layer.mask { image = ClipEffects.mask(image, mask, canvas: size) }
+            // MOGA: efectos espaciales sobre la imagen propia del clip, antes de Transform (viajan con él).
+            if let fx = layer.stylize { image = StylizeEffects.apply(image, fx, time: t) }
+            if let list = layer.fxList(at: t) { image = FXLibrary.apply(list, to: image, time: t) }
             if let w = layer.wipe(at: t) {
-                image = image.cropped(to: CGRect(x: 0, y: 0, width: size.width * w, height: size.height))
+                switch layer.reveal?.kind {
+                case .linearWipe: image = TransitionMasks.linearWipe(image, progress: w)
+                case .blinds: image = TransitionMasks.blinds(image, progress: w)
+                default: image = image.cropped(to: CGRect(x: 0, y: 0, width: size.width * w, height: size.height))
+                }
             }
-            if let tf = layer.transform?.at(t - layer.fadeStart) {
-                // Scale about the frame's centre, then offset (Core Image's y runs up).
+            let turn = layer.rotation(at: t)
+            if let tf = layer.framing(at: t) ?? (abs(turn) > 1e-6 ? ClipTransform() : nil) {
+                // Scale about the frame's centre, turn it (MOGA: Rotation), then offset (Core Image's y runs up).
                 let cx = size.width / 2, cy = size.height / 2
                 let m = CGAffineTransform(translationX: -cx, y: -cy)
                     .concatenating(CGAffineTransform(scaleX: tf.scale, y: tf.scale))
+                    .concatenating(CGAffineTransform(rotationAngle: -turn * .pi / 180))
                     .concatenating(CGAffineTransform(translationX: cx + tf.x * size.width, y: cy - tf.y * size.height))
                 image = image.transformed(by: m)
             }
@@ -390,7 +450,13 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 ])
             }
             if let base = out {
-                out = image.composited(over: base)
+                if let f = layer.blend?.filter {
+                    // MOGA: fusionado con lo de abajo; fuera del clip queda lo de abajo tal cual.
+                    let blended = image.applyingFilter(f, parameters: [kCIInputBackgroundImageKey: base]).cropped(to: base.extent)
+                    out = blended.composited(over: base)
+                } else {
+                    out = image.composited(over: base)
+                }
             } else if layer.occludesCanvas(at: t, opacity: opacity) {
                 out = image
             } else {
