@@ -7,6 +7,15 @@ extension Clip {
 
     /// El valor de una propiedad sin animar: lo que tiene el encuadre, o el neutro.
     func baseValue(_ p: AnimProp, at t: Double) -> Double {
+        // MOGA: un titulo no tiene transform: su sitio es el del texto (y las claves se miden desde el centro).
+        if kind == .text {
+            switch p {
+            case .x: return text.x - 0.5
+            case .y: return text.y - 0.5
+            case .scale: return 1
+            case .rotation, .opacity: return p.neutral
+            }
+        }
         let tf = transform?.at(animLocal(t)) ?? ClipTransform()
         switch p {
         case .x: return tf.x

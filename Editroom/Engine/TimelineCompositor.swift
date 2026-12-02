@@ -51,6 +51,8 @@ struct RenderLayer {
     let mask: ClipMask?
     /// MOGA: máscaras vectoriales encendidas (nil: ninguna).
     let vectorMasks: [VectorMask]?
+    /// MOGA: lo que hace a esta capa 3D (su profundidad y su orientación); nil: es una capa 2D.
+    let layer3D: Layer3D?
     let greenScreen: ChromaKey?
     let dropShadow: TextShadow?
     /// MOGA: efectos espaciales encendidos (nil: ninguno, o apagado).
@@ -82,6 +84,7 @@ struct RenderLayer {
         let effects = clip.kind == .video || clip.kind == .image || clip.kind == .solid
         mask = effects ? clip.mask.flatMap { $0.on ? $0 : nil } : nil
         vectorMasks = effects ? clip.vectorMasks.flatMap { $0.isEmpty ? nil : $0 } : nil
+        layer3D = clip.layer3D.flatMap { $0.is3D ? $0 : nil }
         greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
         // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
         dropShadow = effects ? (mask?.dropShadow ?? clip.dropShadow.flatMap { $0.on ? $0 : nil }) : nil
@@ -188,11 +191,18 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let upscale: Bool
     /// An HDR project: put together in HDR (HLG, Rec.2020), SDR at standard white within it.
     let hdr: Bool
+    /// MOGA: la cámara de la composición (el 3D), ya en las unidades del lienzo. Nil: no hay cámara y las capas son 2D.
+    let camera3D: Camera3DData?
+    /// MOGA: cuánto smaller es el lienzo que el proyecto (el visor y la exportación renderizan más pequeño).
+    let unitScale: Double
 
     init(timeRange: CMTimeRange, layers: [RenderLayer], trackIDs: [CMPersistentTrackID], canvas: CGSize, offset: CGPoint = .zero,
-         captions: [CaptionLayer] = [], upscale: Bool = false, hdr: Bool = false) {
+         captions: [CaptionLayer] = [], upscale: Bool = false, hdr: Bool = false, camera3D: Camera3DData? = nil,
+         unitScale: Double = 1) {
         self.upscale = upscale
         self.hdr = hdr
+        self.camera3D = camera3D
+        self.unitScale = unitScale
         self.timeRange = timeRange
         self.canvas = canvas
         self.offset = offset
@@ -330,6 +340,36 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         }
     }
 
+    /// MOGA: proyecta una imagen con una homografía 3×3 (en columnas) a través de la cámara.
+    ///
+    /// El filtro de Core Image (`CIPerspectiveCorrection`) hace lo contrario: recorta el cuadrilátero que se le da
+    /// y lo estira a un rectángulo. Por eso se le pasa la INVERSA de la homografía: los cuatro puntos de control
+    /// son la preimagen de las cuatro esquinas del lienzo. Sus coordenadas van con el origen ARRIBA a la izquierda
+    /// (como una imagen), no como las de Core Image.
+    static func project(_ image: CIImage, _ h: [Double], canvas: CGSize) -> CIImage {
+        guard let inv = Transform3D.invert3x3(h) else { return image }
+        let e = image.extent
+        /// La preimagen de una esquina del lienzo (en coordenadas `fit`), en píxeles de la imagen.
+        func control(_ fx: Double, _ fy: Double) -> CGPoint {
+            let den = inv[2] * fx + inv[5] * fy + inv[8]
+            guard abs(den) > 1e-9 else { return .zero }
+            let x = (inv[0] * fx + inv[3] * fy + inv[6]) / den
+            let y = (inv[1] * fx + inv[4] * fy + inv[7]) / den
+            let px = e.minX + (x + 1) / 2 * e.width
+            let py = e.minY + (y + 1) / 2 * e.height
+            return CGPoint(x: px, y: e.maxY - py)
+        }
+        let f = CIFilter(name: "CIPerspectiveCorrection")!
+        f.setValue(image, forKey: "inputImage")
+        f.setValue(CIVector(cgPoint: control(-1, -1)), forKey: "inputTopLeft")
+        f.setValue(CIVector(cgPoint: control(1, -1)), forKey: "inputTopRight")
+        f.setValue(CIVector(cgPoint: control(-1, 1)), forKey: "inputBottomLeft")
+        f.setValue(CIVector(cgPoint: control(1, 1)), forKey: "inputBottomRight")
+        f.setValue(false, forKey: "inputCrop")
+        guard let out = f.outputImage, out.extent.width > 0, out.extent.height > 0 else { return image }
+        return out
+    }
+
     /// The frame at timeline time `t`: every layer showing then, bottom first. `picture` gives a video
     /// layer's own frame, as it comes from the file (the player's decoded frame, or a scrub frame).
     static func compose(_ instruction: TimelineInstruction, at t: Double, output: CGSize,
@@ -412,7 +452,22 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 }
             }
             let turn = layer.rotation(at: t)
-            if let tf = layer.framing(at: t) ?? (abs(turn) > 1e-6 ? ClipTransform() : nil) {
+            if let l3d = layer.layer3D, let cam = instruction.camera3D, cam.enabled {
+                // MOGA: la capa es 3D. Su posición y su escala son las de siempre, pero el giro y la
+                // profundidad se ven a través de la cámara: el compositor la proyecta con una homografía.
+                let cx = size.width / 2, cy = size.height / 2
+                let tf = layer.framing(at: t) ?? ClipTransform()
+                // Las profundidades vienen en pixeles del proyecto; aqui van en los del lienzo.
+                var l3d = l3d
+                l3d.posZ *= instruction.unitScale
+                l3d.anchorZ *= instruction.unitScale
+                let model = Transform3D.layerModelMatrix(l3d, px: tf.x * 2, py: -tf.y * 2, sx: tf.scale, sy: tf.scale,
+                                                         rot2d: -turn, ax: 0, ay: 0, halfW: cx, halfH: cy)
+                let h = Transform3D.projectModelMatrix3D(model, halfW: cx, halfH: cy, cam: cam)
+                // El lienzo es el dominio de la proyeccion, asi que la imagen se recorta a el antes.
+                image = image.cropped(to: frame)
+                image = TimelineCompositor.project(image, h, canvas: size)
+            } else if let tf = layer.framing(at: t) ?? (abs(turn) > 1e-6 ? ClipTransform() : nil) {
                 // Scale about the frame's centre, turn it (MOGA: Rotation), then offset (Core Image's y runs up).
                 let cx = size.width / 2, cy = size.height / 2
                 let m = CGAffineTransform(translationX: -cx, y: -cy)

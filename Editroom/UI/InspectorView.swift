@@ -201,6 +201,66 @@ struct InspectorView: View {
         ("Square  1080 × 1080", 1080, 1080),
     ]
 
+    /// MOGA: la cámara de la secuencia: dónde está, hacia dónde mira y cuánto ve.
+    @ViewBuilder private func cameraSection() -> some View {
+        let p = model.project
+        let cam = p.camera3D ?? Camera3DData()
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        /// Cambia la cámara en vivo (al arrastrar) y la deja al soltar.
+        let set: (@escaping (inout Camera3DData) -> Void) -> Void = { body in
+            model.live(autoCommit: false) { q in
+                var c = q.camera3D ?? Camera3DData()
+                body(&c)
+                q.camera3D = c
+            }
+        }
+        let w = Double(p.width), h = Double(p.height)
+        InspectorSection("Camera", collapsedByDefault: true, marked: cam.enabled) {
+            titleRow("On", icon: "video") {
+                Toggle("", isOn: Binding(get: { cam.enabled }, set: { on in
+                    model.mutate { q in
+                        var c = q.camera3D ?? Camera3DData()
+                        c.enabled = on
+                        q.camera3D = c
+                    }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+            if cam.enabled {
+                ParamRow(icon: .symbol("arrow.left.and.right"), label: "Position X", value: cam.posX,
+                         range: -w...w, step: 1, format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in set { $0.posX = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.up.and.down"), label: "Position Y", value: cam.posY,
+                         range: -h...h, step: 1, format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in set { $0.posY = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.down.to.line"), label: "Depth", value: cam.posZ,
+                         range: -4000...4000, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in set { $0.posZ = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("scope"), label: "Field of view", value: cam.fov,
+                         range: 5...160, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in set { $0.fov = v.rounded() } }, labelWidth: 66)
+                titleRow("Depth of field", icon: "circle.dashed") {
+                    Toggle("", isOn: Binding(get: { cam.dofEnabled }, set: { on in
+                        model.mutate { q in
+                            var c = q.camera3D ?? Camera3DData()
+                            c.dofEnabled = on
+                            q.camera3D = c
+                        }
+                    }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                }
+                if cam.dofEnabled {
+                    ParamRow(icon: .symbol("circle.dotted"), label: "Focus", value: cam.dofFocus,
+                             range: 1...4000, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in set { $0.dofFocus = v.rounded() } }, labelWidth: 66)
+                    ParamRow(icon: .symbol("aperture"), label: "Aperture", value: cam.dofAperture,
+                             range: 0...200, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in set { $0.dofAperture = v.rounded() } }, labelWidth: 66)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var sequenceSection: some View {
         let p = model.project
         InspectorSection("Frame") {
@@ -225,6 +285,8 @@ struct InspectorView: View {
                     .foregroundStyle(Theme.textFaint)
             }
         }
+        // MOGA: la camara de la secuencia (el 3D). Con ella encendida, las capas con 3D se ven en perspectiva.
+        cameraSection()
         // Folded unless opened (it stays as left): most work is SDR, and HDR is picked here on purpose. Folded, a
         // dot says the project is HDR.
         InspectorSection("Dynamic range", collapsedByDefault: true, marked: p.isHDR) {
@@ -359,8 +421,11 @@ struct InspectorView: View {
             if movable.count == 1 { keyframeSection(movable[0]) }
             if movable.count == 1, movable[0].kind == .video { trackSection(movable[0]) }
             blendSection(movable)
+            layer3DSection(movable)
         } else if visual.count == 1, visual[0].kind == .text {
             textTransformSection(visual[0])
+            // MOGA: un titulo tambien lleva claves (las escribe el estabilizador).
+            keyframeSection(visual[0])
         }
         if !visual.isEmpty { transitionSection(visual) }
         if !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
@@ -622,6 +687,16 @@ struct InspectorView: View {
                     ParamRow(icon: .symbol("shadow"), label: "Shadow", value: m.shadow ?? 0, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
                              onChange: { v in liveEffect(ids) { $0.mask?.shadow = v.rounded() } })
+                    // MOGA: el motor ya sabia girar la mascara y dejar solo lo de fuera; faltaban los mandos.
+                    ParamRow(icon: .symbol("rotate.right"), label: "Rotation", value: m.rotation, range: -180...180,
+                             format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.mask?.rotation = v.rounded() } })
+                    titleRow("Keep outside", icon: "square.dashed") {
+                        Segments(options: ["Off", "On"], selected: m.keepOutside ? 1 : 0) { i in
+                            effect(ids) { $0.mask?.keepOutside = i == 1 }
+                        }
+                        .frame(width: 120)
+                    }
                 }
                 .opacity(m.on ? 1 : 0.5)
             }
@@ -725,8 +800,18 @@ struct InspectorView: View {
             }
         }
         // MOGA: efectos del catálogo FXLibrary: una tarjeta por efecto, con los controles que declara su definición.
-        if let c = clips.first(where: { !($0.fx ?? []).isEmpty }) {
-            ForEach(c.fx ?? []) { inst in fxCard(inst, clips: clips, done: done) }
+        // MOGA: los efectos de todos los clips elegidos, no sólo los del primero.
+        let fxKinds: [String] = {
+            var seen = Set<String>(), out: [String] = []
+            for c in clips { for inst in c.fx ?? [] where seen.insert(inst.kind).inserted { out.append(inst.kind) } }
+            return out
+        }()
+        if !fxKinds.isEmpty {
+            ForEach(fxKinds, id: \.self) { kind in
+                if let inst = clips.compactMap({ $0.fx?.first { $0.kind == kind } }).first {
+                    fxCard(inst, clips: clips, done: done)
+                }
+            }
         }
         if let c = clips.first(where: { $0.dropShadow != nil }), let sh = c.dropShadow {
             let have = clips.filter { $0.dropShadow != nil }
@@ -809,6 +894,7 @@ struct InspectorView: View {
             voiceIsolation: shown("Voice Isolation", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
             stylize: shown("Stylize", add(targets, lacking: { $0.stylize == nil }) { $0.stylize = Stylize.starter }),
             vectorMask: shown("Vector Masks", add(targets, lacking: { ($0.vectorMasks ?? []).isEmpty }) { $0.vectorMasks = [VectorMask()] }),
+            dropShadow: shown("Drop Shadow", add(targets, lacking: { $0.dropShadow == nil }) { $0.dropShadow = TextShadow() }),
             pastes: [paste("Paste Grade", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
                          c.grade = v.color; c.hueSaturation = v.hueSaturation; c.levels = v.levels },
                      paste("Paste Hue/Saturation", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
@@ -937,11 +1023,11 @@ struct InspectorView: View {
             }
             ParamRow(icon: .symbol("arrow.left.and.right"), label: "Width", value: m.width * 100, range: 2...300, step: 1,
                      format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.width = (v / 100).clamped(to: 0.02...3); $0.regenerate() } },
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.resize(width: (v / 100).clamped(to: 0.02...3), height: $0.height) } },
                      labelWidth: 66)
             ParamRow(icon: .symbol("arrow.up.and.down"), label: "Height", value: m.height * 100, range: 2...300, step: 1,
                      format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.height = (v / 100).clamped(to: 0.02...3); $0.regenerate() } },
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.resize(width: $0.width, height: (v / 100).clamped(to: 0.02...3)) } },
                      labelWidth: 66)
             if m.shape == .rectangle {
                 ParamRow(icon: .symbol("square.dashed"), label: "Corners", value: m.corner * 100, range: 0...100, step: 1,
@@ -971,6 +1057,12 @@ struct InspectorView: View {
             ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: m.opacity * 100, range: 0...100, step: 1,
                      format: { "\(Int($0.rounded()))%" }, onEditing: done,
                      onChange: { v in vectorMaskEdit(ids, index) { $0.opacity = (v / 100).clamped(to: 0...1) } }, labelWidth: 66)
+            ParamRow(icon: .symbol("arrow.left.and.right"), label: "Offset X", value: m.offsetX * 100, range: -100...100, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.offsetX = (v / 100).clamped(to: -2...2) } }, labelWidth: 66)
+            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Offset Y", value: m.offsetY * 100, range: -100...100, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.offsetY = (v / 100).clamped(to: -2...2) } }, labelWidth: 66)
             titleRow("Invert", icon: "arrow.uturn.backward") {
                 Segments(options: ["Off", "On"], selected: m.inverted ? 1 : 0) { i in
                     vectorMaskEdit(ids, index, live: false) { $0.inverted = i == 1 }
@@ -980,69 +1072,68 @@ struct InspectorView: View {
         }
     }
     /// MOGA: modo de fusión del clip con lo que hay debajo.
-    /// MOGA: seguimiento de un punto: el objetivo se arrastra en el visor; después se estabiliza el clip o se pega el movimiento a otro.
+    /// MOGA: el menú de "Attach to…": los clips sobre los que se puede pegar el movimiento medido.
+    private func attachMenu(_ id: UUID, _ others: [Clip]) -> some View {
+        Menu {
+            if others.isEmpty { Text("No other clip over this stretch") }
+            ForEach(others) { o in
+                Button(model.project.name(of: o)) { trackNote = model.applyTrack(from: id, to: [o.id], stabilize: false) }
+            }
+        } label: { TrackButtonLabel(title: "Attach to…", primary: false) }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+    }
+
+    /// MOGA: dos cosas distintas con el mismo nombre: seguir un punto en el visor, o medir el movimiento de la
+    /// cámara en todo el cuadro. Cada una tiene su botón, su estado y su "Stabilize"/"Attach to…".
     @ViewBuilder private func trackSection(_ c: Clip) -> some View {
         let id = c.id
         let t = c.track
         let others = model.project.clips.filter { $0.id != id && $0.kind != .audio && $0.start < c.end && $0.end > c.start }
         InspectorSection("Track", menu: SectionMenu(reset: t == nil ? nil : { model.removeTracking(id) }, resettable: true),
-                         collapsedByDefault: t == nil, marked: t?.isTracked == true) {
+                         // MOGA: abierta de entrada: si el seguimiento no se ve, no se sabe que existe.
+                         collapsedByDefault: false, marked: t?.isTracked == true) {
             Group {
-                if let t {
-                    if !t.planar {
+                // El seguimiento de un punto.
+                if t?.planar != true {
+                    if let t {
                         ParamRow(icon: .symbol("viewfinder"), label: "Size", value: t.size * 100, range: TrackData.sizeRange.lowerBound * 100...TrackData.sizeRange.upperBound * 100, step: 1,
                                  format: { "\(Int($0.rounded()))%" },
                                  onEditing: { if !$0 { model.commitLive() } },
                                  onChange: { v in model.setTrackTarget(id, final: false) { $0.size = (v / 100).clamped(to: TrackData.sizeRange) } }, labelWidth: 66)
                         Text(String(format: "Target at %.0f%%, %.0f%%, placed at %.1f s. Drag the ring in the viewer to move it.", t.x * 100, t.y * 100, t.anchor))
                             .font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("Camera motion measured over the whole picture: position, rotation and scale.")
-                            .font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
                     }
                     HStack(spacing: 6) {
-                        TrackButton(title: trackProgress.map { "Tracking \(Int($0 * 100))%" } ?? (t.isTracked && !t.planar ? "Track again" : "Track"), primary: true) {
-                            guard trackProgress == nil else { return }
-                            trackProgress = 0
-                            trackNote = nil
-                            Task {
-                                let note = await model.runTrack(id) { v in Task { @MainActor in trackProgress = v } }
-                                trackProgress = nil
-                                trackNote = note
+                        if t == nil {
+                            TrackButton(title: "Set target at playhead", primary: true) {
+                                model.setTrackTarget(id, anchorAtPlayhead: true) { _ in }
+                                trackNote = nil
                             }
-                        }
-                        if t.isTracked && !t.planar {
-                            TrackButton(title: "Stabilize", primary: false) { trackNote = model.applyTrack(from: id, to: [id], stabilize: true) }
-                            Menu {
-                                if others.isEmpty { Text("No other clip over this stretch") }
-                                ForEach(others) { o in
-                                    Button(model.project.name(of: o)) { trackNote = model.applyTrack(from: id, to: [o.id], stabilize: false) }
+                        } else {
+                            TrackButton(title: trackProgress.map { "Tracking \(Int($0 * 100))%" } ?? "Track again", primary: true) {
+                                guard trackProgress == nil else { return }
+                                trackProgress = 0
+                                trackNote = nil
+                                Task {
+                                    let note = await model.runTrack(id) { v in Task { @MainActor in trackProgress = v } }
+                                    trackProgress = nil
+                                    trackNote = note
                                 }
-                            } label: { TrackButtonLabel(title: "Attach to…", primary: false) }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        }
-                    }
-                    HStack(spacing: 6) {
-                        TrackButton(title: planarProgress.map { "Analyzing \(Int($0 * 100))%" } ?? "Analyze camera", primary: false) {
-                            guard planarProgress == nil else { return }
-                            planarProgress = 0
-                            trackNote = nil
-                            Task {
-                                let note = await model.runPlanarTrack(id) { v in Task { @MainActor in planarProgress = v } }
-                                planarProgress = nil
-                                trackNote = note
                             }
                         }
-                        if t.planar && t.isTracked {
+                        if let t, t.isTracked {
                             TrackButton(title: "Stabilize", primary: false) { trackNote = model.applyTrack(from: id, to: [id], stabilize: true) }
+                            attachMenu(id, others)
                         }
                     }
-                } else {
-                    TrackButton(title: "Set target at playhead", primary: true) {
-                        model.setTrackTarget(id, anchorAtPlayhead: true) { _ in }
-                        trackNote = nil
-                    }
-                    TrackButton(title: "Analyze camera", primary: false) {
+                }
+                // El análisis de la cámara (el estabilizador planar).
+                if t?.planar == true {
+                    Text("Camera motion measured over the whole picture: position, rotation and scale.")
+                        .font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 6) {
+                    TrackButton(title: planarProgress.map { "Analyzing \(Int($0 * 100))%" } ?? (t?.planar == true ? "Analyze camera again" : "Analyze camera"), primary: false) {
                         guard planarProgress == nil else { return }
                         planarProgress = 0
                         trackNote = nil
@@ -1052,9 +1143,55 @@ struct InspectorView: View {
                             trackNote = note
                         }
                     }
+                    if let t, t.planar, t.isTracked {
+                        TrackButton(title: "Stabilize", primary: false) { trackNote = model.applyTrack(from: id, to: [id], stabilize: true) }
+                        attachMenu(id, others)
+                    }
                 }
                 if let n = trackNote, t != nil {
                     Text(n).font(.system(size: 10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    /// MOGA: el 3D de la capa: su profundidad y sus giros. Se ve en perspectiva con la cámara de la secuencia.
+    @ViewBuilder private func layer3DSection(_ clips: [Clip]) -> some View {
+        let ids = Set(clips.map(\.id))
+        let l3 = clips.first?.layer3D ?? Layer3D()
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let camOn = model.project.camera3D?.enabled == true
+        InspectorSection("3D", menu: sectionMenu("3D", source: clips.count == 1 ? clips[0] : nil, targets: clips,
+                                                 apply: { $0.layer3D = $1.layer3D },
+                                                 resettable: true,
+                                                 reset: l3.isNeutral ? nil : { effect(ids) { $0.layer3D = nil } },
+                                                 remove: { effect(ids) { $0.layer3D = nil } }),
+                           collapsedByDefault: true, marked: l3.is3D) {
+            titleRow("In 3D space", icon: "cube.transparent") {
+                Toggle("", isOn: Binding(get: { l3.is3D }, set: { on in
+                    effect(ids) { clip in
+                        var l = clip.layer3D ?? Layer3D()
+                        l.is3D = on
+                        clip.layer3D = l
+                    }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+            if l3.is3D {
+                ParamRow(icon: .symbol("arrow.up.and.down.backward"), label: "Depth", value: l3.posZ,
+                         range: -4000...4000, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in liveEffect(ids) { $0.layer3D?.posZ = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.trianglehead.clockwise.rotate.90"), label: "Tilt", value: l3.rotX,
+                         range: -180...180, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in liveEffect(ids) { $0.layer3D?.rotX = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.trianglehead.counterclockwise.rotate.90"), label: "Turn", value: l3.rotY,
+                         range: -180...180, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in liveEffect(ids) { $0.layer3D?.rotY = v.rounded() } }, labelWidth: 66)
+                if !camOn {
+                    Text("Turn the camera on in the sequence settings to see it in perspective.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1124,7 +1261,7 @@ struct InspectorView: View {
             model.mutate { p in
                 for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].transform = nil }
             }
-        }), collapsedByDefault: true, marked: !tf.isIdentity) {
+        }), collapsedByDefault: tf.isIdentity, marked: !tf.isIdentity) {
             ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Scale", value: tf.scale * 100,
                      // Whole numbers, so it fits beside the zoom button (a typed 128.4 is kept, shown as 128%).
                      range: 5...1000, logarithmic: true, step: 1, format: { "\(Int($0.rounded()))%" },
@@ -2003,6 +2140,7 @@ private struct SectionMenuButton: View {
         .fixedSize()
         .onHover { hovering = $0 }
         .help("\(title) options")
+        .accessibilityLabel("\(title) options")
     }
 }
 
@@ -2532,12 +2670,14 @@ private struct AddEffectButton: View {
     var stylize: (() -> Void)? = nil
     /// MOGA: máscaras vectoriales.
     var vectorMask: (() -> Void)? = nil
+    /// MOGA: la sombra que suelta la capa (la dibujaba el motor, pero no había forma de ponerla).
+    var dropShadow: (() -> Void)? = nil
     /// Effects copied from another clip, to paste onto this one.
     var pastes: [(String, () -> Void)] = []
     @State private var hovering = false
 
     var body: some View {
-        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || stylize != nil || vectorMask != nil || !pastes.isEmpty {
+        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || stylize != nil || vectorMask != nil || dropShadow != nil || !pastes.isEmpty {
             Menu {
                 if let grade { Button("Color", action: grade) }
                 if let hueSaturation { Button("Hue/Saturation", action: hueSaturation) }
@@ -2548,6 +2688,7 @@ private struct AddEffectButton: View {
                 if let vectorMask { Button("Vector Mask", action: vectorMask) }
                 if let greenScreen { Button("Green Screen", action: greenScreen) }
                 if let stylize { Button("Stylize", action: stylize) }
+                if let dropShadow { Button("Drop Shadow", action: dropShadow) }
                 if let voiceIsolation {
                     if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil { Divider() }
                     Button("Voice Isolation", action: voiceIsolation)
@@ -2571,6 +2712,7 @@ private struct AddEffectButton: View {
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
             .help("Add effect")
+            .accessibilityLabel("Add effect")
         }
     }
 }
@@ -4166,6 +4308,7 @@ private struct CaptionEye: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(on ? "Hide" : "Show")
+        .accessibilityLabel(on ? "Hide" : "Show")
     }
 }
 

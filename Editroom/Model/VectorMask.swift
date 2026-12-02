@@ -121,6 +121,23 @@ struct VectorMask: Codable, Hashable {
         path = VectorMaskPath.generated(shape: shape, x: x, y: y, width: width, height: height,
                                         corner: corner, points: points, inner: inner)
     }
+    /// MOGA: cambiar las medidas estira el camino en vez de rehacerlo, para no perder los puntos movidos a mano.
+    mutating func resize(width newWidth: Double, height newHeight: Double) {
+        guard let b = path.bounds, b.maxX > b.minX, b.maxY > b.minY else { regenerate(); return }
+        let sx = newWidth / (b.maxX - b.minX)
+        let sy = newHeight / (b.maxY - b.minY)
+        let cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2
+        for i in path.vertices.indices {
+            var v = path.vertices[i]
+            v.x = cx + (v.x - cx) * sx
+            v.y = cy + (v.y - cy) * sy
+            v.inX *= sx; v.inY *= sy
+            v.outX *= sx; v.outY *= sy
+            path.vertices[i] = v
+        }
+        width = newWidth
+        height = newHeight
+    }
     /// Tras mover un punto, las medidas siguen al camino (que es la verdad).
     mutating func syncBounds() {
         guard let b = path.bounds else { return }

@@ -182,6 +182,8 @@ struct Clip: Identifiable, Codable, Hashable {
     var mask: ClipMask?
     /// MOGA: máscaras vectoriales (caminos de Bézier sobre el dibujo del clip, con modos de combinación); nil: ninguna.
     var vectorMasks: [VectorMask]?
+    /// MOGA: lo que hace a esta capa 3D (su profundidad y su orientación en el espacio de la cámara).
+    var layer3D: Layer3D?
     var greenScreen: ChromaKey?
     var dropShadow: TextShadow?
     var hueSaturation: HueSaturation?
@@ -548,6 +550,8 @@ struct Project: Codable, Equatable {
     /// Files (or whole folders) in those folders taken out of the project, so they don't come back when
     /// the folder is next looked at.
     var hiddenMedia: [String]?
+    /// MOGA: la cámara de la composición (el 3D de Deathcore). Nil: no hay cámara y todo es 2D.
+    var camera3D: Camera3DData?
 }
 
 struct Marker: Codable, Hashable, Identifiable {

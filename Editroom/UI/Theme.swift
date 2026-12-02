@@ -83,9 +83,9 @@ struct Palette {
     static let dark = Palette(
         bg: 0x0A0A0A, panel: 0x111111, lane: 0x0D0D0D, laneAlt: 0x0A0A0A, raised: 0x1A1A1A, field: 0x181818,
         ink: 0xFFFFFF, strokeAlpha: 0.085, hoverAlpha: 0.07,
-        text: 0xF2F2F0, textDim: 0x9A9A96, textFaint: 0x5C5C59, onText: 0x0A0A0A, accent: 0xFF4A1C,
+        text: 0xF2F2F0, textDim: 0x9A9A96, textFaint: 0x7C7C78, onText: 0x0A0A0A, accent: 0xFF4A1C,
         video: 0x1E1E1E, audio: 0x151515, textClip: 0x1B1B1B, clipStroke: 0x2C2C2C, offline: 0x5A1F1F,
-        hint: 0x3E3E3C, well: 0x262626, control: 0x3A3A3A, button: 0x242424, buttonHover: 0x2E2E2E,
+        hint: 0x7C7C78, well: 0x262626, control: 0x3A3A3A, button: 0x242424, buttonHover: 0x2E2E2E,
         transport: 0x161616, outline: 0x2C2C2C, meterLow: 0xD9D9D6, chip: 0xC9C9C5,
         sheet: 0x141414, sheetField: 0x1E1E1E, sheetFieldHover: 0x262626, sheetFieldStroke: 0x2E2E2E, sheetLabel: 0xA8A8A4)
 
@@ -95,9 +95,9 @@ struct Palette {
     static let moga = Palette(
         bg: 0x0B0712, panel: 0x130D1D, lane: 0x0F0A17, laneAlt: 0x0B0712, raised: 0x1D1429, field: 0x170F22,
         ink: 0xB79CE0, strokeAlpha: 0.10, hoverAlpha: 0.08,
-        text: 0xF4F2F8, textDim: 0xA79FB8, textFaint: 0x6B6280, onText: 0x0B0712, accent: 0x9AC31C,
+        text: 0xF4F2F8, textDim: 0xA79FB8, textFaint: 0x827898, onText: 0x0B0712, accent: 0x9AC31C,
         video: 0x4E2178, audio: 0x3E5510, textClip: 0x53337E, clipStroke: 0x7A4DB3, offline: 0x5A1F2A,
-        hint: 0x4A3F5E, well: 0x251A35, control: 0x3A2D52, button: 0x251A35, buttonHover: 0x30234A,
+        hint: 0x827898, well: 0x251A35, control: 0x3A2D52, button: 0x251A35, buttonHover: 0x30234A,
         transport: 0x1A1126, outline: 0x2B1F3D, meterLow: 0xC8BEDA, chip: 0xBBB0D0,
         sheet: 0x130D1D, sheetField: 0x1B1228, sheetFieldHover: 0x231835, sheetFieldStroke: 0x2E2142, sheetLabel: 0xA79FB8)
 
@@ -105,9 +105,9 @@ struct Palette {
     static let grey = Palette(
         bg: 0x1C1C1C, panel: 0x232323, lane: 0x1F1F1F, laneAlt: 0x1C1C1C, raised: 0x2D2D2D, field: 0x2A2A2A,
         ink: 0xFFFFFF, strokeAlpha: 0.09, hoverAlpha: 0.07,
-        text: 0xF2F2F0, textDim: 0xA6A6A2, textFaint: 0x6F6F6C, onText: 0x1C1C1C, accent: 0xFF4A1C,
+        text: 0xF2F2F0, textDim: 0xA6A6A2, textFaint: 0x8B8B88, onText: 0x1C1C1C, accent: 0xFF4A1C,
         video: 0x333333, audio: 0x2A2A2A, textClip: 0x303030, clipStroke: 0x444444, offline: 0x6A2A2A,
-        hint: 0x585856, well: 0x383838, control: 0x4C4C4C, button: 0x363636, buttonHover: 0x404040,
+        hint: 0x8B8B88, well: 0x383838, control: 0x4C4C4C, button: 0x363636, buttonHover: 0x404040,
         transport: 0x2A2A2A, outline: 0x444444, meterLow: 0xD9D9D6, chip: 0xCFCFCB,
         sheet: 0x262626, sheetField: 0x303030, sheetFieldHover: 0x383838, sheetFieldStroke: 0x424242, sheetLabel: 0xAEAEAA)
 
@@ -115,9 +115,9 @@ struct Palette {
     static let amber = Palette(
         bg: 0x100B06, panel: 0x18120A, lane: 0x130E08, laneAlt: 0x100B06, raised: 0x261C10, field: 0x22190E,
         ink: 0xFFE8CC, strokeAlpha: 0.09, hoverAlpha: 0.075,
-        text: 0xF7E7CF, textDim: 0xB39B7C, textFaint: 0x76634C, onText: 0x140E07, accent: 0xFFA43A,
+        text: 0xF7E7CF, textDim: 0xB39B7C, textFaint: 0x927B5E, onText: 0x140E07, accent: 0xFFA43A,
         video: 0x2E2316, audio: 0x21180D, textClip: 0x2A1F13, clipStroke: 0x45341F, offline: 0x5E2414,
-        hint: 0x5A4830, well: 0x352816, control: 0x523F27, button: 0x33261A, buttonHover: 0x403021,
+        hint: 0x927B5E, well: 0x352816, control: 0x523F27, button: 0x33261A, buttonHover: 0x403021,
         transport: 0x21190F, outline: 0x3E3022, meterLow: 0xE6D6BD, chip: 0xD8C6AA,
         sheet: 0x1A140C, sheetField: 0x261D13, sheetFieldHover: 0x30251A, sheetFieldStroke: 0x3A2D1F, sheetLabel: 0xB8A182)
 
@@ -125,9 +125,9 @@ struct Palette {
     static let light = Palette(
         bg: 0xE3E3E0, panel: 0xF4F4F2, lane: 0xEAEAE7, laneAlt: 0xE3E3E0, raised: 0xFFFFFF, field: 0xFFFFFF,
         ink: 0x000000, strokeAlpha: 0.11, hoverAlpha: 0.055,
-        text: 0x1C1C1B, textDim: 0x5F5F5B, textFaint: 0x98988F, onText: 0xFFFFFF, accent: 0xF0451A,
+        text: 0x1C1C1B, textDim: 0x5F5F5B, textFaint: 0x686863, onText: 0xFFFFFF, accent: 0xF0451A,
         video: 0x6A6A67, audio: 0x73736F, textClip: 0x6A6A67, clipStroke: 0x5A5A57, offline: 0x9A3A30,
-        hint: 0x9E9E99, well: 0xD5D5D1, control: 0xC6C6C1, button: 0xE4E4E1, buttonHover: 0xDADAD6,
+        hint: 0x686863, well: 0xD5D5D1, control: 0xC6C6C1, button: 0xE4E4E1, buttonHover: 0xDADAD6,
         transport: 0xE6E6E3, outline: 0xC4C4BF, meterLow: 0x8C8C87, chip: 0x3A3A38,
         sheet: 0xF4F4F2, sheetField: 0xFFFFFF, sheetFieldHover: 0xF8F8F6, sheetFieldStroke: 0xD3D3CE, sheetLabel: 0x5F5F5B)
 }

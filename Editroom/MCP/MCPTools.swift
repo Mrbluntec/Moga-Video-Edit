@@ -1025,8 +1025,32 @@ extension MCPTools {
                   "y_seconds": num("Duration of the Y move in seconds."),
                   "y_start": num("Seconds into the clip when the Y move starts."),
                   "y_smooth": ["type": "boolean", "description": "Eased Y move (default true), or false for constant-speed linear motion."],
+                  "is_3d": ["type": "boolean", "description": "Put the clip in 3D space. With the sequence's camera on (set_camera), it is then drawn in perspective."],
+                  "pos_z": num("Depth in 3D, in pixels of the frame (0 is at the camera's plane, positive is farther)."),
+                  "rot_x": num("Rotation around the horizontal axis, in degrees (tilting the top toward or away from the camera)."),
+                  "rot_y": num("Rotation around the vertical axis, in degrees (turning the clip to one side)."),
+                  "anchor_z": num("The pivot of the 3D rotation, in pixels of the frame."),
                   "reset": ["type": "boolean", "description": "Back to fitted and centred, with no zoom or position animation."]],
                  required: ["clip_id"]),
+            tool("set_camera", "Camera", "The sequence's 3D camera: where it is, where it looks, and how much it sees. With it on, a clip with 3D on (set_transform is_3d) is drawn in perspective.",
+                 ["enabled": ["type": "boolean", "description": "Turn the camera on (off: everything stays flat)."],
+                  "pos_x": num("Camera position across, in pixels of the frame (0 is the centre)."),
+                  "pos_y": num("Camera position up, in pixels of the frame (0 is the centre)."),
+                  "pos_z": num("Camera position in depth, in pixels (negative is in front of the frame; -1000 is the default)."),
+                  "poi_x": num("The point it looks at, across (0 is the centre)."),
+                  "poi_y": num("The point it looks at, up (0 is the centre)."),
+                  "poi_z": num("The point it looks at, in depth."),
+                  "rot_x": num("Rotation around the horizontal axis, in degrees (used when there is no point of interest)."),
+                  "rot_y": num("Rotation around the vertical axis, in degrees."),
+                  "rot_z": num("Rotation around the axis pointing at the viewer, in degrees."),
+                  "fov": num("Vertical field of view, in degrees (5...160; default 50)."),
+                  "dof": ["type": "boolean", "description": "Depth of field: 3D clips are blurred by how far they are from the focus plane."],
+                  "dof_focus": num("Distance to the focused plane, in pixels (default 1000)."),
+                  "dof_aperture": num("Aperture diameter, in pixels (default 25)."),
+                  "dof_blur": num("How much blur at that distance, in percent (default 100)."),
+                  "iris_sides": ["type": "integer", "description": "The aperture's shape: 0 is a disc, 3 to 10 is a polygon with that many sides."],
+                  "iris_rotation": num("The polygon's rotation, in degrees.")],
+                 required: []),
             tool("set_title_style", "Title style", "A title's words and look. Leave out what shouldn't change.",
                  ["clip_id": str("A title clip's id."), "text": str("The words."), "font": str("A font family installed on this Mac, or \"System\"."),
                   "size": num("Points, for a 1080-pixel-tall frame (12...600; default 110)."), "bold": ["type": "boolean"],
@@ -1669,8 +1693,51 @@ extension MCPTools {
             tf.yMove = try parseAxisMove(prefix: "y", focusKey: "from_focus_y", existing: tf.yMove)
             tf.clampOffsets()
             let set = tf
-            try await perform([.change(c.id, "Transform") { q in if let i = q.index(of: c.id) { q.clips[i].transform = set.isIdentity ? nil : set } }], model, who, draft)
+            // MOGA: el 3D de la capa (su interruptor, su profundidad y sus giros). Con la cámara de la
+            // composición encendida, la capa se dibuja en perspectiva.
+            var set3D = c.layer3D ?? Layer3D()
+            var cambia3D = false
+            if let b = args["is_3d"] as? Bool { set3D.is3D = b; cambia3D = true }
+            if let v = double(args["pos_z"]) { set3D.posZ = v.clamped(to: -100000...100000); cambia3D = true }
+            if let v = double(args["rot_x"]) { set3D.rotX = v.clamped(to: -180...180); cambia3D = true }
+            if let v = double(args["rot_y"]) { set3D.rotY = v.clamped(to: -180...180); cambia3D = true }
+            if let v = double(args["anchor_z"]) { set3D.anchorZ = v.clamped(to: -100000...100000); cambia3D = true }
+            let tres = set3D
+            var edits: [MagicEdit] = [.change(c.id, "Transform") { q in if let i = q.index(of: c.id) { q.clips[i].transform = set.isIdentity ? nil : set } }]
+            if cambia3D {
+                edits.append(.change(c.id, "3D") { q in
+                    if let i = q.index(of: c.id) { q.clips[i].layer3D = tres.isNeutral ? nil : tres }
+                })
+            }
+            try await perform(edits, model, who, draft)
             return json(clipsJSON([c.id], now()))
+
+        case "set_camera":
+            var cam = p.camera3D ?? Camera3DData()
+            if let b = args["enabled"] as? Bool { cam.enabled = b }
+            if let v = double(args["pos_x"]) { cam.posX = v.clamped(to: -100000...100000) }
+            if let v = double(args["pos_y"]) { cam.posY = v.clamped(to: -100000...100000) }
+            if let v = double(args["pos_z"]) { cam.posZ = v.clamped(to: -100000...100000) }
+            if let v = double(args["poi_x"]) { cam.poiX = v.clamped(to: -100000...100000) }
+            if let v = double(args["poi_y"]) { cam.poiY = v.clamped(to: -100000...100000) }
+            if let v = double(args["poi_z"]) { cam.poiZ = v.clamped(to: -100000...100000) }
+            if let v = double(args["rot_x"]) { cam.rotX = v.clamped(to: -180...180) }
+            if let v = double(args["rot_y"]) { cam.rotY = v.clamped(to: -180...180) }
+            if let v = double(args["rot_z"]) { cam.rotZ = v.clamped(to: -180...180) }
+            if let v = double(args["fov"]) { cam.fov = v.clamped(to: 5...160) }
+            if let b = args["dof"] as? Bool { cam.dofEnabled = b }
+            if let v = double(args["dof_focus"]) { cam.dofFocus = v.clamped(to: 1...100000) }
+            if let v = double(args["dof_aperture"]) { cam.dofAperture = v.clamped(to: 0...2000) }
+            if let v = double(args["dof_blur"]) { cam.dofBlur = v.clamped(to: 0...1000) }
+            if let v = args["iris_sides"] as? Int { cam.irisSides = min(max(v, 0), 10) }
+            if let v = double(args["iris_rotation"]) { cam.irisRotation = v.clamped(to: -180...180) }
+            let laCamara = cam
+            try await perform([.change(nil, "Camera") { q in q.camera3D = laCamara }], model, who, draft)
+            return json(["camera": ["enabled": laCamara.enabled, "pos": [laCamara.posX, laCamara.posY, laCamara.posZ],
+                                    "poi": [laCamara.poiX, laCamara.poiY, laCamara.poiZ],
+                                    "rotation": [laCamara.rotX, laCamara.rotY, laCamara.rotZ],
+                                    "fov": laCamara.fov, "dof": laCamara.dofEnabled,
+                                    "dof_focus": laCamara.dofFocus, "dof_aperture": laCamara.dofAperture, "dof_blur": laCamara.dofBlur]])
 
         case "set_title_style":
             let c = try clipArg(args, p)

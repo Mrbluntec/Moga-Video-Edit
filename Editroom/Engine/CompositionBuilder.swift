@@ -401,13 +401,35 @@ enum CompositionBuilder {
         if includeVideo, let track = project.captions, !track.hidden {
             captions = CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0.id) }, style: track.style)
         }
+        // MOGA: el 3D se mide en pixeles del proyecto, y el lienzo puede ser mas pequeno (el visor, la
+        // exportacion): la camara y las profundidades se pasan a las unidades del lienzo.
+        let unitScale = canvas.height / CGFloat(max(project.height, 1))
+        let camara = project.camera3D.map { c -> Camera3DData in
+            var c = c
+            c.posX *= Double(canvas.width / CGFloat(max(project.width, 1)))
+            c.poiX *= Double(canvas.width / CGFloat(max(project.width, 1)))
+            c.posY *= Double(unitScale); c.poiY *= Double(unitScale)
+            c.posZ *= Double(unitScale)
+            c.dofFocus *= Double(unitScale); c.dofAperture *= Double(unitScale)
+            return c
+        }
+        // MOGA: con la camara encendida, las capas se ordenan por su profundidad (las 2D estan en z = 0 y las
+        // 3D en la suya), como en After Effects. El orden es estable para las que estan a la misma altura.
+        if let cam = camara, cam.enabled {
+            let cam3d = cam.camera()
+            layers = layers.enumerated().sorted { a, b in
+                let za = (a.element.layer3D?.posZ ?? 0) * unitScale - cam3d.z
+                let zb = (b.element.layer3D?.posZ ?? 0) * unitScale - cam3d.z
+                return za == zb ? a.offset < b.offset : za < zb
+            }.map { $0.element }
+        }
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: canvas, offset: offset,
-                                                  captions: captions, upscale: upscale && !hdr, hdr: hdr)
+                                                  captions: captions, upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale)
         // Split instructions by active composition tracks when multiple tracks exist, so AVFoundation only
         // decodes tracks visible at the current time instead of keeping every track's decoder running.
         vc.instructions = Self.buildInstructions(range: range, layers: layers, requiredTracks: requiredTracks,
                                                  canvas: canvas, offset: offset, captions: captions,
-                                                 upscale: upscale && !hdr, hdr: hdr, fallback: fullInstruction)
+                                                 upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale, fallback: fullInstruction)
 
         var mix: AVMutableAudioMix?
         if !mixParams.isEmpty {
@@ -423,7 +445,8 @@ enum CompositionBuilder {
     /// keeping `requiredSourceTrackIDs` minimal per interval.
     private static func buildInstructions(range: CMTimeRange, layers: [RenderLayer], requiredTracks: [CMPersistentTrackID],
                                           canvas: CGSize, offset: CGPoint, captions: [CaptionLayer],
-                                          upscale: Bool, hdr: Bool, fallback: TimelineInstruction) -> [TimelineInstruction] {
+                                          upscale: Bool, hdr: Bool, camera3D: Camera3DData?, unitScale: Double,
+                                          fallback: TimelineInstruction) -> [TimelineInstruction] {
         guard requiredTracks.count > 1, range.duration > .zero else { return [fallback] }
         let start = range.start, end = range.end
         var cuts: [CMTime] = [start, end]
@@ -464,7 +487,7 @@ enum CompositionBuilder {
             let subCaptions = captions.filter { $0.end > aSec - 1e-3 && $0.start < bSec + 1e-3 }
             return TimelineInstruction(timeRange: CMTimeRange(start: s.start, end: s.end), layers: subLayers,
                                        trackIDs: s.tracks, canvas: canvas, offset: offset,
-                                       captions: subCaptions, upscale: upscale, hdr: hdr)
+                                       captions: subCaptions, upscale: upscale, hdr: hdr, camera3D: camera3D, unitScale: unitScale)
         }
     }
 
