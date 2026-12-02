@@ -471,6 +471,17 @@ private struct EmptyViewerPrompt: View {
         let text = Color(hex: p.text), faint = Color(hex: p.textFaint)
         GeometryReader { g in
             VStack(spacing: 16) {
+                // MOGA: la marca en la pantalla vacía, sobre una placa clara (el morado no se lee sobre fondo oscuro).
+                if !hasMedia {
+                    Image("MogaMark")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 150, height: 50)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 10)
+                        .background(Color(hex: 0xF4F5FA), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.bottom, 6)
+                }
                 Canvas { ctx, size in
                     let s = size.width / 74
                     func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }

@@ -222,7 +222,6 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Editroom;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -230,9 +229,11 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.2.2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wonderassembly.Editroom;
+				PRODUCT_BUNDLE_IDENTIFIER = com.moga.VideoEdit;
 				PRODUCT_MODULE_NAME = Editroom;
-				PRODUCT_NAME = Editroom;
+				PRODUCT_NAME = "Moga Video Edit";
+				INFOPLIST_KEY_CFBundleDisplayName = "Moga Video Edit";
+				EXECUTABLE_NAME = Editroom;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 			};
@@ -254,7 +255,6 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Editroom;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -262,9 +262,11 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.2.2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wonderassembly.Editroom;
+				PRODUCT_BUNDLE_IDENTIFIER = com.moga.VideoEdit;
 				PRODUCT_MODULE_NAME = Editroom;
-				PRODUCT_NAME = Editroom;
+				PRODUCT_NAME = "Moga Video Edit";
+				INFOPLIST_KEY_CFBundleDisplayName = "Moga Video Edit";
+				EXECUTABLE_NAME = Editroom;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 			};

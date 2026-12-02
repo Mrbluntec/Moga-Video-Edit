@@ -80,7 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
+        // MOGA: sin auto-actualizacion. El feed de Sparkle es del autor original y sustituiria esta
+        // compilacion por la oficial en el primer arranque.
+        // DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
         NotificationCenter.default.addObserver(forName: NSMenu.didAddItemNotification, object: nil, queue: .main) { note in
             // Tidied once SwiftUI has finished updating the menus, never in the middle of it.
             MainActor.assumeIsolated { MenuCleanup.scheduleTidy() }
@@ -179,6 +181,7 @@ enum AboutPanel {
             if let link { attributes[.link] = URL(string: link) }
             credits.append(NSAttributedString(string: text, attributes: attributes))
         }
+        add("Moga Agencia Digital\nBasado en Editroom (MIT, © Wonder Assembly LLC)\n")
         add("Uses ")
         add("FFmpeg", link: "https://ffmpeg.org")
         add(", licensed under the ")
@@ -233,7 +236,7 @@ struct EditroomApp: App {
     }
 
     var body: some Scene {
-        Window("Editroom", id: "main") {
+        Window("Moga Video Edit", id: "main") {
             WindowRoot(workspace: workspace)
                 .frame(minWidth: 1080, minHeight: 680)
         }
@@ -241,8 +244,8 @@ struct EditroomApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("About Editroom") { AboutPanel.show() }
-                Button("Check for Updates…") { Updates.shared.check() }
+                Button("About Moga Video Edit") { AboutPanel.show() }
+                // MOGA: sin "Check for Updates…": el actualizador de Sparkle está desactivado en esta compilación.
             }
             CommandGroup(replacing: .newItem) {
                 Button("New") { model.newProject() }.keyboardShortcut(keys.menu(.new))
@@ -261,6 +264,7 @@ struct EditroomApp: App {
                 Divider()
                 Button("Import Media…") { model.showImportPanel() }.keyboardShortcut(keys.menu(.importMedia))
                 Button("Export…") { model.showExport = true }.keyboardShortcut(keys.menu(.export))
+                Button("Export Lottie…") { model.exportLottie() }
                 Divider()
                 // Always on: with Settings in front it closes Settings.
                 Button("Close") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))

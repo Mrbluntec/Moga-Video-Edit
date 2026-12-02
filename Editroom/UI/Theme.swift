@@ -29,7 +29,7 @@ extension RGBA {
 /// The app's looks, picked in Settings > General. Dark is the original; Auto is Light or Dark, as
 /// macOS is.
 enum AppTheme: String, CaseIterable, Identifiable {
-    case auto, dark, grey, amber, light
+    case auto, moga, dark, grey, amber, light
     var id: Self { self }
     var name: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
     var isLight: Bool { resolved == .light }
@@ -42,6 +42,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
 
     var palette: Palette {
         switch resolved {
+        case .moga: .moga
         case .grey: .grey
         case .amber: .amber
         case .light: .light
@@ -53,7 +54,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     static var macOSIsDark: Bool { UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" }
 
     static let key = "appearance"
-    static var saved: AppTheme { UserDefaults.standard.string(forKey: key).flatMap(AppTheme.init(rawValue:)) ?? .dark }
+    static var saved: AppTheme { UserDefaults.standard.string(forKey: key).flatMap(AppTheme.init(rawValue:)) ?? .moga }
 }
 
 /// Every colour a theme sets. Chrome tints (hovers, strokes, quiet fills) are `ink` at low opacity:
@@ -87,6 +88,18 @@ struct Palette {
         hint: 0x3E3E3C, well: 0x262626, control: 0x3A3A3A, button: 0x242424, buttonHover: 0x2E2E2E,
         transport: 0x161616, outline: 0x2C2C2C, meterLow: 0xD9D9D6, chip: 0xC9C9C5,
         sheet: 0x141414, sheetField: 0x1E1E1E, sheetFieldHover: 0x262626, sheetFieldStroke: 0x2E2E2E, sheetLabel: 0xA8A8A4)
+
+    /// Moga Video Edit: los colores de la marca Moga (morado #4E2178 / #53337E y verde lima #9AC31C del
+    /// logo). Superficies casi negras con tinte morado, acento lima, clips morados (video, título) y
+    /// verde lima oscuro (audio). Es el tema por defecto; los otros cuatro siguen intactos.
+    static let moga = Palette(
+        bg: 0x0B0712, panel: 0x130D1D, lane: 0x0F0A17, laneAlt: 0x0B0712, raised: 0x1D1429, field: 0x170F22,
+        ink: 0xB79CE0, strokeAlpha: 0.10, hoverAlpha: 0.08,
+        text: 0xF4F2F8, textDim: 0xA79FB8, textFaint: 0x6B6280, onText: 0x0B0712, accent: 0x9AC31C,
+        video: 0x4E2178, audio: 0x3E5510, textClip: 0x53337E, clipStroke: 0x7A4DB3, offline: 0x5A1F2A,
+        hint: 0x4A3F5E, well: 0x251A35, control: 0x3A2D52, button: 0x251A35, buttonHover: 0x30234A,
+        transport: 0x1A1126, outline: 0x2B1F3D, meterLow: 0xC8BEDA, chip: 0xBBB0D0,
+        sheet: 0x130D1D, sheetField: 0x1B1228, sheetFieldHover: 0x231835, sheetFieldStroke: 0x2E2142, sheetLabel: 0xA79FB8)
 
     /// A step lighter than Dark: charcoal rather than black.
     static let grey = Palette(

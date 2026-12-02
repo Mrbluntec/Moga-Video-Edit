@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDisplayName</key>
+	<string>Moga Video Edit</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -33,8 +35,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleName</key>
+	<string>Moga Video Edit</string>
 	<key>SUEnableAutomaticChecks</key>
-	<true/>
+	<false/>
 	<key>SUFeedURL</key>
 	<string>https://raw.githubusercontent.com/robbietilton/Editroom/main/appcast.xml</string>
 	<key>SUPublicEDKey</key>

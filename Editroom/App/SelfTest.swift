@@ -323,6 +323,10 @@ enum SelfTest {
     }
 
     static func run(mediaDir: URL, outDir: URL) async {
+        // MOGA: este cuerpo (~3.000 lineas en una sola funcion) hace que el compilador de Xcode 27 muera
+        // por memoria (senal 9). Es solo el arnes de desarrollo `--selftest`; se compila con
+        // `SWIFT_ACTIVE_COMPILATION_CONDITIONS=MOGA_FULL_SELFTEST`. No afecta al editor.
+        #if MOGA_FULL_SELFTEST
         await BaseVideo.load()
         log("base track: \(BaseVideo.track != nil)")
         let media = MediaStore()
@@ -3372,5 +3376,8 @@ enum SelfTest {
             ok = ok && good
         }
         log(ok ? "SELFTEST OK" : "SELFTEST FAIL")
+        #else
+        log("SELFTEST omitido en esta compilacion (MOGA_FULL_SELFTEST no definido)")
+        #endif
     }
 }
