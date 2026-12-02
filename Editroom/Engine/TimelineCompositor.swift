@@ -340,36 +340,6 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         }
     }
 
-    /// MOGA: proyecta una imagen con una homografía 3×3 (en columnas) a través de la cámara.
-    ///
-    /// El filtro de Core Image (`CIPerspectiveCorrection`) hace lo contrario: recorta el cuadrilátero que se le da
-    /// y lo estira a un rectángulo. Por eso se le pasa la INVERSA de la homografía: los cuatro puntos de control
-    /// son la preimagen de las cuatro esquinas del lienzo. Sus coordenadas van con el origen ARRIBA a la izquierda
-    /// (como una imagen), no como las de Core Image.
-    static func project(_ image: CIImage, _ h: [Double], canvas: CGSize) -> CIImage {
-        guard let inv = Transform3D.invert3x3(h) else { return image }
-        let e = image.extent
-        /// La preimagen de una esquina del lienzo (en coordenadas `fit`), en píxeles de la imagen.
-        func control(_ fx: Double, _ fy: Double) -> CGPoint {
-            let den = inv[2] * fx + inv[5] * fy + inv[8]
-            guard abs(den) > 1e-9 else { return .zero }
-            let x = (inv[0] * fx + inv[3] * fy + inv[6]) / den
-            let y = (inv[1] * fx + inv[4] * fy + inv[7]) / den
-            let px = e.minX + (x + 1) / 2 * e.width
-            let py = e.minY + (y + 1) / 2 * e.height
-            return CGPoint(x: px, y: e.maxY - py)
-        }
-        let f = CIFilter(name: "CIPerspectiveCorrection")!
-        f.setValue(image, forKey: "inputImage")
-        f.setValue(CIVector(cgPoint: control(-1, -1)), forKey: "inputTopLeft")
-        f.setValue(CIVector(cgPoint: control(1, -1)), forKey: "inputTopRight")
-        f.setValue(CIVector(cgPoint: control(-1, 1)), forKey: "inputBottomLeft")
-        f.setValue(CIVector(cgPoint: control(1, 1)), forKey: "inputBottomRight")
-        f.setValue(false, forKey: "inputCrop")
-        guard let out = f.outputImage, out.extent.width > 0, out.extent.height > 0 else { return image }
-        return out
-    }
-
     /// The frame at timeline time `t`: every layer showing then, bottom first. `picture` gives a video
     /// layer's own frame, as it comes from the file (the player's decoded frame, or a scrub frame).
     static func compose(_ instruction: TimelineInstruction, at t: Double, output: CGSize,
@@ -466,7 +436,15 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 let h = Transform3D.projectModelMatrix3D(model, halfW: cx, halfH: cy, cam: cam)
                 // El lienzo es el dominio de la proyeccion, asi que la imagen se recorta a el antes.
                 image = image.cropped(to: frame)
-                image = TimelineCompositor.project(image, h, canvas: size)
+                image = ProjectiveWarp.warp(image, with: h, canvas: size, context: context) ?? image
+                // MOGA: profundidad de campo: la capa se desenfoca segun lo lejos que este del plano enfocado.
+                if cam.dofEnabled {
+                    let depth = Transform3D.layerDepth(l3d, px: tf.x * 2, py: -tf.y * 2, halfW: cx, halfH: cy, cam: cam)
+                    let radius = cam.circleOfConfusion(z: depth) / 2
+                    if radius > 0.2 {
+                        image = image.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                    }
+                }
             } else if let tf = layer.framing(at: t) ?? (abs(turn) > 1e-6 ? ClipTransform() : nil) {
                 // Scale about the frame's centre, turn it (MOGA: Rotation), then offset (Core Image's y runs up).
                 let cx = size.width / 2, cy = size.height / 2

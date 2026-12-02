@@ -838,6 +838,11 @@ enum MCPTools {
             if !tr.cuts.isEmpty { t["cuts"] = tr.cuts.map { round3($0) } }
             d["tracking"] = t
         }
+        // MOGA: el 3D de la capa (su profundidad y sus giros).
+        if let l3 = c.layer3D, l3.is3D {
+            d["3d"] = ["depth": round3(l3.posZ), "rotation_x": round3(l3.rotX), "rotation_y": round3(l3.rotY),
+                       "anchor_z": round3(l3.anchorZ)]
+        }
         // Added effects (an "on": false one is kept but not drawn).
         if let m = c.mask {
             d["mask"] = ["on": m.on, "x": round3(m.x), "y": round3(m.y), "width": round3(m.width), "height": round3(m.height),
