@@ -10,7 +10,7 @@ Assembly: el mismo programa, con su marca, su tema y las funciones que le faltab
 | Commit fijado | `e921fc7` — *Publish update feed for Editroom 1.2.2* (2026-11-30) |
 | Versión | 1.2.2 (build 23) |
 | Licencia | MIT — © 2026 Wonder Assembly LLC |
-| Rama de trabajo | `moga` — 17 commits por delante de `upstream/main`, que está 18 por detrás |
+| Rama de trabajo | `moga` — 25 commits por delante de `upstream/main`, que está 18 por detrás |
 | Nombre de la app | **Moga Video Edit** (id `com.moga.VideoEdit`; el ejecutable y el módulo siguen siendo `Editroom`) |
 | Toolchain | Xcode 27.2 (build 27B52) · Swift 5 · SwiftUI + AppKit |
 
@@ -19,7 +19,7 @@ de copyright y la licencia en las copias que se distribuyan.
 
 ---
 
-## Estado real (2026-12-02)
+## Estado real (2026-12-03)
 
 **Compila, corre y responde.** El fork ya no es un plan:
 
@@ -53,6 +53,18 @@ de copyright y la licencia en las copias que se distribuyan.
 | `5212ecd` | La fusión 3D en el espacio de la cámara, y el Deshacer que nombra la acción |
 | `df3f5e1` | El menú llama *Vector Masks* a la sección |
 | `6d383ff` | **El emparentado 3D** (la columna "Parent"), con cadena de cualquier largo; y de paso el fallo del giro en grados |
+| `122860c` | El registro del fork al día y el README con lo que añade |
+| `4ab6aff` | El panel de herramientas en cuatro pestañas |
+| `3962f26` | El icono de la app y el logo en transparencia |
+| `57301b0` | El agente de IA maneja todo el programa por MCP |
+| `084fc4c` | El registro al día con el panel, el icono y el MCP |
+| `6b1d297` | El nombre y el sitio de Moga Video Edit |
+| `59c9845` | El proyecto pasa de Editroom a Moga Video Edit |
+| `e66883b` | El icono del repositorio es el nuestro, y el README ya no dice Editroom |
+| `e583f78` | La captura del README, ahora de Moga Video Edit |
+| `c489d62` | Dos trampas del MCP y de las instancias, anotadas en el mapa |
+| `2a16b79` | **Las 41 transiciones de Deathcore**, portadas a Core Image y comprobadas por píxel |
+| `4e0fb73` | **La segunda tanda de Deathcore: doce efectos más** (35 en total), comprobados contra el shader por píxel dentro de la app |
 
 ### La trampa de Sparkle (sigue viva, ya neutralizada)
 
@@ -137,4 +149,4 @@ Sparkle sí aguanta.
 - **El tracker de un punto** sigue sin cubrir: rotación y escala del objetivo, recorte
   automático al estabilizar.
 - **El rebase con el upstream** está pendiente, y con él la decisión de qué hacer con
-  los 17 commits que tiene detrás.
+  los 25 commits que tiene detrás.
