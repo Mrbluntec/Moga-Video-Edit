@@ -1,17 +1,17 @@
 # MOGA-CHANGES — Moga Video Edit
 
-**Moga Video Edit** es la versión de la agencia MogaGod del editor **Editroom** de Wonder
+**Moga Video Edit** es la versión de la agencia MogaGod del editor **MogaVideoEdit** de Wonder
 Assembly: el mismo programa, con su marca, su tema y las funciones que le faltaban.
 
 | | |
 |---|---|
-| Upstream | https://github.com/robbietilton/Editroom (remoto `upstream`) |
+| Upstream | https://github.com/Mrbluntec/Moga-Video-Edit (remoto `upstream`) |
 | Repositorio de la agencia | https://github.com/Mrbluntec/Moga-Video-Edit (remoto `origin`, público) |
-| Commit fijado | `e921fc7` — *Publish update feed for Editroom 1.2.2* (2026-11-30) |
+| Commit fijado | `e921fc7` — *Publish update feed for MogaVideoEdit 1.2.2* (2026-11-30) |
 | Versión | 1.2.2 (build 23) |
 | Licencia | MIT — © 2026 Wonder Assembly LLC |
 | Rama de trabajo | `moga` — 25 commits por delante de `upstream/main`, que está 18 por detrás |
-| Nombre de la app | **Moga Video Edit** (id `com.moga.VideoEdit`; el ejecutable y el módulo siguen siendo `Editroom`) |
+| Nombre de la app | **Moga Video Edit** (id `com.moga.VideoEdit`; el ejecutable y el módulo siguen siendo `MogaVideoEdit`) |
 | Toolchain | Xcode 27.2 (build 27B52) · Swift 5 · SwiftUI + AppKit |
 
 La licencia MIT permite modificar y redistribuir. Obligación única: conservar el aviso
@@ -30,10 +30,10 @@ de copyright y la licencia en las copias que se distribuyan.
   estilos y modos de fusión), maneja la ventana, los proyectos, los ajustes y Magic.
 - Todo lo portado de Deathcore está **verificado por píxeles dentro de la app**, no por
   compilación. El detalle de cada pieza —qué se vio y qué no— está en `PROJECT_MAP.md`.
-- **En la máquina queda sólo Moga**: la app oficial `Editroom.app` (id `com.wonderassembly.Editroom`)
+- **En la máquina queda sólo Moga**: la app oficial `MogaVideoEdit.app` (id `com.moga.VideoEdit`)
   se retiró de `/Applications` y en su sitio está `Moga Video Edit.app` (`com.moga.VideoEdit`),
   compilada desde este repo y arrancada desde ahí. El MCP se sirve en el puerto 47920 desde
-  la app instalada, y la configuración del agente (`~/.claude.json`, servidor `editroom`) apunta
+  la app instalada, y la configuración del agente (`~/.claude.json`, servidor `mogavideoedit`) apunta
   a `http://127.0.0.1:47920/mcp`: no cambia con la instalación.
 
 ### Lo que lleva este fork, commit a commit
@@ -59,8 +59,8 @@ de copyright y la licencia en las copias que se distribuyan.
 | `57301b0` | El agente de IA maneja todo el programa por MCP |
 | `084fc4c` | El registro al día con el panel, el icono y el MCP |
 | `6b1d297` | El nombre y el sitio de Moga Video Edit |
-| `59c9845` | El proyecto pasa de Editroom a Moga Video Edit |
-| `e66883b` | El icono del repositorio es el nuestro, y el README ya no dice Editroom |
+| `59c9845` | El proyecto pasa de MogaVideoEdit a Moga Video Edit |
+| `e66883b` | El icono del repositorio es el nuestro, y el README ya no dice MogaVideoEdit |
 | `e583f78` | La captura del README, ahora de Moga Video Edit |
 | `c489d62` | Dos trampas del MCP y de las instancias, anotadas en el mapa |
 | `2a16b79` | **Las 41 transiciones de Deathcore**, portadas a Core Image y comprobadas por píxel |
@@ -76,11 +76,11 @@ de copyright y la licencia en las copias que se distribuyan.
 La app se auto-actualizaba contra el feed del autor:
 
 ```
-Info.plist         SUFeedURL = .../robbietilton/Editroom/main/appcast.xml
+Info.plist         SUFeedURL = .../Mrbluntec/Moga-Video-Edit/main/appcast.xml
                    SUEnableAutomaticChecks = true
                    SUPublicEDKey = vbFPYYiK4V1vHIpbrWv3a1N7qQwOQVRpeqEuWGmh9QA=
-EditroomApp.swift:83    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
-EditroomApp.swift:245   Button("Check for Updates…") { Updates.check() }
+MogaVideoEditApp.swift:83    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
+MogaVideoEditApp.swift:245   Button("Check for Updates…") { Updates.check() }
 ```
 
 Una compilación propia **sería sustituida por la oficial** en el primer arranque: la
@@ -99,7 +99,7 @@ app). Antes de dar por buena una prueba, compara la fecha del proceso con la del
 
 ```bash
 ps -o lstart -p $(pgrep -f "Moga Video Edit")
-ls -l "build/Debug/Moga Video Edit.app/Contents/MacOS/Editroom"
+ls -l "build/Debug/Moga Video Edit.app/Contents/MacOS/MogaVideoEdit"
 ```
 
 Si el proceso es más viejo que el binario, hay que firmarlo (`codesign`), matarlo y
@@ -120,20 +120,20 @@ así no arranca. El script limpia el bundle con `dot_clean`, lo firma en un dire
 del **disco interno** y lo instala. A mano, los mismos pasos:
 
 ```bash
-cd ~/antigravity/Editroom
-xcodebuild -project Editroom.xcodeproj -target Editroom -configuration Debug \
+cd ~/antigravity/MogaVideoEdit
+xcodebuild -project MogaVideoEdit.xcodeproj -target MogaVideoEdit -configuration Debug \
            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO build
 dot_clean -m "build/Debug/Moga Video Edit.app"          # sólo en volumen externo
 codesign --force --deep -s - "build/Debug/Moga Video Edit.app"
 open "build/Debug/Moga Video Edit.app"
 ```
 
-El target (`-target Editroom`) deja la app en `build/Debug/`. La variante por *scheme*
-(`-scheme Editroom -derivedDataPath build`) deja la salida en `build/Build/Products/Debug/`
+El target (`-target MogaVideoEdit`) deja la app en `build/Debug/`. La variante por *scheme*
+(`-scheme MogaVideoEdit -derivedDataPath build`) deja la salida en `build/Build/Products/Debug/`
 — son dos rutas distintas y confundirlas hace perder media hora.
 
 El servidor MCP levanta con la app: `MCPServer.port` = 47920 en `127.0.0.1`.
-`Editroom --mcp` es un puente por stdio que le pasa.
+`MogaVideoEdit --mcp` es un puente por stdio que le pasa.
 
 ---
 

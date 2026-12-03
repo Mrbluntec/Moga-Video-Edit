@@ -1,23 +1,23 @@
 #!/bin/zsh
-# Builds a signed, notarized Editroom DMG that opens without warnings on any Mac: dist/Editroom-<version>.dmg.
+# Builds a signed, notarized MogaVideoEdit DMG that opens without warnings on any Mac: dist/MogaVideoEdit-<version>.dmg.
 # Then scripts/publish.sh puts it on GitHub and in the update feed.
 #
 # Needs, all kept out of this repository:
 #   - a "Developer ID Application" certificate in the login keychain
 #   - notarization credentials saved once with:
-#       xcrun notarytool store-credentials "editroom-notary" --apple-id "…" --team-id 3E4X3B9Z9T
+#       xcrun notarytool store-credentials "mogavideoedit-notary" --apple-id "…" --team-id 3E4X3B9Z9T
 #   - create-dmg (brew install create-dmg)
 # Raise MARKETING_VERSION and CURRENT_PROJECT_VERSION in the project before each release: Sparkle compares the build number.
 # The DMG window background is scripts/dmg/background.png (600 × 380) and background@2x.png (1200 × 760).
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP=Editroom
+APP=MogaVideoEdit
 TEAM=3E4X3B9Z9T
 IDENTITY="Developer ID Application"
-NOTARY_PROFILE=editroom-notary
+NOTARY_PROFILE=mogavideoedit-notary
 # Built outside Dropbox: the extended attributes it adds to files make code signing fail.
-WORK="$HOME/Library/Caches/EditroomRelease"
+WORK="$HOME/Library/Caches/MogaVideoEditRelease"
 DIST="$PROJECT_DIR/dist"
 
 command -v create-dmg >/dev/null || { echo "create-dmg is missing: brew install create-dmg"; exit 1 }

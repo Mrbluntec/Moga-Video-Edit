@@ -1,7 +1,7 @@
 # PROJECT_MAP — Moga Video Edit
 
-**Moga Video Edit** es la versión de la agencia MogaGod de **Editroom** (editor de video nativo
-para Mac, MIT, upstream `robbietilton/Editroom` en `e921fc7`, v1.2.2 build 23). Rama de trabajo
+**Moga Video Edit** es la versión de la agencia MogaGod de **MogaVideoEdit** (editor de video nativo
+para Mac, MIT, upstream `Mrbluntec/Moga-Video-Edit` en `e921fc7`, v1.2.2 build 23). Rama de trabajo
 `moga`, publicada en `github.com/Mrbluntec/Moga-Video-Edit` (el upstream es el remoto `upstream`).
 Divergencia respecto al upstream: ver `MOGA-CHANGES.md`.
 
@@ -9,7 +9,7 @@ Divergencia respecto al upstream: ver `MOGA-CHANGES.md`.
 
 ```mermaid
 graph TD
-    App[App/EditroomApp.swift<br/>ventana, menús, About] --> UI
+    App[App/MogaVideoEditApp.swift<br/>ventana, menús, About] --> UI
     App --> MCP[MCP/<br/>71 herramientas, servidor, bridge]
     UI[UI/ SwiftUI + AppKit<br/>Theme, Preview, Inspector, Timeline] --> Model
     MCP --> Model[Model/<br/>Project, EditorModel, ZoomMove]
@@ -22,7 +22,7 @@ graph TD
 ```
 
 Pila: Swift 5 (modo de lenguaje), SwiftUI + AppKit, AVFoundation, Metal. Proyecto Xcode con grupos
-sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en la compilación.
+sincronizados con carpeta: un archivo nuevo dentro de `MogaVideoEdit/` entra solo en la compilación.
 
 ## Design Tokens activos (tema `moga`, por defecto — `UI/Theme.swift`)
 
@@ -39,8 +39,8 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 | Módulo | Función | Agente | Estado |
 |---|---|---|---|
 | `UI/Theme.swift` | Paleta `moga` + caso `AppTheme.moga` (por defecto) | jarvis-code | hecho, visto en app |
-| `Info.plist`, `project.pbxproj` | Nombre "Moga Video Edit", id `com.moga.VideoEdit`; ejecutable y módulo siguen `Editroom` | jarvis-code | hecho |
-| `App/EditroomApp.swift` | Sparkle sin arranque; ventana y About renombrados; menú Export Lottie | jarvis-code | hecho |
+| `Info.plist`, `project.pbxproj` | Nombre "Moga Video Edit", id `com.moga.VideoEdit`; ejecutable y módulo siguen `MogaVideoEdit` | jarvis-code | hecho |
+| `App/MogaVideoEditApp.swift` | Sparkle sin arranque; ventana y About renombrados; menú Export Lottie | jarvis-code | hecho |
 | `App/SelfTest.swift` | Cuerpo de `run` tras `MOGA_FULL_SELFTEST` (el compilador moría por memoria, señal 9) | jarvis-code | hecho; el arnés `--selftest` queda desactivado |
 | `Engine/LottieExporter.swift` | Línea de tiempo → Lottie 5.7: sólidos, textos, imágenes; posición, zoom/escala y fundidos | jarvis-code | hecho; probado con sólidos+texto en lottie-web |
 | `UI/LottieExport.swift` | Panel de guardado y aviso de lo no exportable | jarvis-code | compila; menú **no** probado con clics |
@@ -51,7 +51,7 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 | `Model/TransitionKind.swift` + `Engine/Transitions.swift` | **Las 41 transiciones de Deathcore** (su `shaders/copy.frag`, 41 tipos) portadas a Core Image. `TransitionKind` con sus 42 casos, sus alias y su código original de Deathcore; el motor las agrupa en tres familias (revelado por cobertura, movimiento y efecto) y el compositor las aplica al clip **entrante** (`TimelineCompositor`, `layer.transition(at:)`) | jarvis-code | 41/41 comprobadas por píxel: banco de 150 aserciones sobre el motor y 42 midiendo fotogramas dentro de la app por MCP; **no probadas en la exportación** |
 | `Engine/TransitionMasks.swift` | Transiciones "Diagonal Wipe" y "Blinds" (de `linear_wipe.frag` y `venetian_blinds.frag`) como máscaras de CoreImage. `TransitionKind.linearWipe/.blinds` con `revealsByMask`; se enganchan donde ya iba `wipe` en `TimelineCompositor` y salen solas en los menús (`allCases`) y en MCP `set_transition` | jarvis-code | máscaras renderizadas aparte y vistas (0, 25, 50, 75, 100 %); **no probadas en la línea de tiempo ni exportadas**; ángulo y ancho fijos (30° / lamas horizontales) |
 | `UI/TimelineCanvas.swift` (cuadrito de transición) | Cuadrito "+" en cada corte entre dos clips contiguos sin transición (`Zone.addTransition`, `cutButtonRect/Hit`, `showTransitionMenu`); abre un menú con las 5 transiciones y la aplica con `model.setTransition`. No sale con la herramienta Cut ni durante un arrastre | luxury-web-architect | visto en la app: aparece, abre el menú y aplica Blinds; deshecho después |
-| `UI/EffectsPanel.swift` + `Model/Workspace.swift` (`PanelLayout`) + `UI/ContentView.swift` + `App/EditroomApp.swift` | Panel **Effects** estilo Premiere en la columna izquierda, con **cuatro pestañas** MEDIA / EFFECTS / TEXTO & SHAPES / COLOR: buscador, carpetas plegables y **doble clic** para aplicar al clip seleccionado (transiciones: al clip que sigue a otro). Reparto de carpetas: EFFECTS = Blur & Sharpen, Light & Glow, Distort, Retro, Transitions, Particles; TEXTO & SHAPES = Shapes, Text; COLOR = Stylize, Color, Looks, Adjust. Menú **Window**: Media / Effects / Text & Shapes / Color / Inspector con tilde; se recuerdan en `UserDefaults` (`moga.*`). Llama a los mismos cambios que el inspector, sin tocar modelo ni compositor | luxury-web-architect | **visto en la app:** las cuatro pestañas, el reparto de carpetas, el buscador, las miniaturas y el doble clic. **Fallo encontrado al verlo y corregido:** al cambiar de pestaña se conservaba el desplazamiento del scroll, así que EFFECTS abría dentro de la sección de partículas sin cabecera visible; ahora `onChange(of: tab)` devuelve la lista a arriba (`proxy.scrollTo("fx-top")`) |
+| `UI/EffectsPanel.swift` + `Model/Workspace.swift` (`PanelLayout`) + `UI/ContentView.swift` + `App/MogaVideoEditApp.swift` | Panel **Effects** estilo Premiere en la columna izquierda, con **cuatro pestañas** MEDIA / EFFECTS / TEXTO & SHAPES / COLOR: buscador, carpetas plegables y **doble clic** para aplicar al clip seleccionado (transiciones: al clip que sigue a otro). Reparto de carpetas: EFFECTS = Blur & Sharpen, Light & Glow, Distort, Retro, Transitions, Particles; TEXTO & SHAPES = Shapes, Text; COLOR = Stylize, Color, Looks, Adjust. Menú **Window**: Media / Effects / Text & Shapes / Color / Inspector con tilde; se recuerdan en `UserDefaults` (`moga.*`). Llama a los mismos cambios que el inspector, sin tocar modelo ni compositor | luxury-web-architect | **visto en la app:** las cuatro pestañas, el reparto de carpetas, el buscador, las miniaturas y el doble clic. **Fallo encontrado al verlo y corregido:** al cambiar de pestaña se conservaba el desplazamiento del scroll, así que EFFECTS abría dentro de la sección de partículas sin cabecera visible; ahora `onChange(of: tab)` devuelve la lista a arriba (`proxy.scrollTo("fx-top")`) |
 | `Model/FX.swift` + `Engine/FXLibrary.swift` + `Engine/FXSample.swift` | **Sistema de efectos genérico** portado de Deathcore: `Clip.fx: [FXInstance]?` (tipo + valores por clave, compatible hacia atrás) y un catálogo de efectos de CoreImage sin kernels propios (los 23 **base** en `FXLibrary.core`; la segunda tanda de Deathcore va en `Engine/FXLibraryDeathcore.swift`, 35 en total): Gaussian/Directional/Dream/Lens Blur, Sharpen, Glow, Neon Outline, Light Sweep, Edge Detect, Bulge, Twirl, Wave Warp, Heat Haze, Kaleidoscope, Motion Tile, Brush Strokes, CRT TV, Old Film, Bleach Bypass, Black & White, Invert, Channel Mixer, Duo Tone. Todos con control "Amount". **Añadir un efecto = una entrada en `FXLibrary.all`**: panel, inspector, compositor y MCP lo leen del catálogo | jarvis-code | los 23 renderizados aparte en hoja de contactos y revisados; Invert visto en el visor de la app. **Sin ver en la app:** los otros 22. Fuera por no ser portables sin kernels o sin fotogramas vecinos: time warp/difference, partículas, mesh warp, ASCII, DOF real (echo ya está en la segunda tanda) |
 | `Engine/FXLibraryDeathcore.swift` | **Segunda tanda de Deathcore: 12 efectos más** (35 en total). 6 de color por **tabla de color** (`CIColorCube`): Sepia, Film Portra, Day for Night, Infrared, Cinematic, Anime Look; y 6 nuevos: Channel Shuffle, RGB Split, Echo Trails, Roughen, Deep Glow, VHS. Los 6 de color repiten la matemática de los *looks* de `Model/DeathcoreLooks.swift`, pero como **efectos apilables y con keyframes**, no como looks de una sola pasada; el catálogo se engancha en `FXLibrary.all = core + FXLibraryDeathcore.defs` y no hay que tocar panel, inspector ni MCP | jarvis-code | los 6 de color, **al píxel contra el shader** y dentro de la app (sepia 100/89/69 · portra 237/11/9 · día-noche 5/14/38 · infrarrojo 161/161/161 · cinemático 254/0/5 · canales 0/0/255; las expectativas se calculan transcribiendo el `.frag`, no a mano). Los 6 espaciales, con diferencia de píxel dentro de la app (VHS 27 colores en el cuadro, glow y eco visibles; `roughen` demostrado encadenado tras VHS, porque sobre un color plano el desplazamiento no se ve) |
 | `UI/InspectorView.swift` (`fxCard`) | Una tarjeta por efecto del catálogo, con sus controles generados de la definición, ojo, reset y quitar. Edita el efecto de ese tipo en todos los clips elegidos | luxury-web-architect | visto: aparece la tarjeta Invert con Amount |
@@ -78,9 +78,9 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 
 ## Decisiones y trampas
 
-- **No renombrar el ejecutable ni el módulo `Editroom`:** los scripts de conexión con agentes (`MCP/AgentConnect.swift`) lo buscan por ese nombre. Tampoco el servidor MCP `editroom`.
-- **Sparkle desactivado** (`SUEnableAutomaticChecks=false`, sin `Updates.shared.start()`, sin menú "Check for Updates…"). Si se pierde en un rebase del upstream, reaplicarlo o el Editroom oficial sustituye esta compilación.
-- **Compilar:** `xcodebuild -project Editroom.xcodeproj -scheme Editroom -configuration Debug -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO build`, luego `codesign --force --deep -s - "build/Build/Products/Debug/Moga Video Edit.app"`. Requiere Xcode con licencia aceptada. `build/` está ignorado por git.
+- **No renombrar el ejecutable ni el módulo `MogaVideoEdit`:** los scripts de conexión con agentes (`MCP/AgentConnect.swift`) lo buscan por ese nombre. Tampoco el servidor MCP `mogavideoedit`.
+- **Sparkle desactivado** (`SUEnableAutomaticChecks=false`, sin `Updates.shared.start()`, sin menú "Check for Updates…"). Si se pierde en un rebase del upstream, reaplicarlo o el MogaVideoEdit oficial sustituye esta compilación.
+- **Compilar:** `xcodebuild -project MogaVideoEdit.xcodeproj -scheme MogaVideoEdit -configuration Debug -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO build`, luego `codesign --force --deep -s - "build/Build/Products/Debug/Moga Video Edit.app"`. Requiere Xcode con licencia aceptada. `build/` está ignorado por git.
 - **Trampa del generador de cuadros:** al pasar de un `Double` de segundos a un `CMTime`, el redondeo puede dejar el tiempo un tic antes del cuadro pedido y `AVAssetImageGenerator` devuelve el **cuadro anterior** (con `requestedTimeTolerance` amplio, ademas el vecino). Se usa siempre `Engine/FrameGrab.swift`: el tiempo se redondea a 1/600 s y se pide una tolerancia de un tic. Afectaba a los dos trackers y hacia la medicion no determinista.
 - **Lottie no puede expresar** video, audio, efectos, transiciones, contorno/sombra de texto ni subtítulos: se avisan, no se descartan en silencio.
 - Origen de las funciones nuevas: `~/antigravity/DeathcoreDesktop` (C++/Vulkan/Qt). No se copia código: se porta la lógica a Swift.
@@ -160,7 +160,7 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 
 **Sin suite de pruebas:** un solo target, ningún XCTest, y el arnés `App/SelfTest.swift` va tras `#if MOGA_FULL_SELFTEST`. Las comprobaciones de este mapa son bancos sueltos en `/tmp`, no tests que se ejecuten.
 
-**Divergencia con upstream:** `moga` está 21 commits por delante de `upstream/main` (`b119f9d`, Editroom 1.2.6), que está 18 por detrás (medido). Upstream toca `UI/TimelineCanvas.swift`, `Model/EditorModel.swift` y `project.pbxproj`: las dos primeras son zonas donde MOGA también cambió, así que un rebase va a chocar. El parche de Sparkle sí aguanta.
+**Divergencia con upstream:** `moga` está 21 commits por delante de `upstream/main` (`b119f9d`, MogaVideoEdit 1.2.6), que está 18 por detrás (medido). Upstream toca `UI/TimelineCanvas.swift`, `Model/EditorModel.swift` y `project.pbxproj`: las dos primeras son zonas donde MOGA también cambió, así que un rebase va a chocar. El parche de Sparkle sí aguanta.
 
 **La captura del README, ya de Moga:** `docs/screenshot.webp` (2000×1196) se ha vuelto a hacer con material **sintético** (tres degradados y un seno generados con ffmpeg), no con material del usuario: se abre en una **segunda instancia** de la app con `--open`, que no toca la sesión ni los proyectos abiertos. Se hizo así porque el MCP trabaja siempre sobre la **pestaña activa**, y con el usuario usando la app a la vez, un cambio acaba en su proyecto: por eso los trabajos de captura van con una instancia aparte y un `.room` propio, escrito a mano (el esquema exige `text` en cada clip y `version` en la envoltura).
 

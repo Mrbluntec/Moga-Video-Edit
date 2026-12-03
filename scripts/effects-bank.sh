@@ -8,11 +8,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-cp "$ROOT/Editroom/Model/FX.swift" \
-   "$ROOT/Editroom/Model/Stylize.swift" \
-   "$ROOT/Editroom/Engine/StylizeEffects.swift" \
-   "$ROOT/Editroom/Engine/FXLibrary.swift" \
-   "$ROOT/Editroom/Engine/FXLibraryDeathcore.swift" "$WORK/"
+cp "$ROOT/MogaVideoEdit/Model/FX.swift" \
+   "$ROOT/MogaVideoEdit/Model/Stylize.swift" \
+   "$ROOT/MogaVideoEdit/Engine/StylizeEffects.swift" \
+   "$ROOT/MogaVideoEdit/Engine/FXLibrary.swift" \
+   "$ROOT/MogaVideoEdit/Engine/FXLibraryDeathcore.swift" "$WORK/"
 cp "$ROOT/scripts/effects-bank/main.swift" "$WORK/main.swift"
 
 swiftc -O -o "$WORK/banco" "$WORK"/*.swift \

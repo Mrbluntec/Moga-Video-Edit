@@ -2,7 +2,7 @@
 
 # Moga Video Edit
 
-**Moga Video Edit** is MogaGod Agency's version of [Editroom](https://github.com/robbietilton/Editroom)
+**Moga Video Edit** is MogaGod Agency's version of [MogaVideoEdit](https://github.com/Mrbluntec/Moga-Video-Edit)
 by Wonder Assembly — the same editor, with our brand, our theme and the features it was missing.
 
 Video editing for Mac, fast and powerful: color grading, speed ramps, transitions, audio mixing,
@@ -14,10 +14,10 @@ feature to fit your workflow.
 
 ![Moga Video Edit editing a timeline](docs/screenshot.webp)
 
-## Qué añade sobre Editroom 1.2.2
+## Qué añade sobre MogaVideoEdit 1.2.2
 
 **Moga Video Edit** es la versión de la agencia MogaGod del editor
-[Editroom](https://github.com/robbietilton/Editroom) de Wonder Assembly (MIT): el mismo programa,
+[MogaVideoEdit](https://github.com/Mrbluntec/Moga-Video-Edit) de Wonder Assembly (MIT): el mismo programa,
 con su marca, su tema y las funciones que le faltaban. Vive en
 [github.com/Mrbluntec/Moga-Video-Edit](https://github.com/Mrbluntec/Moga-Video-Edit), sobre la rama
 `moga`, con el historial completo del upstream.
@@ -49,20 +49,20 @@ lo que queda). La licencia MIT del upstream se conserva.
 
 ## Installation
 
-**Moga Video Edit** se compila desde el repo: clónalo, abre `Editroom.xcodeproj` en Xcode y
-compila el target `Editroom` (o en la terminal:
+**Moga Video Edit** se compila desde el repo: clónalo, abre `MogaVideoEdit.xcodeproj` en Xcode y
+compila el target `MogaVideoEdit` (o en la terminal:
 
 ```bash
-xcodebuild -project Editroom.xcodeproj -target Editroom -configuration Debug \
+xcodebuild -project MogaVideoEdit.xcodeproj -target MogaVideoEdit -configuration Debug \
            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO build
 codesign --force --deep -s - "build/Debug/Moga Video Edit.app"
 open "build/Debug/Moga Video Edit.app"
 ```
 
 ). La app se llama **Moga Video Edit** (`com.moga.VideoEdit`), aunque el ejecutable siga siendo
-`Editroom` — los scripts que conectan con los agentes lo buscan por ese nombre.
+`MogaVideoEdit` — los scripts que conectan con los agentes lo buscan por ese nombre.
 
-El upstream, por su parte, se distribuye en DMG: [GitHub Releases](https://github.com/robbietilton/Editroom/releases/latest).
+El upstream, por su parte, se distribuye en DMG: [GitHub Releases](https://github.com/Mrbluntec/Moga-Video-Edit/releases/latest).
 
 ## Features
 
@@ -117,21 +117,21 @@ Mention a clip with `@` or point at the playhead with `@playhead`. Every Magic e
 
 ## Building
 
-Open `Editroom.xcodeproj` and run the **Editroom** scheme.
+Open `MogaVideoEdit.xcodeproj` and run the **MogaVideoEdit** scheme.
 
 ## Releasing
 
-`scripts/release.sh` builds a Release version, signs it with Developer ID, notarizes and staples it, and packages it into `dist/Editroom-<version>.dmg`. `scripts/publish.sh` then creates the GitHub Release and updates the Sparkle feed (`appcast.xml`).
+`scripts/release.sh` builds a Release version, signs it with Developer ID, notarizes and staples it, and packages it into `dist/MogaVideoEdit-<version>.dmg`. `scripts/publish.sh` then creates the GitHub Release and updates the Sparkle feed (`appcast.xml`).
 
 They need, all kept outside this repository:
 
 - a **Developer ID Application** certificate in the login keychain
-- notarization credentials saved with `xcrun notarytool store-credentials "editroom-notary" …`
-- the Sparkle signing key in the login keychain (`generate_keys --account editroom`)
+- notarization credentials saved with `xcrun notarytool store-credentials "mogavideoedit-notary" …`
+- the Sparkle signing key in the login keychain (`generate_keys --account mogavideoedit`)
 - [`create-dmg`](https://github.com/create-dmg/create-dmg) (`brew install create-dmg`) and [`gh`](https://cli.github.com)
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
 
-Editroom includes [FFmpeg](https://ffmpeg.org) 9.1, licensed under the GNU LGPL 2.1 or later, which it runs as a separate program to open formats macOS can't. See [Vendor/ffmpeg](Vendor/ffmpeg/README.md) for its source and build options. Updates are handled by [Sparkle](https://sparkle-project.org) (MIT).
+MogaVideoEdit includes [FFmpeg](https://ffmpeg.org) 9.1, licensed under the GNU LGPL 2.1 or later, which it runs as a separate program to open formats macOS can't. See [Vendor/ffmpeg](Vendor/ffmpeg/README.md) for its source and build options. Updates are handled by [Sparkle](https://sparkle-project.org) (MIT).

@@ -24,7 +24,7 @@ OPEN=1
 
 echo "▸ compilando (Debug)…"
 cd "$ROOT"
-xcodebuild -project Editroom.xcodeproj -scheme Editroom -configuration Debug \
+xcodebuild -project MogaVideoEdit.xcodeproj -scheme MogaVideoEdit -configuration Debug \
            -derivedDataPath "$BUILD" \
            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="-" \
            build > "$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log"; exit 1; }

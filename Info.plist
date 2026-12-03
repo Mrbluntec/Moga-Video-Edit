@@ -8,14 +8,14 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Editroom Project</string>
+			<string>MogaVideoEdit Project</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.wonderassembly.editroom.project</string>
+				<string>com.moga.videoedit.project</string>
 			</array>
 		</dict>
 		<dict>
@@ -40,7 +40,7 @@
 	<key>SUEnableAutomaticChecks</key>
 	<false/>
 	<key>SUFeedURL</key>
-	<string>https://raw.githubusercontent.com/robbietilton/Editroom/main/appcast.xml</string>
+	<string>https://raw.githubusercontent.com/Mrbluntec/Moga-Video-Edit/moga/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>vbFPYYiK4V1vHIpbrWv3a1N7qQwOQVRpeqEuWGmh9QA=</string>
 	<key>UTExportedTypeDeclarations</key>
@@ -52,7 +52,7 @@
 				<string>public.content</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Editroom Project</string>
+			<string>MogaVideoEdit Project</string>
 			<key>UTTypeIcons</key>
 			<dict>
 				<key>UTTypeIconBadgeName</key>
@@ -61,7 +61,7 @@
 				<string>ROOM</string>
 			</dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.wonderassembly.editroom.project</string>
+			<string>com.moga.videoedit.project</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

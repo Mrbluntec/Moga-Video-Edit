@@ -1,17 +1,17 @@
 #!/bin/zsh
-# Publishes the DMG that release.sh built: a GitHub Release (v<version>) holding Editroom.dmg, then the Sparkle
+# Publishes the DMG that release.sh built: a GitHub Release (v<version>) holding MogaVideoEdit.dmg, then the Sparkle
 # update feed (appcast.xml, committed to main) pointing at it.
 #
-# Run release.sh first. Needs the Sparkle signing key (keychain account "editroom", made with generate_keys --account editroom)
+# Run release.sh first. Needs the Sparkle signing key (keychain account "mogavideoedit", made with generate_keys --account mogavideoedit)
 # in the login keychain and `gh` signed in.
 # Release notes, a change a line: RELEASE_NOTES=$'First change\nSecond change' ./scripts/publish.sh
 # They're listed on the GitHub Release and in the update alert (the feed item's <changes>).
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP=Editroom
-REPO=robbietilton/Editroom
-WORK="$HOME/Library/Caches/EditroomRelease"
+APP=MogaVideoEdit
+REPO=Mrbluntec/Moga-Video-Edit
+WORK="$HOME/Library/Caches/MogaVideoEditRelease"
 SIGN_UPDATE="$WORK/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
 
 settings=$(xcodebuild -project "$PROJECT_DIR/$APP.xcodeproj" -scheme "$APP" -configuration Release -showBuildSettings 2>/dev/null)
@@ -28,13 +28,13 @@ if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
 fi
 
 echo "==> $APP $VERSION ($BUILD)"
-# Every release names its file Editroom.dmg, so …/releases/latest/download/Editroom.dmg always works.
+# Every release names its file MogaVideoEdit.dmg, so …/releases/latest/download/MogaVideoEdit.dmg always works.
 mkdir -p "$WORK/publish"
 DMG="$WORK/publish/$APP.dmg"
 cp "$SOURCE" "$DMG"
 
 echo "==> Signing the update for Sparkle"
-signature=$("$SIGN_UPDATE" --account editroom "$DMG")
+signature=$("$SIGN_UPDATE" --account mogavideoedit "$DMG")
 
 changes=("${(@f)${RELEASE_NOTES:-}}")
 changes=(${changes:#})
