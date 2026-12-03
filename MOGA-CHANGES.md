@@ -65,6 +65,9 @@ de copyright y la licencia en las copias que se distribuyan.
 | `c489d62` | Dos trampas del MCP y de las instancias, anotadas en el mapa |
 | `2a16b79` | **Las 41 transiciones de Deathcore**, portadas a Core Image y comprobadas por píxel |
 | `4e0fb73` | **La segunda tanda de Deathcore: doce efectos más** (35 en total), comprobados contra el shader por píxel dentro de la app |
+| `8fdfa80` | El registro del fork al día con las doce filas que faltaban |
+| `585e800` | **La forma de la transición sigue a la imagen, no al lienzo**: con un vertical encajado el iris se comía la imagen (82,8 % visible al 50 % del cruce, sin borde) y el deslizamiento desaparecía (0 %). Medido antes y después en la app |
+| (este) | `scripts/install-app.sh`: compilar → limpiar los stubs AppleDouble → firmar en el disco interno → instalar y verificar. Las trampas del volumen externo, en `PROJECT_MAP.md` |
 
 ### La trampa de Sparkle (sigue viva, ya neutralizada)
 
@@ -105,9 +108,20 @@ volver a abrirlo; si no, se estaría probando el código anterior.
 ## Compilar
 
 ```bash
+./scripts/install-app.sh          # compila, firma, instala en /Applications y abre
+```
+
+Lo que hace el script y por qué: en el volumen externo macOS escribe un fichero `._`
+junto a cada fichero, y dentro del bundle rompen la firma (`codesign` dice
+"Operation not permitted" y la verificación "unsealed contents"): la app instalada
+así no arranca. El script limpia el bundle con `dot_clean`, lo firma en un directorio
+del **disco interno** y lo instala. A mano, los mismos pasos:
+
+```bash
 cd ~/antigravity/Editroom
 xcodebuild -project Editroom.xcodeproj -target Editroom -configuration Debug \
            CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO build
+dot_clean -m "build/Debug/Moga Video Edit.app"          # sólo en volumen externo
 codesign --force --deep -s - "build/Debug/Moga Video Edit.app"
 open "build/Debug/Moga Video Edit.app"
 ```
@@ -137,10 +151,14 @@ Sparkle sí aguanta.
 
 ## Lo que queda (honestamente)
 
-- **La interfaz nueva no se ha visto en pantalla.** En esta máquina `screencapture` no
-  tiene permiso y el escritorio está tapado: la fila *Parent*, la sección 3D, la de
-  cámara, los botones del tracker y el arrastre de vértices sólo están verificados por
-  compilación y por la misma lógica respondiendo por MCP.
+- **De la interfaz nueva, sólo se ha visto en pantalla la galería de transiciones.** Eso sí
+  se comprobó el 2026-12-03: `screencapture` funciona capturing a window por su id
+  (`screencapture -l<id>`, que captura una ventana aunque esté tapada) y la app se
+  conduce por la **Accessibility API** (`AXUIElementCreateApplication`), que devuelve el
+  árbol completo de la app SwiftUI: los botones de las pestañas y de las categorías del
+  panel, el buscador y los nombres de la galería. Lo que **sigue sin verse**: la fila
+  *Parent*, la sección 3D, la de cámara, los botones del tracker y el arrastre de vértices
+  (siguen verificados por compilación y por la misma lógica respondiendo por MCP).
 - **No hay suite de pruebas**: un solo target, ningún XCTest. Las comprobaciones son
   bancos sueltos en `/tmp`, no tests que se ejecuten.
 - **No se ha probado exportar** con los sistemas nuevos (3D, máscaras vectoriales,
