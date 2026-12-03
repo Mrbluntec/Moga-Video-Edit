@@ -1,20 +1,21 @@
-# MOGA-CHANGES — copia de trabajo del fork
+# MOGA-CHANGES — Moga Video Edit
 
-Copia local de **Editroom** para la agencia MogaGod. No es un fork público en GitHub:
-es una copia de trabajo con historial completo, lista para modificarse.
+**Moga Video Edit** es la versión de la agencia MogaGod del editor **Editroom** de Wonder
+Assembly: el mismo programa, con su marca, su tema y las funciones que le faltaban.
 
 | | |
 |---|---|
-| Upstream | https://github.com/robbietilton/Editroom |
+| Upstream | https://github.com/robbietilton/Editroom (remoto `upstream`) |
+| Repositorio de la agencia | https://github.com/Mrbluntec/Moga-Video-Edit (remoto `origin`, público) |
 | Commit fijado | `e921fc7` — *Publish update feed for Editroom 1.2.2* (2026-11-30) |
 | Versión | 1.2.2 (build 23) |
 | Licencia | MIT — © 2026 Wonder Assembly LLC |
-| Rama de trabajo | `moga` — 13 commits por delante de `origin/main`, que está 17 por detrás |
+| Rama de trabajo | `moga` — 17 commits por delante de `upstream/main`, que está 18 por detrás |
+| Nombre de la app | **Moga Video Edit** (id `com.moga.VideoEdit`; el ejecutable y el módulo siguen siendo `Editroom`) |
 | Toolchain | Xcode 27.2 (build 27B52) · Swift 5 · SwiftUI + AppKit |
 
 La licencia MIT permite modificar y redistribuir. Obligación única: conservar el aviso
-de copyright y la licencia en las copias que se distribuyan. Para uso interno no hay
-obligación de publicar nada.
+de copyright y la licencia en las copias que se distribuyan.
 
 ---
 

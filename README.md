@@ -10,10 +10,12 @@ Because it's open source, you can download the Xcode project and add, remove, or
 
 ![Editroom](docs/screenshot.webp)
 
-## Moga Video Edit (copia de trabajo de la agencia)
+## Moga Video Edit
 
-Esta copia del upstream es **Moga Video Edit**, la versión que usa la agencia MogaGod. No
-es un fork público: es una copia de trabajo con historial completo, sobre la rama `moga`.
+**Moga Video Edit** es la versión de la agencia MogaGod del editor [Editroom](https://github.com/robbietilton/Editroom)
+de Wonder Assembly (MIT): el mismo programa, con su marca, su tema y las funciones que le
+faltaban. Vive en [github.com/Mrbluntec/Moga-Video-Edit](https://github.com/Mrbluntec/Moga-Video-Edit),
+sobre la rama `moga`, con el historial completo del upstream.
 
 Lo que añade sobre Editroom 1.2.2:
 

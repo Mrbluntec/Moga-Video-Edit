@@ -1,8 +1,9 @@
 # PROJECT_MAP — Moga Video Edit
 
-Copia de trabajo de **Editroom** (editor de video nativo para Mac, MIT, upstream `robbietilton/Editroom`
-en `e921fc7`, v1.2.2 build 23) convertida en **Moga Video Edit** para la agencia MogaGod.
-Rama de trabajo: `moga`. Divergencia respecto al upstream: ver `MOGA-CHANGES.md`.
+**Moga Video Edit** es la versión de la agencia MogaGod de **Editroom** (editor de video nativo
+para Mac, MIT, upstream `robbietilton/Editroom` en `e921fc7`, v1.2.2 build 23). Rama de trabajo
+`moga`, publicada en `github.com/Mrbluntec/Moga-Video-Edit` (el upstream es el remoto `upstream`).
+Divergencia respecto al upstream: ver `MOGA-CHANGES.md`.
 
 ## Arquitectura
 
