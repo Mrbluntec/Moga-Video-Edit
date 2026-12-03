@@ -842,6 +842,10 @@ enum MCPTools {
         if let l3 = c.layer3D, l3.is3D {
             d["3d"] = ["depth": round3(l3.posZ), "rotation_x": round3(l3.rotX), "rotation_y": round3(l3.rotY),
                        "anchor_z": round3(l3.anchorZ)]
+            // MOGA: el padre del que hereda la transformación.
+            if let padre = l3.parentID, let pc = p.clip(padre) {
+                d["parent"] = ["clip_id": pc.id.uuidString, "name": p.name(of: pc)]
+            }
         }
         // Added effects (an "on": false one is kept but not drawn).
         if let m = c.mask {
@@ -1112,6 +1116,10 @@ extension MCPTools {
                   "specular": num("The specular highlight (0...200, default 25)."),
                   "shininess": num("How tight the highlight is (1...256; higher is smaller and brighter).")],
                  required: []),
+            tool("set_parent", "Set parent", "Parents a clip to another one: it inherits the other's transformation (where it is, how it scales, how it turns and how deep it is), measured in the parent's space. Like After Effects' Parent column. Leave parent_id out to take the parent away.",
+                 ["clip_id": str("The child clip's id."),
+                  "parent_id": str("The parent clip's id (leave it out to take the parent away).")],
+                 required: ["clip_id"]),
             tool("remove_camera_track", "Remove camera analysis", "Throws away the camera analysis of a clip, as the Inspector's Remove button does. The keys already written stay where they are.",
                  ["clip_id": str("The analysed clip's id.")], required: ["clip_id"]),
         ]
@@ -2028,6 +2036,30 @@ extension MCPTools {
             return json(["light": ["enabled": laLuz.enabled, "pos": [laLuz.posX, laLuz.posY, laLuz.posZ],
                                    "intensity": laLuz.intensity, "ambient": laLuz.ambient,
                                    "specular": laLuz.specular, "shininess": laLuz.shininess]])
+
+        case "set_parent":
+            let c = try clipArg(args, p)
+            var padre: UUID?
+            if let s = args["parent_id"] as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty {
+                guard let id = UUID(uuidString: s), let pc = p.clip(id) else {
+                    throw MCPToolError("No clip with id \(s). get_project has them.")
+                }
+                guard pc.id != c.id else { throw MCPToolError("A clip cannot be its own parent.") }
+                // Un padre no puede ser descendiente del hijo: eso ya sería un bucle.
+                if ParentChain.of(pc, in: p).nodes.contains(where: { $0.id == c.id }) {
+                    throw MCPToolError("\(p.name(of: c)) is already an ancestor of \(p.name(of: pc)); that would be a loop.")
+                }
+                padre = id
+            }
+            try await perform([.change(c.id, "Parent") { q in
+                if let i = q.index(of: c.id) {
+                    var l = q.clips[i].layer3D ?? Layer3D()
+                    l.parentID = padre
+                    if padre != nil { l.is3D = true }
+                    q.clips[i].layer3D = l
+                }
+            }], model, who, draft)
+            return json(clipsJSON([c.id], now()))
 
         case "remove_camera_track":
             if draft != nil { throw MCPToolError("The camera analysis isn't available while making a Magic edit.") }

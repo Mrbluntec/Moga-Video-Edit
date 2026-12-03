@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Lo que hace a una capa 3D.
@@ -10,6 +11,9 @@ struct Layer3D: Codable, Hashable {
     var rotX = 0.0, rotY = 0.0, rotZ = 0.0
     /// El ancla 3D: el pivote de la rotación (en píxeles, sobre el centro de la capa).
     var anchorZ = 0.0
+    /// MOGA: el clip al que esta capa está emparentada (la columna "Parent" de After Effects).
+    /// Hereda su transformación —posición, escala, giro y profundidad— medida en su espacio.
+    var parentID: UUID?
 
     var isNeutral: Bool { self == Layer3D() }
 }
@@ -345,6 +349,57 @@ enum Transform3D {
         return multiply(translation(x, y, z), rs)
     }
 
+    /// MOGA: la matriz local de una capa: su posición, su escala y su giro, en el espacio de su
+    /// padre (o del mundo, si no tiene padre).
+    ///
+    /// El giro 2D entra en RADIANES y con el signo del reloj, como en el camino 2D del compositor
+    /// (que lo aplica con `rotationAngle: -turn`, es decir, a la derecha). `flat` es para cuando
+    /// no hay cámara: los giros en 3D y la profundidad se dejan a un lado, igual que la capa misma.
+    static func localMatrix(layer3D: Layer3D?, tf: ClipTransform, turn: Double,
+                             halfW: Double, halfH: Double, flat: Bool) -> Mat4 {
+        var l3d = layer3D ?? Layer3D()
+        if flat {
+            l3d.rotX = 0
+            l3d.rotY = 0
+            l3d.posZ = 0
+            l3d.anchorZ = 0
+        }
+        return layerModelMatrix(l3d, px: tf.x * 2, py: -tf.y * 2, sx: tf.scale, sy: tf.scale,
+                                rot2d: turn * .pi / 180, ax: 0, ay: 0, halfW: halfW, halfH: halfH)
+    }
+
+    /// MOGA: la matriz del mundo de una capa: la de su padre (si lo tiene) por la suya.
+    ///
+    /// `ancestors` van del padre hacia arriba: se componen del más lejano al más cercano y la capa
+    /// se multiplica al final, así que un nieto hereda de su padre, que hereda de su abuelo. Lo que
+    /// hereda una capa es la transformación de su padre —dónde está, cómo se escala, cómo gira y
+    /// a qué profundidad está—, no su dibujo: que el padre esté oculto no cambia nada.
+    static func worldMatrix(ancestors: [ParentChain.Node], layer3D: Layer3D?, tf: ClipTransform,
+                             turn: Double, at t: Double, halfW: Double, halfH: Double, flat: Bool) -> Mat4 {
+        var world = Mat4.identity()
+        for node in ancestors.reversed() {
+            let ntf = node.framing(at: t) ?? ClipTransform()
+            world = multiply(world, localMatrix(layer3D: node.layer3D, tf: ntf, turn: node.rotation(at: t),
+                                                halfW: halfW, halfH: halfH, flat: flat))
+        }
+        return multiply(world, localMatrix(layer3D: layer3D, tf: tf, turn: turn,
+                                           halfW: halfW, halfH: halfH, flat: flat))
+    }
+
+    /// MOGA: la transformación de un lienzo plano (el de Core Image, con la Y hacia arriba) a partir
+    /// de la matriz del mundo: el dibujo se coloca, se escala y se gira como en el camino 2D.
+    ///
+    /// El mundo crece hacia abajo (como el `y` del encuadre, que es hacia abajo) y el lienzo de Core
+    /// Image hacia arriba, así que la Y se da la vuelta al traducir.
+    static func flatAffine(_ w: Mat4, canvas: CGSize) -> CGAffineTransform {
+        let cx = canvas.width / 2, cy = canvas.height / 2
+        let a = w[0, 0], b = w[1, 0], c = w[0, 1], d = w[1, 1]
+        let tx = w[3, 0], ty = w[3, 1]
+        return CGAffineTransform(a: a, b: -c, c: -b, d: d,
+                                  tx: cx - a * cx + b * cy + tx,
+                                  ty: cy + c * cx - d * cy - ty)
+    }
+
     /// Proyecta un plano 3D (con su matriz de modelo 4×4 en píxeles del mundo) a la homografía 3×3 en columnas que
     /// consume el compositor:
     ///     [x_clip, y_clip, w_clip]ᵀ = H · [fit_x, fit_y, 1]ᵀ
@@ -397,13 +452,13 @@ enum Transform3D {
         return out
     }
 
-    /// La profundidad de una capa respecto de la cámara: la distancia a la cámara (en píxeles del mundo).
-    static func layerDepth(_ l: Layer3D, px: Double, py: Double, halfW: Double, halfH: Double, cam: Camera3DData) -> Double {
-        guard l.is3D else { return 0 }
+    /// MOGA: la profundidad de una capa ya compuesta en el mundo: la distancia de su centro a la
+    /// cámara. Con padre, la profundidad se hereda: el hijo está a la profundidad de su padre más la suya.
+    static func depth(_ model: Mat4, cam: Camera3DData) -> Double {
         let c = cam.camera()
-        let x = px * halfW - c.x
-        let y = -py * halfH - c.y
-        let z = l.posZ - c.z
+        let x = model[3, 0] - c.x
+        let y = model[3, 1] - c.y
+        let z = model[3, 2] - c.z
         return (x * x + y * y + z * z).squareRoot()
     }
 
@@ -463,7 +518,7 @@ extension Light3DData {
 }
 
 extension Layer3D {
-    enum CodingKeys: String, CodingKey { case is3D, posZ, rotX, rotY, rotZ, anchorZ }
+    enum CodingKeys: String, CodingKey { case is3D, posZ, rotX, rotY, rotZ, anchorZ, parentID }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -473,6 +528,7 @@ extension Layer3D {
         rotY = try c.decodeIfPresent(Double.self, forKey: .rotY) ?? 0
         rotZ = try c.decodeIfPresent(Double.self, forKey: .rotZ) ?? 0
         anchorZ = try c.decodeIfPresent(Double.self, forKey: .anchorZ) ?? 0
+        parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -483,6 +539,7 @@ extension Layer3D {
         try c.encode(rotY, forKey: .rotY)
         try c.encode(rotZ, forKey: .rotZ)
         try c.encode(anchorZ, forKey: .anchorZ)
+        try c.encodeIfPresent(parentID, forKey: .parentID)
     }
 }
 

@@ -53,6 +53,9 @@ struct RenderLayer {
     let vectorMasks: [VectorMask]?
     /// MOGA: lo que hace a esta capa 3D (su profundidad y su orientación); nil: es una capa 2D.
     let layer3D: Layer3D?
+    /// MOGA: los antepasados de esta capa en la cadena de emparentado (del padre hacia arriba).
+    /// Heredan su transformación; vacía si la capa no tiene padre.
+    var ancestors: [ParentChain.Node] = []
     /// MOGA: el seguimiento de un punto de esta capa (para la mascara que lo persigue).
     let track: TrackData?
     let greenScreen: ChromaKey?
@@ -75,10 +78,11 @@ struct RenderLayer {
     /// True when the fitted source fills the entire canvas with no transparent edges (enables opaque occlusion culling).
     let fillsCanvas: Bool
 
-    init(clip: Clip, source: Source, cube: Data? = nil, color: SourceColor = .standard, plan: TransitionPlan = TransitionPlan(),
-         scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
+    init(clip: Clip, ancestors: [ParentChain.Node] = [], source: Source, cube: Data? = nil, color: SourceColor = .standard,
+         plan: TransitionPlan = TransitionPlan(), scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
         self.scrub = scrub
         self.fillsCanvas = fillsCanvas
+        self.ancestors = ancestors
         self.cube = cube
         self.color = color
         transform = clip.transform.flatMap { $0.isIdentity ? nil : $0 }
@@ -124,18 +128,10 @@ struct RenderLayer {
     }
 
     /// El encuadre en `t`: el de siempre (zoom y movimientos X/Y) con las claves de Position y Scale encima.
-    func framing(at t: Double) -> ClipTransform? {
-        let u = t - fadeStart
-        guard let a = anim, a.hasFraming else { return transform?.at(u) }
-        var f = transform?.at(u) ?? ClipTransform()
-        if let v = a.value(.scale, at: u) { f.scale = v }
-        if let v = a.value(.x, at: u) { f.x = v }
-        if let v = a.value(.y, at: u) { f.y = v }
-        return f.isIdentity ? nil : f
-    }
+    func framing(at t: Double) -> ClipTransform? { layerFraming(transform, anim, at: t - fadeStart) }
 
     /// Giro en grados (positivo: en el sentido del reloj).
-    func rotation(at t: Double) -> Double { anim?.value(.rotation, at: t - fadeStart) ?? 0 }
+    func rotation(at t: Double) -> Double { layerRotation(anim, at: t - fadeStart) }
 
     /// MOGA: el desplazamiento del punto seguido en `t` (en fracciones del cuadro), para la máscara que lo
     /// persigue (la rotoscopia).
@@ -475,8 +471,11 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 var l3d = l3d
                 l3d.posZ *= instruction.unitScale
                 l3d.anchorZ *= instruction.unitScale
-                let model = Transform3D.layerModelMatrix(l3d, px: tf.x * 2, py: -tf.y * 2, sx: tf.scale, sy: tf.scale,
-                                                         rot2d: -turn, ax: 0, ay: 0, halfW: cx, halfH: cy)
+                // MOGA: la transformación en el mundo. Con padre, la capa hereda la de su padre (y la
+                // de su abuelo, y la de su bisnieto): su posición, su escala, su giro y su
+                // profundidad se miden en el espacio del padre.
+                let model = Transform3D.worldMatrix(ancestors: layer.ancestors, layer3D: l3d, tf: tf, turn: turn,
+                                                    at: t, halfW: cx, halfH: cy, flat: false)
                 let h = Transform3D.projectModelMatrix3D(model, halfW: cx, halfH: cy, cam: cam)
                 homografia3D = h
                 // El lienzo es el dominio de la proyeccion, asi que la imagen se recorta a el antes.
@@ -491,12 +490,20 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 image = ProjectiveWarp.warp(image, with: h, canvas: size, context: context, shade: shade, spec: spec) ?? image
                 // MOGA: profundidad de campo: la capa se desenfoca segun lo lejos que este del plano enfocado.
                 if cam.dofEnabled {
-                    let depth = Transform3D.layerDepth(l3d, px: tf.x * 2, py: -tf.y * 2, halfW: cx, halfH: cy, cam: cam)
+                    let depth = Transform3D.depth(model, cam: cam)
                     let radius = cam.circleOfConfusion(z: depth) / 2
                     if radius > 0.2 {
                         image = image.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
                     }
                 }
+            } else if !layer.ancestors.isEmpty {
+                // MOGA: una capa con padre y sin cámara: hereda la transformación de su padre en el
+                // plano (dónde está, cómo se escala y cómo gira), medida en el espacio del padre.
+                let cx = size.width / 2, cy = size.height / 2
+                let tf = layer.framing(at: t) ?? ClipTransform()
+                let world = Transform3D.worldMatrix(ancestors: layer.ancestors, layer3D: layer.layer3D, tf: tf,
+                                                    turn: turn, at: t, halfW: cx, halfH: cy, flat: true)
+                image = image.transformed(by: Transform3D.flatAffine(world, canvas: size))
             } else if let tf = layer.framing(at: t) ?? (abs(turn) > 1e-6 ? ClipTransform() : nil) {
                 // Scale about the frame's centre, turn it (MOGA: Rotation), then offset (Core Image's y runs up).
                 let cx = size.width / 2, cy = size.height / 2

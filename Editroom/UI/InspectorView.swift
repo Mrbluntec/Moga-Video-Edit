@@ -1245,6 +1245,8 @@ struct InspectorView: View {
                 ParamRow(icon: .symbol("arrow.trianglehead.counterclockwise.rotate.90"), label: "Turn", value: l3.rotY,
                          range: -180...180, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
                          onChange: { v in liveEffect(ids) { $0.layer3D?.rotY = v.rounded() } }, labelWidth: 66)
+                // MOGA: el padre de la capa. Sólo tiene sentido en una capa.
+                if clips.count == 1, let c = clips.first { parentRow(c) }
                 if !camOn {
                     Text("Turn the camera on in the sequence settings to see it in perspective.")
                         .font(.system(size: 10))
@@ -1252,6 +1254,53 @@ struct InspectorView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+    }
+
+    /// MOGA: el padre de la capa (la columna "Parent" de After Effects). La capa hereda su
+    /// transformación —dónde está, cómo se escala, cómo gira y a qué profundidad está— medida en el
+    /// espacio del padre. El padre va en una pista de detrás: si fuese delante, taparía al hijo.
+    @ViewBuilder private func parentRow(_ c: Clip) -> some View {
+        let candidatos = parentCandidates(c)
+        let elegido = c.layer3D?.parentID.flatMap { model.project.clip($0) }
+        titleRow("Parent", icon: "link") {
+            Menu {
+                Button("None") { setParent(c.id, nil) }
+                ForEach(candidatos) { o in
+                    Button(model.project.name(of: o)) { setParent(c.id, o.id) }
+                }
+            } label: {
+                Text(elegido.map { model.project.name(of: $0) } ?? "None")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        }
+    }
+
+    /// Las capas que pueden ser padre de esta: las de las pistas de detrás, que se dibujan antes
+    /// y por tanto quedan detrás del hijo (V1 es la pista de atrás; V2 y las de arriba, delante).
+    private func parentCandidates(_ c: Clip) -> [Clip] {
+        let p = model.project
+        guard let mia = p.videoTracks.firstIndex(where: { $0.id == c.trackID }) else { return [] }
+        var out: [Clip] = []
+        for (i, t) in p.videoTracks.enumerated() where i < mia {
+            for otro in p.clips where otro.trackID == t.id && otro.kind != .audio {
+                out.append(otro)
+            }
+        }
+        return out
+    }
+
+    /// Emparentar una capa (o dejarla sin padre). Una capa con padre vive en el espacio 3D.
+    private func setParent(_ id: UUID, _ padre: UUID?) {
+        model.mutate { q in
+            guard let i = q.index(of: id) else { return }
+            var l = q.clips[i].layer3D ?? Layer3D()
+            l.parentID = padre
+            if padre != nil { l.is3D = true }
+            q.clips[i].layer3D = l
         }
     }
 

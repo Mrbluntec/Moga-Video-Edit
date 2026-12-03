@@ -122,6 +122,9 @@ enum CompositionBuilder {
         var layers: [RenderLayer] = []
         var requiredTracks: [CMPersistentTrackID] = []
         let frame = CGRect(origin: .zero, size: canvas)
+        // MOGA: el 3D se mide en pixeles del proyecto, y el lienzo puede ser mas pequeno (el visor, la
+        // exportacion): la camara y las profundidades se pasan a las unidades del lienzo.
+        let unitScale = canvas.height / CGFloat(max(project.height, 1))
 
         if includeVideo {
             for track in project.videoTracks where keepAllTracks || !track.hidden {
@@ -139,6 +142,10 @@ enum CompositionBuilder {
                 var compTracks: [AVMutableCompositionTrack?] = [nil, nil]
                 var cursors: [CMTime] = [.zero, .zero]
                 for (index, clip) in clips.enumerated() {
+                    // MOGA: la cadena de emparentado de la capa (su padre, su abuelo...): la
+                    // transformación que hereda. Se resuelve con los clips del proyecto y no con
+                    // las capas dibujadas: un padre en una pista oculta sigue moviendo a sus hijos.
+                    let ancestors = ParentChain.of(clip, in: project, unitScale: unitScale).nodes
                     let plan: TransitionPlan
                     if hasTransitions && clip.kind != .audio {
                         let prev = index > 0 && clips[index - 1].kind != .audio && abs(clips[index - 1].end - clip.start) <= tol ? clips[index - 1] : nil
@@ -160,7 +167,7 @@ enum CompositionBuilder {
                         hash(shown, media: media, into: &hasher)
                         let limit = Int(max(canvas.width, canvas.height).rounded())
                         let fills = asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
-                        layers.append(RenderLayer(clip: clip, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
                                                   cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
                                                   fillsCanvas: fills))
@@ -175,7 +182,7 @@ enum CompositionBuilder {
                         let limit = Int(max(canvas.width, canvas.height).rounded())
                         let asset = project.asset(id)
                         let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
-                        layers.append(RenderLayer(clip: clip, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
                                                   cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills))
@@ -195,7 +202,7 @@ enum CompositionBuilder {
                         hash(shown, media: media, into: &hasher)
                         let asset = project.asset(id)
                         let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
-                        layers.append(RenderLayer(clip: clip, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills))
                     case .image:
@@ -208,26 +215,26 @@ enum CompositionBuilder {
                                                                            ty: (frame.height - e.height * s) / 2))
                         let hasAlpha = cg.alphaInfo != .none && cg.alphaInfo != .noneSkipFirst && cg.alphaInfo != .noneSkipLast
                         let fills = !hasAlpha && e.height > 0 && canvas.height > 0 && abs((e.width / e.height) / (canvas.width / canvas.height) - 1) < 0.005
-                        layers.append(RenderLayer(clip: clip, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: fills))
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: fills))
                     case .solid:
                         let c = clip.color
                         // MOGA: un sólido con forma se dibuja como imagen (el relleno es su color).
                         if let sp = clip.particles {
-                            var l = RenderLayer(clip: clip, source: .color(CIColor(red: 0, green: 0, blue: 0, alpha: 0)), cube: nil, plan: plan)
+                            var l = RenderLayer(clip: clip, ancestors: ancestors, source: .color(CIColor(red: 0, green: 0, blue: 0, alpha: 0)), cube: nil, plan: plan)
                             l.particles = ParticlePlan(spec: sp, color: c, start: clip.start, canvas: canvas)
                             layers.append(l)
                             break
                         }
                         if let sh = clip.shape, let img = ShapeRenderer.image(sh, fill: c, size: canvas) {
-                            layers.append(RenderLayer(clip: clip, source: .image(img), cube: nil, plan: plan))
+                            layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(img), cube: nil, plan: plan))
                             break
                         }
                         // Solids aren't graded, like titles: their colour is what's set.
-                        layers.append(RenderLayer(clip: clip, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan, fillsCanvas: c.a >= 0.999))
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan, fillsCanvas: c.a >= 0.999))
                     case .text:
                         guard let img = TextRenderer.image(clip.text, renderSize: canvas) else { continue }
                         // Titles aren't graded (one from before keeps its grade saved, but it isn't drawn), nor are solids.
-                        var l = RenderLayer(clip: clip, source: .image(img), cube: nil, plan: plan)
+                        var l = RenderLayer(clip: clip, ancestors: ancestors, source: .image(img), cube: nil, plan: plan)
                         if let a = clip.text.animation {
                             let pieces = TextRenderer.pieces(clip.text, unit: a.unit, renderSize: canvas)
                             if !pieces.isEmpty { l.textAnim = TextAnimPlan(spec: a, image: img, pieces: pieces, start: clip.start, length: clip.duration, k: canvas.height / 1080) }
@@ -403,7 +410,6 @@ enum CompositionBuilder {
         }
         // MOGA: el 3D se mide en pixeles del proyecto, y el lienzo puede ser mas pequeno (el visor, la
         // exportacion): la camara y las profundidades se pasan a las unidades del lienzo.
-        let unitScale = canvas.height / CGFloat(max(project.height, 1))
         let camara = project.camera3D.map { c -> Camera3DData in
             var c = c
             c.posX *= Double(canvas.width / CGFloat(max(project.width, 1)))
@@ -415,11 +421,13 @@ enum CompositionBuilder {
         }
         // MOGA: con la camara encendida, las capas se ordenan por su profundidad (las 2D estan en z = 0 y las
         // 3D en la suya), como en After Effects. El orden es estable para las que estan a la misma altura.
+        // La profundidad es la del mundo: una capa con padre esta a la profundidad de su padre mas la suya.
         if let cam = camara, cam.enabled {
             let cam3d = cam.camera()
+            let halfW = Double(canvas.width / 2), halfH = Double(canvas.height / 2)
             layers = layers.enumerated().sorted { a, b in
-                let za = (a.element.layer3D?.posZ ?? 0) * unitScale - cam3d.z
-                let zb = (b.element.layer3D?.posZ ?? 0) * unitScale - cam3d.z
+                let za = Self.worldDepth(a.element, halfW: halfW, halfH: halfH, unitScale: Double(unitScale)) - cam3d.z
+                let zb = Self.worldDepth(b.element, halfW: halfW, halfH: halfH, unitScale: Double(unitScale)) - cam3d.z
                 return za == zb ? a.offset < b.offset : za < zb
             }.map { $0.element }
         }
@@ -449,6 +457,18 @@ enum CompositionBuilder {
 
         return BuiltTimeline(composition: comp.copy() as! AVComposition, videoComposition: vc, scrubInstruction: fullInstruction,
                              audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty, audioTracks: audioTracks)
+    }
+
+    /// MOGA: la profundidad en el mundo de una capa (la Z de su centro, ya en las unidades del lienzo).
+    /// Con padre, la profundidad se hereda: el hijo está a la profundidad de su padre más la suya.
+    private static func worldDepth(_ layer: RenderLayer, halfW: Double, halfH: Double, unitScale: Double) -> Double {
+        var l3d = layer.layer3D ?? Layer3D()
+        l3d.posZ *= unitScale
+        l3d.anchorZ *= unitScale
+        let tf = layer.transform ?? ClipTransform()
+        let model = Transform3D.worldMatrix(ancestors: layer.ancestors, layer3D: l3d, tf: tf, turn: 0,
+                                            at: 0, halfW: halfW, halfH: halfH, flat: false)
+        return model[3, 2]
     }
 
     /// Splits the timeline into contiguous intervals whenever the set of active video composition tracks changes,
