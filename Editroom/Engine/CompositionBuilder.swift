@@ -423,13 +423,23 @@ enum CompositionBuilder {
                 return za == zb ? a.offset < b.offset : za < zb
             }.map { $0.element }
         }
+        // MOGA: la luz 3D, en las unidades del lienzo como la camara.
+        let luz = project.light3D.map { l -> Light3DData in
+            var l = l
+            l.posX *= Double(canvas.width / CGFloat(max(project.width, 1)))
+            l.posY *= Double(unitScale)
+            l.posZ *= Double(unitScale)
+            return l
+        }
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: canvas, offset: offset,
-                                                  captions: captions, upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale)
+                                                  captions: captions, upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
+                                                  light3D: luz)
         // Split instructions by active composition tracks when multiple tracks exist, so AVFoundation only
         // decodes tracks visible at the current time instead of keeping every track's decoder running.
         vc.instructions = Self.buildInstructions(range: range, layers: layers, requiredTracks: requiredTracks,
                                                  canvas: canvas, offset: offset, captions: captions,
-                                                 upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale, fallback: fullInstruction)
+                                                 upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
+                                                 light3D: luz, fallback: fullInstruction)
 
         var mix: AVMutableAudioMix?
         if !mixParams.isEmpty {
@@ -446,7 +456,7 @@ enum CompositionBuilder {
     private static func buildInstructions(range: CMTimeRange, layers: [RenderLayer], requiredTracks: [CMPersistentTrackID],
                                           canvas: CGSize, offset: CGPoint, captions: [CaptionLayer],
                                           upscale: Bool, hdr: Bool, camera3D: Camera3DData?, unitScale: Double,
-                                          fallback: TimelineInstruction) -> [TimelineInstruction] {
+                                          light3D: Light3DData?, fallback: TimelineInstruction) -> [TimelineInstruction] {
         guard requiredTracks.count > 1, range.duration > .zero else { return [fallback] }
         let start = range.start, end = range.end
         var cuts: [CMTime] = [start, end]
@@ -487,7 +497,8 @@ enum CompositionBuilder {
             let subCaptions = captions.filter { $0.end > aSec - 1e-3 && $0.start < bSec + 1e-3 }
             return TimelineInstruction(timeRange: CMTimeRange(start: s.start, end: s.end), layers: subLayers,
                                        trackIDs: s.tracks, canvas: canvas, offset: offset,
-                                       captions: subCaptions, upscale: upscale, hdr: hdr, camera3D: camera3D, unitScale: unitScale)
+                                       captions: subCaptions, upscale: upscale, hdr: hdr, camera3D: camera3D, unitScale: unitScale,
+                                       light3D: light3D)
         }
     }
 

@@ -14,6 +14,80 @@ struct Layer3D: Codable, Hashable {
     var isNeutral: Bool { self == Layer3D() }
 }
 
+/// MOGA: la luz 3D de la composición (de Deathcore, `core/timeline/layer3d.h`): un punto de luz que sombrea
+/// las capas 3D con un difuso de Lambert y un brillo especular de Blinn-Phong.
+struct Light3DData: Codable, Hashable {
+    var enabled = false
+    /// La posición de la luz, en píxeles del lienzo (el origen en el centro).
+    var posX = 400.0, posY = -400.0, posZ = -800.0
+    /// La intensidad de la luz (0...2).
+    var intensity = 1.0
+    /// La luz ambiente (0...1): el suelo del sombreado, sin el que la cara en sombra es negra.
+    var ambient = 0.35
+    /// La fuerza del reflejo especular (0...2).
+    var specular = 0.25
+    /// Lo perfilado del brillo (1...256): a más, más pequeño y brillante.
+    var shininess = 32.0
+
+    /// El sombreado de una capa: cuánto le multiplica la luz (difuso) y cuánto de brillo especular le suma.
+    ///
+    /// La matemática está portada de `layer3DLighting` de Deathcore: la normal del plano de la capa (el producto
+    /// vectorial de sus tangentes), la luz difusa de Lambert (el coseno entre la normal y la dirección de la luz)
+    /// y el brillo de Blinn-Phong (el coseno entre la normal y el vector medio entre la luz y el observador).
+    func shading(model: Transform3D.Mat4, cam: Camera3DData, halfH: Double) -> (shade: Double, spec: Double) {
+        guard enabled else { return (1, 0) }
+        // Las tangentes del plano en el mundo (las columnas 0 y 1 del modelo) y la normal N = Ty × Tx.
+        let tx = (model[0, 0], model[0, 1], model[0, 2])
+        let ty = (model[1, 0], model[1, 1], model[1, 2])
+        var n = (ty.1 * tx.2 - ty.2 * tx.1, ty.2 * tx.0 - ty.0 * tx.2, ty.0 * tx.1 - ty.1 * tx.0)
+        let nLen = (n.0 * n.0 + n.1 * n.1 + n.2 * n.2).squareRoot()
+        guard nLen > 1e-6 else { return (1, 0) }
+        n = (n.0 / nLen, n.1 / nLen, n.2 / nLen)
+
+        // El centro del plano en el mundo.
+        let p = (model[3, 0], model[3, 1], model[3, 2])
+        // El observador: la cámara activa, o la de por defecto (a −D).
+        let fovY = min(max(cam.fov, 5), 160)
+        let d = max(1, halfH) / tan(fovY * 0.5 * Double.pi / 180)
+        var eye = (0.0, 0.0, -d)
+        if cam.enabled {
+            let c = cam.camera()
+            eye = (c.x, c.y, c.z)
+        }
+        var v = (eye.0 - p.0, eye.1 - p.1, eye.2 - p.2)
+        let vLen = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).squareRoot()
+        v = vLen > 1e-6 ? (v.0 / vLen, v.1 / vLen, v.2 / vLen) : (0, 0, -1)
+
+        // El plano tiene dos caras: la que se ve mira al observador.
+        var nn = n
+        if nn.0 * v.0 + nn.1 * v.1 + nn.2 * v.2 < 0 { nn = (-nn.0, -nn.1, -nn.2) }
+
+        // La dirección de la luz puntual.
+        var l = (posX - p.0, posY - p.1, posZ - p.2)
+        let lLen = (l.0 * l.0 + l.1 * l.1 + l.2 * l.2).squareRoot()
+        l = lLen > 1e-6 ? (l.0 / lLen, l.1 / lLen, l.2 / lLen) : (0, 0, -1)
+
+        let ndotl = max(0, nn.0 * l.0 + nn.1 * l.1 + nn.2 * l.2)
+        let amb = min(max(ambient, 0), 1)
+        let inten = max(0, intensity)
+        let shade = max(1e-4, amb + (1 - amb) * inten * ndotl)
+
+        // El brillo especular (Blinn-Phong): el vector medio entre la luz y el observador.
+        var spec = 0.0
+        let specStrength = min(max(specular, 0), 2)
+        if ndotl > 0, specStrength > 0, inten > 0 {
+            var h = (l.0 + v.0, l.1 + v.1, l.2 + v.2)
+            let hLen = (h.0 * h.0 + h.1 * h.1 + h.2 * h.2).squareRoot()
+            if hLen > 1e-6 {
+                h = (h.0 / hLen, h.1 / hLen, h.2 / hLen)
+                let ndoth = max(0, nn.0 * h.0 + nn.1 * h.1 + nn.2 * h.2)
+                spec = specStrength * inten * pow(ndoth, min(max(shininess, 1), 256))
+            }
+        }
+        return (shade, spec)
+    }
+}
+
 /// La cámara de la composición, con sus datos.
 struct Camera3DData: Codable, Hashable {
     var enabled = false
@@ -358,6 +432,36 @@ enum Transform3D {
 // El decodificador va en una extensión a propósito: si estuviera en el cuerpo del tipo, Swift dejaría de fabricar
 // el inicializador de miembro. Y con `decodeIfPresent`, un proyecto guardado antes de que existiera un campo
 // sigue abriendo.
+extension Light3DData {
+    enum CodingKeys: String, CodingKey {
+        case enabled, posX, posY, posZ, intensity, ambient, specular, shininess
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        posX = try c.decodeIfPresent(Double.self, forKey: .posX) ?? 400
+        posY = try c.decodeIfPresent(Double.self, forKey: .posY) ?? -400
+        posZ = try c.decodeIfPresent(Double.self, forKey: .posZ) ?? -800
+        intensity = try c.decodeIfPresent(Double.self, forKey: .intensity) ?? 1
+        ambient = try c.decodeIfPresent(Double.self, forKey: .ambient) ?? 0.35
+        specular = try c.decodeIfPresent(Double.self, forKey: .specular) ?? 0.25
+        shininess = try c.decodeIfPresent(Double.self, forKey: .shininess) ?? 32
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(posX, forKey: .posX)
+        try c.encode(posY, forKey: .posY)
+        try c.encode(posZ, forKey: .posZ)
+        try c.encode(intensity, forKey: .intensity)
+        try c.encode(ambient, forKey: .ambient)
+        try c.encode(specular, forKey: .specular)
+        try c.encode(shininess, forKey: .shininess)
+    }
+}
+
 extension Layer3D {
     enum CodingKeys: String, CodingKey { case is3D, posZ, rotX, rotY, rotZ, anchorZ }
 

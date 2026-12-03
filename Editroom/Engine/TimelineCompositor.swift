@@ -53,6 +53,8 @@ struct RenderLayer {
     let vectorMasks: [VectorMask]?
     /// MOGA: lo que hace a esta capa 3D (su profundidad y su orientación); nil: es una capa 2D.
     let layer3D: Layer3D?
+    /// MOGA: el seguimiento de un punto de esta capa (para la mascara que lo persigue).
+    let track: TrackData?
     let greenScreen: ChromaKey?
     let dropShadow: TextShadow?
     /// MOGA: efectos espaciales encendidos (nil: ninguno, o apagado).
@@ -85,6 +87,7 @@ struct RenderLayer {
         mask = effects ? clip.mask.flatMap { $0.on ? $0 : nil } : nil
         vectorMasks = effects ? clip.vectorMasks.flatMap { $0.isEmpty ? nil : $0 } : nil
         layer3D = clip.layer3D.flatMap { $0.is3D ? $0 : nil }
+        track = clip.track
         greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
         // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
         dropShadow = effects ? (mask?.dropShadow ?? clip.dropShadow.flatMap { $0.on ? $0 : nil }) : nil
@@ -133,6 +136,14 @@ struct RenderLayer {
 
     /// Giro en grados (positivo: en el sentido del reloj).
     func rotation(at t: Double) -> Double { anim?.value(.rotation, at: t - fadeStart) ?? 0 }
+
+    /// MOGA: el desplazamiento del punto seguido en `t` (en fracciones del cuadro), para la máscara que lo
+    /// persigue (la rotoscopia).
+    func trackOffset(at t: Double) -> CGPoint {
+        guard let track, track.isTracked else { return .zero }
+        let o = track.offset(at: t - fadeStart)
+        return CGPoint(x: o.dx, y: o.dy)
+    }
 
     /// Los efectos con los controles animados puestos al valor que tienen en `t`.
     func fxList(at t: Double) -> [FXInstance]? {
@@ -193,15 +204,18 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let hdr: Bool
     /// MOGA: la cámara de la composición (el 3D), ya en las unidades del lienzo. Nil: no hay cámara y las capas son 2D.
     let camera3D: Camera3DData?
+    /// MOGA: la luz 3D, también en las unidades del lienzo.
+    let light3D: Light3DData?
     /// MOGA: cuánto smaller es el lienzo que el proyecto (el visor y la exportación renderizan más pequeño).
     let unitScale: Double
 
     init(timeRange: CMTimeRange, layers: [RenderLayer], trackIDs: [CMPersistentTrackID], canvas: CGSize, offset: CGPoint = .zero,
          captions: [CaptionLayer] = [], upscale: Bool = false, hdr: Bool = false, camera3D: Camera3DData? = nil,
-         unitScale: Double = 1) {
+         unitScale: Double = 1, light3D: Light3DData? = nil) {
         self.upscale = upscale
         self.hdr = hdr
         self.camera3D = camera3D
+        self.light3D = light3D
         self.unitScale = unitScale
         self.timeRange = timeRange
         self.canvas = canvas
@@ -410,7 +424,10 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             if let key = layer.greenScreen { image = ClipEffects.key(image, key) }
             if let mask = layer.mask { image = ClipEffects.mask(image, mask, canvas: size) }
             // MOGA: las máscaras vectoriales, también sobre el dibujo propio del clip (antes de Transform).
-            if let masks = layer.vectorMasks { image = VectorMaskRenderer.apply(image, masks, canvas: size) }
+            if let masks = layer.vectorMasks {
+                // MOGA: la mascara que persigue al punto se mueve con el.
+                image = VectorMaskRenderer.apply(image, masks, canvas: size, track: layer.trackOffset(at: t))
+            }
             // MOGA: efectos espaciales sobre la imagen propia del clip, antes de Transform (viajan con él).
             if let fx = layer.stylize { image = StylizeEffects.apply(image, fx, time: t) }
             if let list = layer.fxList(at: t) { image = FXLibrary.apply(list, to: image, time: t) }
@@ -436,7 +453,12 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 let h = Transform3D.projectModelMatrix3D(model, halfW: cx, halfH: cy, cam: cam)
                 // El lienzo es el dominio de la proyeccion, asi que la imagen se recorta a el antes.
                 image = image.cropped(to: frame)
-                image = ProjectiveWarp.warp(image, with: h, canvas: size, context: context) ?? image
+                // MOGA: la luz 3D sombrea la capa (difuso de Lambert y brillo de Blinn-Phong).
+                var shade = 1.0, spec = 0.0
+                if let luz = instruction.light3D, luz.enabled {
+                    (shade, spec) = luz.shading(model: model, cam: cam, halfH: cy)
+                }
+                image = ProjectiveWarp.warp(image, with: h, canvas: size, context: context, shade: shade, spec: spec) ?? image
                 // MOGA: profundidad de campo: la capa se desenfoca segun lo lejos que este del plano enfocado.
                 if cam.dofEnabled {
                     let depth = Transform3D.layerDepth(l3d, px: tf.x * 2, py: -tf.y * 2, halfW: cx, halfH: cy, cam: cam)

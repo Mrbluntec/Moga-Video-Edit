@@ -94,10 +94,12 @@ struct VectorMask: Codable, Hashable {
     /// El desplazamiento de la máscara sobre el cuadro, en fracciones.
     var offsetX = 0.0
     var offsetY = 0.0
+    /// MOGA: que la máscara persiga al punto que se está siguiendo (la rotoscopia): el camino se mueve con él.
+    var followsTrack = false
     init(shape: Shape = .rectangle, x: Double = 0.5, y: Double = 0.5, width: Double = 0.5, height: Double = 0.5,
          corner: Double = 0, points: Int = 5, inner: Double = 0.45, mode: Mode = .add,
          feather: Double = 0, expansion: Double = 0, opacity: Double = 1, inverted: Bool = false,
-         offsetX: Double = 0, offsetY: Double = 0) {
+         offsetX: Double = 0, offsetY: Double = 0, followsTrack: Bool = false) {
         self.shape = shape
         self.x = x
         self.y = y
@@ -113,6 +115,7 @@ struct VectorMask: Codable, Hashable {
         self.inverted = inverted
         self.offsetX = offsetX
         self.offsetY = offsetY
+        self.followsTrack = followsTrack
         path = VectorMaskPath.generated(shape: shape, x: x, y: y, width: width, height: height,
                                         corner: corner, points: points, inner: inner)
     }
@@ -243,7 +246,7 @@ extension VectorMaskPath {
 extension VectorMask {
     enum CodingKeys: String, CodingKey {
         case shape, path, x, y, width, height, corner, points, inner
-        case mode, feather, expansion, opacity, inverted, offsetX, offsetY
+        case mode, feather, expansion, opacity, inverted, offsetX, offsetY, followsTrack
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -264,5 +267,6 @@ extension VectorMask {
         inverted = try c.value(.inverted, d.inverted)
         offsetX = try c.value(.offsetX, d.offsetX)
         offsetY = try c.value(.offsetY, d.offsetY)
+        followsTrack = try c.value(.followsTrack, d.followsTrack)
     }
 }

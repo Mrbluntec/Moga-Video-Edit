@@ -857,6 +857,7 @@ enum MCPTools {
                  "corner": round3(m.corner * 100), "points": m.points, "inner": round3(m.inner * 100),
                  "feather": round3(m.feather), "expansion": round3(m.expansion), "opacity": round3(m.opacity * 100),
                  "inverted": m.inverted, "offset_x": round3(m.offsetX), "offset_y": round3(m.offsetY),
+                 "follows_track": m.followsTrack,
                  "nodes": m.path.vertices.count] as [String: Any]
             }
         }
@@ -1086,6 +1087,14 @@ extension MCPTools {
                   "particles": ["type": "object", "description": "Makes it a particle emitter instead of a full-frame card (same fields as set_effects particles, or just {preset: sparks|snow|embers|fireflies|stars|confetti}). The colour is the birth colour."],
                   "shape": ["type": "object", "description": "Makes it a vector shape instead of a full-frame card: {kind: rectangle, ellipse, triangle, polygon or star; width and height (percent of the frame's shorter side, 2...300); corner (rectangle, 0...100); points (polygon sides or star points, 3...12); inner (star, 10...90); outline (pixels on a 1080-high frame, 0...60); outline_color (hex)}. The solid's color is the fill."]]),
             tool("set_solid_color", "Solid color", "Changes a solid's color.", ["clip_id": str("A solid's id."), "color": str("Hex, like #1A1A1A.")], required: ["clip_id", "color"]),
+            tool("set_track_target", "Set track target", "Puts the target of the point tracker on a spot of the clip's picture (0...1 across and down, the same numbers the viewer uses), so the tracker can follow it.",
+                 ["clip_id": str("A video clip's id."),
+                  "x": num("Where across the picture the target is (0 left edge, 0.5 centre, 1 right edge)."),
+                  "y": num("Where down the picture the target is (0 top, 0.5 centre, 1 bottom)."),
+                  "size": num("How big the target box is, as a fraction of the picture's height (3...50, default 12).")],
+                 required: ["clip_id", "x", "y"]),
+            tool("track_point", "Track a point", "Follows the target of the point tracker through the clip and saves where it went. The clip needs a target first (set_track_target).",
+                 ["clip_id": str("A video clip's id.")], required: ["clip_id"]),
             tool("analyze_camera", "Analyze camera", "Measures the camera's movement over a video clip — position, rotation and scale — by registering every frame against the first one. Needs a shot with visible detail: a flat or empty picture can't be registered. The result is stored on the clip; apply_camera_track turns it into keys.",
                  ["clip_id": str("A video clip's id.")], required: ["clip_id"]),
             tool("apply_camera_track", "Stabilize or attach", "Turns an analysed clip into keys: with stabilize, the clip's own motion is cancelled (position, rotation and scale); without it, the movement is copied onto the clips named in clip_ids, so they follow the shot.",
@@ -1093,6 +1102,16 @@ extension MCPTools {
                   "stabilize": ["type": "boolean", "description": "true (default): cancel the motion on the analysed clip. false: copy it onto clip_ids."],
                   "clip_ids": ["type": "array", "items": ["type": "string"], "description": "Clips to attach the movement to (when stabilize is false)."]],
                  required: ["clip_id"]),
+            tool("set_light", "Light", "The sequence's 3D light: where it is and how strongly it shines. It shades the 3D clips (a soft diffuse plus a specular highlight).",
+                 ["enabled": ["type": "boolean", "description": "Turn the light on (off: the 3D clips are drawn without shading)."],
+                  "pos_x": num("Light position across, in pixels of the frame (0 is the centre)."),
+                  "pos_y": num("Light position up, in pixels of the frame (0 is the centre)."),
+                  "pos_z": num("Light position in depth, in pixels (negative is in front of the frame)."),
+                  "intensity": num("How strong the light is (0...200, default 100)."),
+                  "ambient": num("The ambient light (0...100): the floor of the shading, so the dark side is not black."),
+                  "specular": num("The specular highlight (0...200, default 25)."),
+                  "shininess": num("How tight the highlight is (1...256; higher is smaller and brighter).")],
+                 required: []),
             tool("remove_camera_track", "Remove camera analysis", "Throws away the camera analysis of a clip, as the Inspector's Remove button does. The keys already written stay where they are.",
                  ["clip_id": str("The analysed clip's id.")], required: ["clip_id"]),
         ]
@@ -1443,6 +1462,7 @@ extension MCPTools {
                     if let v = o["inverted"] as? Bool { m.inverted = v }
                     if let v = double(o["offset_x"]) { m.offsetX = v.clamped(to: -2...2) }
                     if let v = double(o["offset_y"]) { m.offsetY = v.clamped(to: -2...2) }
+                    if let b = o["follows_track"] as? Bool { m.followsTrack = b }
                     // El camino se rehace desde la forma y sus medidas.
                     m.regenerate()
                     if let i = index, i >= 0, i < masks.count { masks[i] = m } else { masks.append(m) }
@@ -1931,6 +1951,24 @@ extension MCPTools {
             try await perform([.change(c.id, "Color") { q in if let i = q.index(of: c.id) { q.clips[i].color = color } }], model, who, draft)
             return json(clipsJSON([c.id], now()))
 
+        case "set_track_target":
+            let c = try clipArg(args, p)
+            guard c.kind == .video else { throw MCPToolError("Only a video clip can be tracked.") }
+            let x = try numArg(args, "x"), y = try numArg(args, "y")
+            let size = double(args["size"]) ?? 0.12
+            model.setTrackTarget(c.id) { t in
+                t.x = x.clamped(to: 0...1)
+                t.y = y.clamped(to: 0...1)
+                t.size = size.clamped(to: TrackData.sizeRange)
+            }
+            return json(["target": ["x": round3(x), "y": round3(y), "size": round3(size)]])
+
+        case "track_point":
+            let c = try clipArg(args, p)
+            guard c.kind == .video else { throw MCPToolError("Only a video clip can be tracked.") }
+            let note = await model.runTrack(c.id)
+            return text(note)
+
         case "analyze_camera":
             if draft != nil { throw MCPToolError("The camera analysis isn't available while making a Magic edit.") }
             let c = try clipArg(args, p)
@@ -1959,6 +1997,22 @@ extension MCPTools {
             }
             let report = model.applyTrack(from: c.id, to: targets, stabilize: stabilize)
             return text(report)
+
+        case "set_light":
+            var luz = p.light3D ?? Light3DData()
+            if let b = args["enabled"] as? Bool { luz.enabled = b }
+            if let v = double(args["pos_x"]) { luz.posX = v.clamped(to: -100000...100000) }
+            if let v = double(args["pos_y"]) { luz.posY = v.clamped(to: -100000...100000) }
+            if let v = double(args["pos_z"]) { luz.posZ = v.clamped(to: -100000...100000) }
+            if let v = double(args["intensity"]) { luz.intensity = (v / 100).clamped(to: 0...2) }
+            if let v = double(args["ambient"]) { luz.ambient = (v / 100).clamped(to: 0...1) }
+            if let v = double(args["specular"]) { luz.specular = (v / 100).clamped(to: 0...2) }
+            if let v = double(args["shininess"]) { luz.shininess = v.clamped(to: 1...256) }
+            let laLuz = luz
+            try await perform([.change(nil, "Light") { q in q.light3D = laLuz }], model, who, draft)
+            return json(["light": ["enabled": laLuz.enabled, "pos": [laLuz.posX, laLuz.posY, laLuz.posZ],
+                                   "intensity": laLuz.intensity, "ambient": laLuz.ambient,
+                                   "specular": laLuz.specular, "shininess": laLuz.shininess]])
 
         case "remove_camera_track":
             if draft != nil { throw MCPToolError("The camera analysis isn't available while making a Magic edit.") }

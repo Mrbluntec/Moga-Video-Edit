@@ -18,24 +18,30 @@ enum VectorMaskRenderer {
         let masks: [VectorMask]
         let w: Int
         let h: Int
+        /// MOGA: el desplazamiento del punto seguido, que cambia con el tiempo: va en la clave de la caché.
+        let tx: Double
+        let ty: Double
     }
     /// La imagen del clip recortada por sus máscaras.
-    static func apply(_ image: CIImage, _ masks: [VectorMask], canvas: CGSize) -> CIImage {
+    /// `track` es el desplazamiento del punto seguido (en fracciones del cuadro): las máscaras con `followsTrack`
+    /// se mueven con él (la rotoscopia).
+    static func apply(_ image: CIImage, _ masks: [VectorMask], canvas: CGSize, track: CGPoint = .zero) -> CIImage {
         guard !masks.isEmpty else { return image }
-        guard let cg = coverage(masks, canvas: canvas) else { return image }
+        guard let cg = coverage(masks, canvas: canvas, track: track) else { return image }
         return image.applyingFilter("CIBlendWithAlphaMask", parameters: [
             kCIInputBackgroundImageKey: CIImage.empty(),
             kCIInputMaskImageKey: CIImage(cgImage: cg),
         ])
     }
     /// La cobertura de las máscaras: blanca, con el valor en el alfa (1 dentro, 0 fuera).
-    static func coverage(_ masks: [VectorMask], canvas: CGSize) -> CGImage? {
+    static func coverage(_ masks: [VectorMask], canvas: CGSize, track: CGPoint = .zero) -> CGImage? {
         let w = max(1, Int(canvas.width.rounded())), h = max(1, Int(canvas.height.rounded()))
-        let key = Key(masks: masks, w: w, h: h)
+        let key = Key(masks: masks, w: w, h: h, tx: (Double(track.x) * 1000).rounded() / 1000,
+                      ty: (Double(track.y) * 1000).rounded() / 1000)
         lock.lock()
         if let hit = cache[key] { lock.unlock(); return hit }
         lock.unlock()
-        guard let cg = render(masks, width: w, height: h) else { return nil }
+        guard let cg = render(masks, width: w, height: h, track: track) else { return nil }
         lock.lock()
         if cache.count > 16 { cache.removeAll() }
         cache[key] = cg
@@ -43,11 +49,11 @@ enum VectorMaskRenderer {
         return cg
     }
     /// El rasterizado de todas las máscaras del clip, combinadas.
-    private static func render(_ masks: [VectorMask], width w: Int, height h: Int) -> CGImage? {
+    private static func render(_ masks: [VectorMask], width w: Int, height h: Int, track: CGPoint) -> CGImage? {
         // El acumulador (Deathcore: el alfa del búfer del llamador).
         var acc = [UInt8](repeating: 0, count: w * h)
         for (index, mask) in masks.enumerated() {
-            var cover = rasterize(mask, width: w, height: h)
+            var cover = rasterize(mask, width: w, height: h, track: track)
             // El engorde (o el adelgazamiento): el borde crece de verdad.
             let scale = Double(h) / 1080
             let expansionPx = mask.expansion * scale
@@ -96,7 +102,7 @@ enum VectorMaskRenderer {
         return ctx.makeImage()
     }
     /// El camino de una máscara, dibujado en blanco sobre el búfer (la cobertura queda en el alfa).
-    private static func rasterize(_ mask: VectorMask, width w: Int, height h: Int) -> [UInt8] {
+    private static func rasterize(_ mask: VectorMask, width w: Int, height h: Int, track: CGPoint) -> [UInt8] {
         var buffer = [UInt8](repeating: 0, count: w * h * 4)
         // Un camino guardado sin puntos (un proyecto viejo) se rehace desde la forma y sus medidas.
         let path = mask.path.vertices.count >= 2 ? mask.path : VectorMaskPath.generated(
@@ -106,9 +112,11 @@ enum VectorMaskRenderer {
         let fx = CGFloat(w), fy = CGFloat(h)
         // La y del camino va desde arriba; la de Core Graphics, desde abajo. El desplazamiento de la máscara va con
         // el camino, en la misma cuenta.
+        // La mascara que persigue al punto se suma su desplazamiento.
+        let sigue = mask.followsTrack ? track : .zero
         func point(_ x: Double, _ y: Double) -> CGPoint {
-            CGPoint(x: (CGFloat(x) + CGFloat(mask.offsetX)) * fx,
-                    y: (1 - (CGFloat(y) + CGFloat(mask.offsetY))) * fy)
+            CGPoint(x: (CGFloat(x) + CGFloat(mask.offsetX) + CGFloat(sigue.x)) * fx,
+                    y: (1 - (CGFloat(y) + CGFloat(mask.offsetY) + CGFloat(sigue.y))) * fy)
         }
         let vs = path.vertices
         let cg = CGMutablePath()

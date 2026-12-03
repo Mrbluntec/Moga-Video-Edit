@@ -11,7 +11,10 @@ enum ProjectiveWarp {
     /// La homografía en COLUMNAS (`m(i,j) = h[j*3 + i]`): lleva el cuadro de la capa (coordenadas `fit`, de −1 a 1
     /// con la Y hacia abajo) al lugar donde lo dibuja la cámara.
     /// Devuelve nil si la imagen no se puede leer o la homografía no sirve.
-    static func warp(_ image: CIImage, with h: [Double], canvas: CGSize, context: CIContext) -> CIImage? {
+    /// `shade` multiplica el color de la capa (el difuso de la luz 3D) y `spec` le suma el brillo especular
+    /// con su caida radial, como el shader de Deathcore (`color.rgb * shade + spec * radial * alpha`).
+    static func warp(_ image: CIImage, with h: [Double], canvas: CGSize, context: CIContext,
+                     shade: Double = 1, spec: Double = 0) -> CIImage? {
         guard let inv = Transform3D.invert3x3(h) else { return nil }
         let src = image.extent
         let sw = Int(src.width.rounded()), sh = Int(src.height.rounded())
@@ -48,14 +51,21 @@ enum ProjectiveWarp {
                 let x1 = min(x0 + 1, sw - 1), y1 = min(y0 + 1, sh - 1)
                 let ax = sx - Double(x0), ay = sy - Double(y0)
                 let r0 = sh - 1 - y0, r1 = sh - 1 - y1
-                for c in 0..<4 {
+                // La caida radial del brillo especular, en las coordenadas de la capa.
+                let radial = max(0.25, min(1, 1 - ((sx + 0.5) / Double(sw) - 0.5) * ((sx + 0.5) / Double(sw) - 0.5) * 1.6
+                                               - ((sy + 0.5) / Double(sh) - 0.5) * ((sy + 0.5) / Double(sh) - 0.5) * 1.6))
+                let alpha = Double(bytes[(r0 * sw + x0) * 4 + 3])
+                for c in 0..<3 {
                     let p00 = Double(bytes[(r0 * sw + x0) * 4 + c])
                     let p10 = Double(bytes[(r0 * sw + x1) * 4 + c])
                     let p01 = Double(bytes[(r1 * sw + x0) * 4 + c])
                     let p11 = Double(bytes[(r1 * sw + x1) * 4 + c])
-                    let v = p00 * (1 - ax) * (1 - ay) + p10 * ax * (1 - ay) + p01 * (1 - ax) * ay + p11 * ax * ay
+                    var v = p00 * (1 - ax) * (1 - ay) + p10 * ax * (1 - ay) + p01 * (1 - ax) * ay + p11 * ax * ay
+                    v = v * shade + spec * radial * alpha
                     out[i + c] = UInt8(max(0, min(255, v.rounded())))
                 }
+                // El alfa no lo toca la luz.
+                out[i + 3] = UInt8(max(0, min(255, alpha.rounded())))
             }
         }
         guard let dst = CGContext(data: &out, width: dw, height: dh, bitsPerComponent: 8, bytesPerRow: dw * 4,

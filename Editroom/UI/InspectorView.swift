@@ -201,6 +201,56 @@ struct InspectorView: View {
         ("Square  1080 × 1080", 1080, 1080),
     ]
 
+    /// MOGA: la luz 3D de la secuencia: dónde está y how strong ilumina.
+    @ViewBuilder private func lightSection() -> some View {
+        let p = model.project
+        let luz = p.light3D ?? Light3DData()
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let set: (@escaping (inout Light3DData) -> Void) -> Void = { body in
+            model.live(autoCommit: false) { q in
+                var l = q.light3D ?? Light3DData()
+                body(&l)
+                q.light3D = l
+            }
+        }
+        let w = Double(p.width), h = Double(p.height)
+        InspectorSection("Light", collapsedByDefault: true, marked: luz.enabled) {
+            titleRow("On", icon: "lightbulb") {
+                Toggle("", isOn: Binding(get: { luz.enabled }, set: { on in
+                    model.mutate { q in
+                        var l = q.light3D ?? Light3DData()
+                        l.enabled = on
+                        q.light3D = l
+                    }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+            if luz.enabled {
+                ParamRow(icon: .symbol("arrow.left.and.right"), label: "Position X", value: luz.posX,
+                         range: -w...w, step: 1, format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in set { $0.posX = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.up.and.down"), label: "Position Y", value: luz.posY,
+                         range: -h...h, step: 1, format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in set { $0.posY = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.down.to.line"), label: "Depth", value: luz.posZ,
+                         range: -4000...4000, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in set { $0.posZ = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("sun.max"), label: "Intensity", value: luz.intensity * 100, range: 0...200, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in set { $0.intensity = (v / 100).clamped(to: 0...2) } }, labelWidth: 66)
+                ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Ambient", value: luz.ambient * 100, range: 0...100, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in set { $0.ambient = (v / 100).clamped(to: 0...1) } }, labelWidth: 66)
+                ParamRow(icon: .symbol("star"), label: "Specular", value: luz.specular * 100, range: 0...200, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in set { $0.specular = (v / 100).clamped(to: 0...2) } }, labelWidth: 66)
+                ParamRow(icon: .symbol("circle"), label: "Shininess", value: luz.shininess, range: 1...256, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in set { $0.shininess = v.rounded().clamped(to: 1...256) } }, labelWidth: 66)
+            }
+        }
+    }
+
     /// MOGA: la cámara de la secuencia: dónde está, hacia dónde mira y cuánto ve.
     @ViewBuilder private func cameraSection() -> some View {
         let p = model.project
@@ -287,6 +337,8 @@ struct InspectorView: View {
         }
         // MOGA: la camara de la secuencia (el 3D). Con ella encendida, las capas con 3D se ven en perspectiva.
         cameraSection()
+        // MOGA: la luz 3D, que sombrea las capas con 3D.
+        lightSection()
         // Folded unless opened (it stays as left): most work is SDR, and HDR is picked here on purpose. Folded, a
         // dot says the project is HDR.
         InspectorSection("Dynamic range", collapsedByDefault: true, marked: p.isHDR) {
@@ -1063,6 +1115,12 @@ struct InspectorView: View {
             ParamRow(icon: .symbol("arrow.up.and.down"), label: "Offset Y", value: m.offsetY * 100, range: -100...100, step: 1,
                      format: { "\(Int($0.rounded()))%" }, onEditing: done,
                      onChange: { v in vectorMaskEdit(ids, index) { $0.offsetY = (v / 100).clamped(to: -2...2) } }, labelWidth: 66)
+            titleRow("Follows the tracker", icon: "viewfinder") {
+                Segments(options: ["Off", "On"], selected: m.followsTrack ? 1 : 0) { i in
+                    vectorMaskEdit(ids, index, live: false) { $0.followsTrack = i == 1 }
+                }
+                .frame(width: 120)
+            }
             titleRow("Invert", icon: "arrow.uturn.backward") {
                 Segments(options: ["Off", "On"], selected: m.inverted ? 1 : 0) { i in
                     vectorMaskEdit(ids, index, live: false) { $0.inverted = i == 1 }

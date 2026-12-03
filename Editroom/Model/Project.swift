@@ -552,6 +552,8 @@ struct Project: Codable, Equatable {
     var hiddenMedia: [String]?
     /// MOGA: la cámara de la composición (el 3D de Deathcore). Nil: no hay cámara y todo es 2D.
     var camera3D: Camera3DData?
+    /// MOGA: la luz 3D de la composición. Nil: no hay luz y las capas 3D se ven sin sombrear.
+    var light3D: Light3DData?
 }
 
 struct Marker: Codable, Hashable, Identifiable {
