@@ -95,6 +95,10 @@ struct LibraryView: View {
                 AddButton(model: model, symbol: "textformat", payload: .text, help: "Text: click to add at the playhead, or drag to the timeline")
                 AddButton(model: model, symbol: "solid", payload: .solid, help: "Solid: click to add at the playhead, or drag to the timeline")
                 IconButton(symbol: "square.and.arrow.down", size: 26, help: "Import Media (⌘I)") { model.showImportPanel() }
+                // MOGA: los proxies: una copia mas pequena del material para editar sin que el disco sufra.
+                IconButton(symbol: "arrow.down.right.and.arrow.up.left", size: 26, help: "Make Proxies") {
+                    Task { await model.makeProxies() }
+                }
             }
             .padding(.leading, 16)
             .padding(.trailing, 12)

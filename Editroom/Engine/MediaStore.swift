@@ -163,6 +163,16 @@ final class MediaStore: ObservableObject {
     private(set) var opening = Set<UUID>()
 
     /// A project's files about to load (marked before its first frame is drawn).
+    /// MOGA: si el medio tiene proxy y estanlos encendidos, se edita con el proxy (el original se
+    /// deja para exportar).
+    var useProxies = true
+
+    /// El proxy de este medio, si lo hay y esta a mano.
+    nonisolated static func proxyURL(for asset: MediaAsset, useProxies: Bool) -> URL? {
+        guard useProxies, let p = asset.proxyPath, FileManager.default.fileExists(atPath: p) else { return nil }
+        return URL(fileURLWithPath: p)
+    }
+
     func expect(_ assets: [MediaAsset]) {
         for a in assets where isOffline(a) { opening.insert(a.id) }
     }
@@ -188,6 +198,8 @@ final class MediaStore: ObservableObject {
         guard !pending.isEmpty else { return reconverted }
         // Probe media concurrently (bounded to 4 in flight) so large projects open much faster without thrashing disk.
         let concurrency = 4
+        // MOGA: si hay proxies, lo que se lee para editar es el proxy (se decide aqui, antes del grupo).
+        let conProxies = useProxies
         await withTaskGroup(of: (MediaAsset, MediaRuntime?, String?).self) { group in
             var next = 0
             func enqueue(_ a: MediaAsset) {
@@ -202,8 +214,11 @@ final class MediaStore: ObservableObject {
                         asset.playablePath = again.path
                         converted = again.path
                     }
-                    guard FileManager.default.fileExists(atPath: asset.url.path),
-                          let (rt, _) = await Self.probe(asset.url) else { return (asset, nil, converted) }
+                    // MOGA: con proxy, lo que se lee para editar es el proxy; los datos del medio
+                    // (duracion, tamano, cadencia) siguen siendo los del original.
+                    let url = Self.proxyURL(for: asset, useProxies: conProxies) ?? asset.url
+                    guard FileManager.default.fileExists(atPath: url.path),
+                          let (rt, _) = await Self.probe(url) else { return (asset, nil, converted) }
                     return (asset, rt, converted)
                 }
             }
@@ -805,6 +820,38 @@ enum FFmpeg {
             .appendingPathComponent("Editroom/Converted", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    static var proxyDir: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Editroom/Proxies", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// MOGA: el proxy: una copia mas pequena del fichero, para editar sin que el disco sufra. Se
+    /// hace con el codificador de hardware, asi que es rapido; el original sigue intacto y es el
+    /// que se exporta.
+    static func makeProxy(_ url: URL, maxWidth: Int) async -> URL? {
+        guard let bin = binary else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let stamp = "\(url.path)|\(attrs?[.size] ?? 0)|\(attrs?[.modificationDate] ?? Date.distantPast)"
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in stamp.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        let base = url.deletingPathExtension().lastPathComponent + "-" + String(hash, radix: 36)
+        // .mov: el ffmpeg que lleva la app sólo escribe en contenedores QuickTime.
+        let out = proxyDir.appendingPathComponent(base + ".mov")
+        if FileManager.default.fileExists(atPath: out.path) { return out }
+        // La misma duracion y la misma cadencia que el original: el proxy es el mismo plano, mas pequeno.
+        guard await run(bin, ["-y", "-i", url.path, "-map", "0:v:0", "-map", "0:a:0?",
+                              "-vf", "scale=\(maxWidth):-2:flags=bicubic",
+                              "-c:v", "h264_videotoolbox", "-q:v", "60", "-pix_fmt", "yuv420p",
+                              "-c:a", "aac", "-b:a", "96k", out.path]),
+              await MediaStore.probe(out) != nil else {
+            try? FileManager.default.removeItem(at: out)
+            return nil
+        }
+        return out
     }
 
     /// Rewraps (or, failing that, transcodes) a file into something AVFoundation decodes.

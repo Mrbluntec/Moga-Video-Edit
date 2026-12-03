@@ -3286,6 +3286,32 @@ final class EditorModel: ObservableObject {
 
     /// Opens library items' files again as they are on disk now (Reload from Disk). Clips keep their
     /// places and trims; a clip past the end of a file that got shorter is cut to fit (one undo step).
+    /// MOGA: hace los proxies de estos medios (o de todos los de video, si no se pasan) y se pone a
+    /// editar con ellos. El original queda intacto: es el que se exporta.
+    @discardableResult
+    func makeProxies(ids: Set<UUID>? = nil, width: Int = 640) async -> Int {
+        let ids = ids ?? Set(project.assets.filter { $0.kind == .video }.map(\.id))
+        let otros = project.assets.filter { ids.contains($0.id) && $0.kind == .video }
+        guard !otros.isEmpty else { return 0 }
+        var hechos = 0
+        for a in otros {
+            guard let p = await FFmpeg.makeProxy(URL(fileURLWithPath: a.path), maxWidth: width) else { continue }
+            if let i = project.assets.firstIndex(where: { $0.id == a.id }) {
+                project.assets[i].proxyPath = p.path
+                hechos += 1
+            }
+        }
+        guard hechos > 0 else { return 0 }
+        commitLive()
+        // Con los proxies hechos, lo que se lee para editar cambia: hay que recargar el medio.
+        media.useProxies = true
+        for a in otros {
+            media.forget(a.id)
+        }
+        await media.restore(project.assets.filter { ids.contains($0.id) })
+        return hechos
+    }
+
     func reloadMedia(_ ids: Set<UUID>) async {
         let olds = project.assets.filter { ids.contains($0.id) && FileManager.default.fileExists(atPath: $0.path) }
         guard !olds.isEmpty else { return }
