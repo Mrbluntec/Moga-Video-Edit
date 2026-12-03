@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/icon.png" width="128" alt="Editroom icon"></p>
 
-# Editroom
+# Moga Video Edit
 
 Fast and powerful video editing for Mac. Free, open source, and always yours.
 
