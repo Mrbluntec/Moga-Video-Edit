@@ -20,17 +20,33 @@ enum TransitionFX {
     /// El clip que entra, con su transición aplicada.
     static func apply(_ image: CIImage, kind: TransitionKind, progress raw: Double, canvas: CGSize) -> CIImage {
         guard canvas.width > 1, canvas.height > 1, canvas.width.isFinite, canvas.height.isFinite else { return image }
+        // La forma de la transición va con la PICTURA del clip entrante, no con el lienzo de la secuencia.
+        // Si el medio no llena el cuadro (un vertical encajado en una secuencia horizontal), una forma
+        // medida en el lienzo sería mayor que la imagen: el iris se la comía entera y el deslizamiento
+        // desaparecía (medido). Aquí se trabaja sobre la parte visible de la imagen, trasladada al origen,
+        // y el resultado se devuelve a su sitio.
+        let box = image.extent.intersection(CGRect(origin: .zero, size: canvas))
+        guard box.width > 1, box.height > 1 else {
+            return applyInBox(image, kind: kind, progress: raw, box: canvas)
+        }
+        let moved = image.transformed(by: CGAffineTransform(translationX: -box.minX, y: -box.minY))
+        let out = applyInBox(moved, kind: kind, progress: raw, box: box.size)
+        return out.transformed(by: CGAffineTransform(translationX: box.minX, y: box.minY))
+    }
+
+    /// La transición, medida sobre `box` (el cuadro en el que vive la imagen).
+    private static func applyInBox(_ image: CIImage, kind: TransitionKind, progress raw: Double, box: CGSize) -> CIImage {
         let pRaw = min(max(raw, 0), 1)
         let p = eased(pRaw)
         switch kind.style {
         case .fade:
             return image
         case .reveal:
-            return reveal(image, kind: kind, p: p, pRaw: pRaw, canvas: canvas)
+            return reveal(image, kind: kind, p: p, pRaw: pRaw, canvas: box)
         case .motion:
-            return motion(image, kind: kind, p: p, pRaw: pRaw, canvas: canvas)
+            return motion(image, kind: kind, p: p, pRaw: pRaw, canvas: box)
         case .effect:
-            return effect(image, kind: kind, p: p, pRaw: pRaw, canvas: canvas)
+            return effect(image, kind: kind, p: p, pRaw: pRaw, canvas: box)
         }
     }
 
