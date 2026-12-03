@@ -114,6 +114,23 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 - **Un sólido en la app ocupa todo el cuadro.** `add_solid` lo pone a pantalla completa y `set_track_target` no lo coloca (es para *tracking* de vídeo: "Only a video clip can be tracked"). Para medir un efecto espacial hace falta una imagen con bordes: se Midió encadenando dos efectos sobre el mismo clip (VHS y luego `roughen`) o con un clip de texto.
 
 ## Checkpoint ejecutivo
+**Estado a 2026-12-03 (tarde)** — la línea de Deathcore está cerrada en lo que se puede portar con el motor actual (Core Image, sin GLSL ni Metal). Lo nuevo de hoy, con su commits:
+
+| Qué | Commit | Cómo se comprobó |
+|---|---|---|
+| **La forma de la transición sigue a la imagen, no al lienzo** (con un vertical encajado el iris se comía la imagen y el deslizamiento desaparecía) | `585e800` | por píxeles en la app, antes y después (iris 82,8 % → 56,9 % con el borde dentro; slide 0 % → 50 %) |
+| **Instalar la app sin que el volumen externo rompa la firma** | `ffeb8ad` | `scripts/install-app.sh` compila, limpia, firma y verifica |
+| **El mate de seguimiento** (After Effects), con los cuatro modos de Deathcore | `92a4526` | por píxeles en la app con un mate de mitad negra y blanca |
+| **Los proxies** (copias pequeñas para editar el 4K, el original intacto) | `89e8858` | por píxeles: 1920×1080 → proxy de 480×270, 2,4 MB → 106 KB, y el cuadro sale más suave |
+| **Los dos bancos de comprobación, en el repo** (transiciones y efectos) | `89e8858`, `f8d6752` | los dos pasan: 150 comprobaciones del motor y las del catálogo de efectos contra el shader |
+| **La interfaz que nadie había visto** (3D con *Parent*, tracker, cámara) y **la exportación con los sistemas nuevos** | — | capturas con `screencapture -l<id>` y la Accessibility API; el MP4 medido cuadro a cuadro |
+
+**Lo que queda, y por qué** (decidido, no a la deriva):
+1. **Diez efectos de Deathcore sin portar** (`ascii_art`, `bend_it`, `color_wheels`, `mesh_warp`, `uv_warp`, `ripple`, `time_warp`, `time_difference`, `saber`, `pro_fx`): casi todos necesitan un kernel GLSL o una pasada de píxeles por CPU, y el repo decidió no escribir GLSL ni Metal. Cada uno es un proyecto aparte; con el motor actual (Core Image) sólo caen los que se pueden expresar con filtros.
+2. **Importar Lottie** y **secuencias anidadas / clips compuestos**: proyectos grandes, no parches.
+3. **El rebase con el upstream**: pendiente, y es una decisión del Señor (25 commits detrás; el parche de Sparkle aguanta, pero el rebase toca `UI/TimelineCanvas.swift`, `Model/EditorModel.swift` y `project.pbxproj`, donde MOGA también cambió).
+4. **La suite de pruebas del resto**: los dos bancos del motor y de los efectos ya viven en el repo (`scripts/transitions-bank.sh`, `scripts/effects-bank.sh`), pero no hay XCTest. El `--selftest` de la app no compila en esta máquina (su cuerpo de ~3.000 líneas en una sola función deja al compilador sin memoria, y el error sale como "unable to open dependencies file", que no dice nada del motivo).
+
 **Completado** (rama `moga`): marca, tema, icono, logo, Lottie, Sparkle fuera; los ocho sistemas de Deathcore portados (35 efectos, keyframes, 17 fusiones, formas, texto animado, partículas, tracker de un punto, máscaras vectoriales); **el estabilizador planar** con detección de cortes; **el 3D** (cámara por perspectiva y capas en el espacio) con **el emparentado** (la columna "Parent", con cadena de cualquier largo); la línea de tiempo accesible y navegable con teclado. La tabla de módulos dice de cada pieza qué se vio y qué no.
 
 **Lo que se ha verificado de verdad en esta sesión**
