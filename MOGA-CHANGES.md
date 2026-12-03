@@ -153,19 +153,29 @@ Sparkle sí aguanta.
 
 ## Lo que queda (honestamente)
 
-- **De la interfaz nueva, sólo se ha visto en pantalla la galería de transiciones.** Eso sí
-  se comprobó el 2026-12-03: `screencapture` funciona capturing a window por su id
-  (`screencapture -l<id>`, que captura una ventana aunque esté tapada) y la app se
-  conduce por la **Accessibility API** (`AXUIElementCreateApplication`), que devuelve el
-  árbol completo de la app SwiftUI: los botones de las pestañas y de las categorías del
-  panel, el buscador y los nombres de la galería. Lo que **sigue sin verse**: la fila
-  *Parent*, la sección 3D, la de cámara, los botones del tracker y el arrastre de vértices
-  (siguen verificados por compilación y por la misma lógica respondiendo por MCP).
-- **No hay suite de pruebas**: un solo target, ningún XCTest. Las comprobaciones son
-  bancos sueltos en `/tmp`, no tests que se ejecuten.
-- **No se ha probado exportar** con los sistemas nuevos (3D, máscaras vectoriales,
-  estabilizador). La proyección 3D va por CPU: en el visor (640×360) no se nota, pero en
-  una exportación 4K con capas 3D irá lenta.
+- **De la interfaz nueva ya se ha visto en pantalla bastante más** (2026-12-03): la
+  galería de transiciones, la sección **3D** (con *Parent*), la del **tracker**
+  (Analyze camera again / Stabilize / Attach to…) y la de **cámara** (posición,
+  profundidad, campo de visión y profundidad de campo). El truco: `screencapture -l<id>`
+  captura una ventana aunque esté tapada, y la **Accessibility API**
+  (`AXUIElementCreateApplication`) devuelve el árbol completo de la app SwiftUI, así que
+  se pulsan sus botones sin ratón. Lo que **sigue sin verse**: el arrastre de vértices
+  de una máscara vectorial y el botón *Stabilize* sobre una toma real.
+- **Las comprobaciones del motor de transiciones ya viven en el repo**
+  (`scripts/transitions-bank.sh`, 150 comprobaciones por píxel, sobre el motor tal cual
+  está en la app). Lo que **sigue sin haber**: una suite de pruebas del resto (un solo
+  target, ningún XCTest) y el `--selftest` de la app, que en esta máquina no compila
+  (el compilador se queda sin memoria con ese cuerpo de 3.000 líneas; en el repo está
+  detrás de `MOGA_FULL_SELFTEST`).
+- **Exportar con los sistemas nuevos, comprobado** (2026-12-03): una capa 3D girada con
+  máscara vectorial sale en el MP4 igual que en el visor (media 4,3 contra 4,2), y las
+  claves del estabilizador también viajan (los dos exports son distintos). La proyección
+  3D va por CPU: en el visor (640×360) no se nota, pero en una exportación 4K con capas
+  3D irá lenta.
+- **El tracker con material sintético no encuentra nada que corregir** (medido): un
+  recorte con ruido da 91 «cortes» falsos en 4 s, y con un degradado liso no hay textura
+  que seguir. Con material real (un comercial) sí: el estabilizador planar ya está
+  medido contra él.
 - **El tracker de un punto** sigue sin cubrir: rotación y escala del objetivo, recorte
   automático al estabilizar.
 - **El rebase con el upstream** está pendiente, y con él la decisión de qué hacer con
