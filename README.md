@@ -1,23 +1,28 @@
-<p align="center"><img src="docs/icon.png" width="128" alt="Editroom icon"></p>
+<p align="center"><img src="docs/icon.png" width="128" alt="Moga Video Edit icon"></p>
 
 # Moga Video Edit
 
-Fast and powerful video editing for Mac. Free, open source, and always yours.
+**Moga Video Edit** is MogaGod Agency's version of [Editroom](https://github.com/robbietilton/Editroom)
+by Wonder Assembly — the same editor, with our brand, our theme and the features it was missing.
 
-Editroom has the pro editing tools you need — color grading, speed ramps, transitions, audio mixing, loudness targets and exports in any shape — in a 7.5 MB app that plays 4K in realtime, with no proxies or buffering. Say what you want and watch Claude, ChatGPT or your Mac cut it for you.
+Video editing for Mac, fast and powerful: color grading, speed ramps, transitions, audio mixing,
+loudness targets and exports in any shape, in a 7.5 MB app that plays 4K in realtime, with no proxies
+or buffering. Say what you want and watch Claude, ChatGPT or your Mac cut it for you.
 
-Because it's open source, you can download the Xcode project and add, remove, or modify any feature to fit your workflow.
+Because it's open source (MIT), you can download the Xcode project and add, remove, or modify any
+feature to fit your workflow.
 
-![Editroom](docs/screenshot.webp)
+![The editor](docs/screenshot.webp)
 
-## Moga Video Edit
+## Qué añade sobre Editroom 1.2.2
 
-**Moga Video Edit** es la versión de la agencia MogaGod del editor [Editroom](https://github.com/robbietilton/Editroom)
-de Wonder Assembly (MIT): el mismo programa, con su marca, su tema y las funciones que le
-faltaban. Vive en [github.com/Mrbluntec/Moga-Video-Edit](https://github.com/Mrbluntec/Moga-Video-Edit),
-sobre la rama `moga`, con el historial completo del upstream.
+**Moga Video Edit** es la versión de la agencia MogaGod del editor
+[Editroom](https://github.com/robbietilton/Editroom) de Wonder Assembly (MIT): el mismo programa,
+con su marca, su tema y las funciones que le faltaban. Vive en
+[github.com/Mrbluntec/Moga-Video-Edit](https://github.com/Mrbluntec/Moga-Video-Edit), sobre la rama
+`moga`, con el historial completo del upstream.
 
-Lo que añade sobre Editroom 1.2.2:
+Lo que añade:
 
 - **Marca y tema:** nombre, identificador, icono y logo propios, con el tema `moga`
   (morado `#4E2178` y lima `#9AC31C`) como predeterminado.
@@ -44,7 +49,20 @@ lo que queda). La licencia MIT del upstream se conserva.
 
 ## Installation
 
-Download the latest release from [GitHub Releases](https://github.com/robbietilton/Editroom/releases/latest), open the DMG and drag Editroom to Applications. Editroom checks for updates itself (Editroom › Check for Updates…).
+**Moga Video Edit** se compila desde el repo: clónalo, abre `Editroom.xcodeproj` en Xcode y
+compila el target `Editroom` (o en la terminal:
+
+```bash
+xcodebuild -project Editroom.xcodeproj -target Editroom -configuration Debug \
+           CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO build
+codesign --force --deep -s - "build/Debug/Moga Video Edit.app"
+open "build/Debug/Moga Video Edit.app"
+```
+
+). La app se llama **Moga Video Edit** (`com.moga.VideoEdit`), aunque el ejecutable siga siendo
+`Editroom` — los scripts que conectan con los agentes lo buscan por ese nombre.
+
+El upstream, por su parte, se distribuye en DMG: [GitHub Releases](https://github.com/robbietilton/Editroom/releases/latest).
 
 ## Features
 
