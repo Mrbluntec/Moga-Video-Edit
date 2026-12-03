@@ -23,10 +23,17 @@ obligación de publicar nada.
 **Compila, corre y responde.** El fork ya no es un plan:
 
 - `xcodebuild` funciona (Xcode 27.2 instalado con licencia aceptada).
-- La app arranca, y su servidor MCP expone **52 herramientas** en `127.0.0.1:47920`.
+- La app arranca, y su servidor MCP expone **71 herramientas** en `127.0.0.1:47920`.
   Un agente puede montar la línea de tiempo, medir fotogramas y exportar sin tocar la interfaz.
+  Además de los catálogos (efectos, formas, animaciones de texto, partículas, transiciones,
+  estilos y modos de fusión), maneja la ventana, los proyectos, los ajustes y Magic.
 - Todo lo portado de Deathcore está **verificado por píxeles dentro de la app**, no por
   compilación. El detalle de cada pieza —qué se vio y qué no— está en `PROJECT_MAP.md`.
+- **En la máquina queda sólo Moga**: la app oficial `Editroom.app` (id `com.wonderassembly.Editroom`)
+  se retiró de `/Applications` y en su sitio está `Moga Video Edit.app` (`com.moga.VideoEdit`),
+  compilada desde este repo y arrancada desde ahí. El MCP se sirve en el puerto 47920 desde
+  la app instalada, y la configuración del agente (`~/.claude.json`, servidor `editroom`) apunta
+  a `http://127.0.0.1:47920/mcp`: no cambia con la instalación.
 
 ### Lo que lleva este fork, commit a commit
 

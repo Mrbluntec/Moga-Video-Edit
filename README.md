@@ -31,8 +31,10 @@ Lo que añade sobre Editroom 1.2.2:
   efectos que se extiende desde una sola entrada.
 - **Línea de tiempo accesible**: cada clip es un elemento del lector de pantalla con su
   nombre, su pista y sus tiempos, y se recorre con Tab.
-- **52 herramientas MCP** para que un agente monte la línea de tiempo, mida fotogramas y
-  exporte sin tocar la interfaz.
+- **71 herramientas MCP** para que un agente monte la línea de tiempo, mida fotogramas y
+  exporte sin tocar la interfaz. Además de los catálogos (efectos, formas, animaciones de
+  texto, partículas, transiciones, estilos y modos de fusión), puede ver y manejar la
+  ventana, los proyectos, los ajustes y Magic.
 
 Documentación: [`PROJECT_MAP.md`](PROJECT_MAP.md) (arquitectura, tokens, módulo por
 módulo y checkpoint) y [`MOGA-CHANGES.md`](MOGA-CHANGES.md) (estado del fork, trampas y
