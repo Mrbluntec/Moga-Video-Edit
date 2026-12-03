@@ -20,7 +20,12 @@ enum MCPTools {
     show or what's said. After looking at a clip, save what you saw with note_media; list_media gives those notes \
     back next time, so trust a clip's notes and look again only for an exact frame. Each edit is shown to the person with your own cursor and can be undone with history. \
     auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
-    loudness target).
+    loudness target). Names have to be exact: list_effects, list_shapes, list_text_presets, list_particles, \
+    list_transitions, list_stylize and list_blend_modes say which effects, shapes, title animations, particles, \
+    transitions, stylize looks and blend modes exist, so read them before naming one. get_ui and set_ui show and drive \
+    the window (which panel is on the left, what's selected); there are tools for the projects (new_project, \
+    open_project, save_project_as, list_projects, close_project, clear_recents), the settings (get_settings, set_settings) and Magic \
+    (magic).
     """
 
     static func failure(_ message: String) -> [String: Any] {
@@ -1010,6 +1015,7 @@ extension MCPTools {
                   "blend": ["type": "string", "description": "How the clip mixes with the tracks below it: \(BlendMode.allCases.map(\.rawValue).joined(separator: ", ")). normal takes it off. It only shows with something underneath (put the clip on V2 or higher)."],
                   "keyframes": ["type": "array", "items": ["type": "object"], "description": "Animation by keyframes: a list of {property, time, value, ease} (set a key), {property, time, remove: true} (take one off) or {property, clear: true} (no longer animated). property: x, y (percent of the frame from the centre, positive y down), scale (percent, 100 = fitted), rotation (degrees, clockwise), opacity (0...100), or fx:<kind>.<control> for an added effect's control (e.g. fx:glow.intensity). time is on the timeline, in seconds, inside the clip. ease (curve to the next key): linear, easeIn, easeOut, easeInOut (default) or hold. Position and Scale keys take over from set_transform and its zoom."],
                   "stylize": ["type": "object", "description": "remove (true takes it off), on (boolean), vignette, grain, chroma, pixelate, glitch (0...100 each; 0 off), mirror (none, left or top). Leave out what shouldn't change."],
+                  "drop_shadow": ["type": "object", "description": "A soft shadow under the clip's picture, as the Inspector's Drop Shadow does: remove (true takes it off), on (boolean), color (hex), opacity (0...1, how strong it is; default 0.6), blur (0...120, softness in points for a 1080-pixel-tall frame) and distance (0...120, how far down, in the same points). The same values get_project reports for the clip's drop_shadow. Leave out what shouldn't change."],
                   "voice_isolation": ["type": "object", "description": "remove (true takes it off), on (boolean), amount (0...100: how much of everything but the voice is taken out; default 100)."]],
                  required: ["clip_id"]),
             tool("set_transform", "Position, scale and zoom", "Moves and scales a video, photo or solid in the frame, for reframing (keeping a subject in a vertical crop, a picture-in-picture). With zoom, it animates over the clip between the full frame and this scale and framing: pushing in on a moment, or following the action in a screen recording. A title's place is set with set_title_style.",
@@ -1122,6 +1128,41 @@ extension MCPTools {
                  required: ["clip_id"]),
             tool("remove_camera_track", "Remove camera analysis", "Throws away the camera analysis of a clip, as the Inspector's Remove button does. The keys already written stay where they are.",
                  ["clip_id": str("The analysed clip's id.")], required: ["clip_id"]),
+            tool("list_effects", "List effects", "The effects set_effects can put on a clip: the kind (what its fx argument asks for), the name, the category and what it does.", readOnly: true),
+            tool("list_shapes", "List shapes", "The vector shapes a solid can take (set_effects shape, add_solid shape): name, kind (rectangle, ellipse, triangle, polygon or star) and its measures — width and height as a percent of the frame's shorter side, corner 0...100, points 3...12, inner 10...90.",
+                 readOnly: true),
+            tool("list_text_presets", "List title animations", "The animations a title can have (set_title_style animation): the preset (fade, rise, drop, slide, pop, typewriter), what it's called and what it does. \"none\" takes the animation away.", readOnly: true),
+            tool("list_particles", "List particle emitters", "The particle emitters a solid can have (set_effects particles, add_solid particles): name, sprite (soft, dot, spark or square) and its numbers — rate (per second), life (seconds), speed, angle (0 is up), spread, gravity, size and size_end (percent of the short side), x and y (percent from the top-left) and the colour they fade to.", readOnly: true),
+            tool("list_transitions", "List transitions", "The transitions set_transition takes: the kind (dissolve, dipToBlack, wipe, linearWipe or blinds) and what it's called.", readOnly: true),
+            tool("list_stylize", "List stylize looks", "The stylize looks: the six one-click styles of the Effects panel (kind \"style\") and the presets that set several at once (kind \"preset\"), each with the values it sets — vignette, grain, chromatic_aberration, pixelate and glitch (0...100) and mirror (none, left or top). In set_effects the chromatic aberration is called chroma.", readOnly: true),
+            tool("list_blend_modes", "List blend modes", "The blend modes set_effects blend takes: the kind (normal, darken, multiply…) and what it's called.", readOnly: true),
+            tool("get_ui", "Get the window", "What the window shows: which panel is on the left (media, effects, textShape or color), whether the library and the inspector are open, the theme, how times are shown, the selected clips, the playhead, the projects open in tabs and what Magic is doing.", readOnly: true),
+            tool("set_ui", "Set the window", "Changes what the window shows: which panel is on the left, whether the library and the inspector are open, which clips are selected and how times are shown. Leaves out what isn't given. Doesn't touch the project, so it isn't an undo step.",
+                 ["tab": str("The panel on the left: media, effects, textShape or color."),
+                  "show_library": ["type": "boolean", "description": "Whether the media library is open."],
+                  "show_inspector": ["type": "boolean", "description": "Whether the inspector is open."],
+                  "select": ["type": "array", "items": ["type": "string"], "description": "The ids of the clips to select (from get_project); an empty list selects nothing."],
+                  "time_style": str("How times are shown: timecode or simple.")]),
+            tool("new_project", "New project", "Starts an empty project in a new tab, next to the one in front. Not an undo step."),
+            tool("open_project", "Open project", "Opens a project file (a .room file): in front if it's already open, else in the tab in front when that one is empty, else in a new tab.",
+                 ["path": str("The full path of the project file to open.")], required: ["path"]),
+            tool("save_project_as", "Save project as", "Saves the project to the given path, overwriting the file if one is already there. The project then opens from that file.",
+                 ["path": str("The full path to save it to.")], required: ["path"]),
+            tool("list_projects", "List projects", "The projects open in tabs (title, file, unsaved changes, clips) and the ones opened or saved recently.", readOnly: true),
+            tool("close_project", "Close project", "Closes the project in front, leaving an empty one in its place. It refuses when there are unsaved changes: save it with save_project_as first, or pass discard to throw the changes away.",
+                 ["discard": ["type": "boolean", "description": "Throw the unsaved changes away instead of refusing. Nobody is asked."]]),
+            tool("clear_recents", "Clear recent projects", "Empties the Open Recent list (File › Open Recent › Clear Menu).", readOnly: false),
+            tool("close_tab", "Close tab", "Closes a tab: the one in front, or another one by its number in list_projects. It refuses when that tab has unsaved changes: save it with save_project_as first, or pass discard to throw them away.",
+                 ["index": ["type": "integer", "description": "Which tab to close, counting from 0 as list_projects does. The one in front if left out."],
+                  "discard": ["type": "boolean", "description": "Throw the unsaved changes away instead of refusing. Nobody is asked."]]),
+            tool("get_settings", "Get settings", "The app's settings: the theme, how times are shown, whether Magic is on and whether the agents' connection is on.", readOnly: true),
+            tool("set_settings", "Set settings", "Changes the app's settings: the theme, how times are shown, whether Magic is on and whether the agents' connection is on. Leaves out what isn't given. Turning the agents off ends this very connection.",
+                 ["theme": str("The theme: auto, moga, dark, grey, amber or light."),
+                  "time_style": str("How times are shown: timecode or simple."),
+                  "magic_enabled": ["type": "boolean", "description": "Whether Magic is on."],
+                  "agents_enabled": ["type": "boolean", "description": "Whether the agents' connection is on; false ends this very connection."]]),
+            tool("magic", "Magic", "What Magic is doing: status says whether it's running, its stage and what it's up to; stop stops it (whatever it has done so far is put back). For a local automatic edit use auto_edit; Magic with AI asks the person in its window what to do.",
+                 ["action": ["type": "string", "enum": ["status", "stop"]]], required: ["action"]),
         ]
     }
 
@@ -1498,6 +1539,17 @@ extension MCPTools {
                 if let m = (o["mirror"] as? String).flatMap({ Stylize.Mirror(rawValue: $0.lowercased()) }) { v.mirror = m }
                 stylize = v
             }
+            // MOGA: la sombra que el Inspector llama "Drop Shadow" (el Adjust del panel), con sus medidas.
+            var dropShadow = shadow
+            if removes(args["drop_shadow"]) { dropShadow = nil } else if let o = args["drop_shadow"] as? [String: Any] {
+                var s = dropShadow ?? TextShadow()
+                s.on = o["on"] as? Bool ?? true
+                if let c = try colorArg(o["color"]) { s.color = c }
+                if let v = double(o["opacity"]) { s.opacity = v.clamped(to: 0...1) }
+                if let v = double(o["blur"]) { s.blur = v.clamped(to: 0...120) }
+                if let v = double(o["distance"]) { s.distance = v.clamped(to: 0...120) }
+                dropShadow = s
+            }
             var fxList = c.fx
             if let o = args["fx"] as? [String: Any] {
                 var list = fxList ?? []
@@ -1599,13 +1651,13 @@ extension MCPTools {
                 if v.white <= v.black { v.white = min(255, v.black + 1) }
                 levels = v
             }
-            let (m, k, s, hs, lv, sty, fxs) = (mask, key, shadow, hueSat, levels, stylize, fxList)
+            let (m, k, s, ds, hs, lv, sty, fxs) = (mask, key, shadow, dropShadow, hueSat, levels, stylize, fxList)
             try await perform([.change(c.id, "Effects") { q in
                 guard let i = q.index(of: c.id) else { return }
                 q.clips[i].mask = m
                 q.clips[i].vectorMasks = masksValue
                 q.clips[i].greenScreen = k
-                q.clips[i].dropShadow = s
+                q.clips[i].dropShadow = ds
                 q.clips[i].hueSaturation = hs
                 q.clips[i].levels = lv
                 q.clips[i].stylize = sty
@@ -2067,6 +2119,57 @@ extension MCPTools {
             guard c.track != nil else { throw MCPToolError("That clip has no camera analysis to remove.") }
             model.removeTracking(c.id)
             return text("Removed the camera analysis of \(p.name(of: c)).")
+
+        // MARK: The catalogues, the window, the projects, the settings and Magic
+
+        case "list_effects":
+            return json(MCPCatalog.effects())
+        case "list_shapes":
+            return json(MCPCatalog.shapes())
+        case "list_text_presets":
+            return json(MCPCatalog.textPresets())
+        case "list_particles":
+            return json(MCPCatalog.particles())
+        case "list_transitions":
+            return json(MCPCatalog.transitions())
+        case "list_stylize":
+            return json(MCPCatalog.stylize())
+        case "list_blend_modes":
+            return json(MCPCatalog.blendModes())
+
+        case "get_ui":
+            return json(MCPApp.uiJSON(model))
+        case "set_ui":
+            try MCPApp.applyUI(args, model)
+            return json(MCPApp.uiJSON(model))
+
+        case "new_project":
+            return json(MCPApp.newProject(model))
+        case "open_project":
+            return json(try MCPApp.openProject(args))
+        case "save_project_as":
+            return json(try MCPApp.saveProjectAs(args, model))
+        case "list_projects":
+            return json(MCPApp.projectsJSON(model))
+        case "close_project":
+            // The guard comes first: closeProject() asks the person in a modal panel when there's work without saving.
+            return json(try MCPApp.closeProject(args, model))
+
+        case "clear_recents":
+            return json(MCPApp.clearRecents(model))
+
+        case "close_tab":
+            return json(try MCPApp.closeTab(args, model))
+
+        case "get_settings":
+            return json(MCPApp.settingsJSON())
+        case "set_settings":
+            try MCPApp.applySettings(args)
+            return json(MCPApp.settingsJSON())
+
+        case "magic":
+            if (args["action"] as? String) == "stop" { return json(MCPApp.stopMagic()) }
+            return json(MCPApp.magicJSON())
 
         default:
             return nil

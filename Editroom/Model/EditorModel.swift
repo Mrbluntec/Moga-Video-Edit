@@ -3074,12 +3074,17 @@ final class EditorModel: ObservableObject {
     }
 
     /// The project is closed, leaving an empty Untitled one in its place (⌘W on the only tab). Unsaved work
-    /// asks first, as closing a tab does; returns false if that's cancelled.
+    /// asks first, as closing a tab does; returns false if that's cancelled. With `confirm` off the work is
+    /// thrown away without asking: for an agent that has been told to discard it.
     @discardableResult
-    func closeProject() -> Bool {
+    func closeProject(confirm: Bool = true) -> Bool {
         restoreIfNeeded()
         guard !isBlank else { return true }
-        guard confirmDiscard() else { return false }
+        if confirm {
+            guard confirmDiscard() else { return false }
+        } else {
+            dropUnsaved()
+        }
         load(Project(), url: nil)
         try? FileManager.default.removeItem(at: recoveryURL)
         recoveryFor = nil
@@ -3141,6 +3146,9 @@ final class EditorModel: ObservableObject {
 
     /// Self-tests: saves as Save As would, without its panel.
     func saveForTest(to url: URL) { write(to: url) }
+
+    /// MOGA: Save As without its panel, for the agents that know where the file goes. Overwrites what's there.
+    func saveAs(to url: URL) { write(to: url); noteRecent(url) }
 
     private func write(to url: URL) {
         commitLive()
