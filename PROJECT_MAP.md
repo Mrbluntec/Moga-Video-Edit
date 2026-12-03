@@ -121,6 +121,10 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 
 **La captura del README, ya de Moga:** `docs/screenshot.webp` (2000×1196) se ha vuelto a hacer con material **sintético** (tres degradados y un seno generados con ffmpeg), no con material del usuario: se abre en una **segunda instancia** de la app con `--open`, que no toca la sesión ni los proyectos abiertos. Se hizo así porque el MCP trabaja siempre sobre la **pestaña activa**, y con el usuario usando la app a la vez, un cambio acaba en su proyecto: por eso los trabajos de captura van con una instancia aparte y un `.room` propio, escrito a mano (el esquema exige `text` en cada clip y `version` en la envoltura).
 
+**Dos trampas que hay que evitar (2026-12-02):**
+- **El MCP escribe en la pestaña que esté delante.** Se comprobó en carne propia: un `add_title` fue a parar al proyecto que el usuario acababa de abrir, y el autoguardado lo metió en su archivo. Antes de escribir por MCP hay que mirar `list_projects` y confirmar con `get_project` que la pestaña sigue siendo la misma.
+- **Matar una segunda instancia se lleva la principal.** Las dos comparten bundle y servicio de `launchd`: al terminar una, `launchd` retira el servicio y la otra muere segundos después. Para las capturas, la instancia aparte se cierra desde dentro, no con `kill`.
+
 **Siguiente decisión:** (1) la línea de tiempo accesible y navegable con teclado —ya está en el código y la app ya se ve, pero falta probarla en pantalla con el teclado—; (2) exportar con los sistemas nuevos (efectos, formas, partículas, máscaras, 3D) y comprobarlo por píxeles en el MP4; (3) qué más de Deathcore traer (el emparentado era lo que faltaba de su lado 3D).
 
 **Aviso:** la app restaura el último proyecto abierto del usuario al arrancar (en pruebas apareció uno con un video "Colorizado"). No guardar desde pruebas automáticas.
