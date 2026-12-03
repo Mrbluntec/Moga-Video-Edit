@@ -636,15 +636,13 @@ private struct EmptyViewerPrompt: View {
         let text = Color(hex: p.text), faint = Color(hex: p.textFaint)
         GeometryReader { g in
             VStack(spacing: 16) {
-                // MOGA: la marca en la pantalla vacía, sobre una placa clara (el morado no se lee sobre fondo oscuro).
+                // MOGA: la marca en la pantalla vacía, en transparencia. Va la variante sobre oscuro: el morado
+                // de la marca aclarado al mismo tono, porque el visor es negro y el morado no se leía.
                 if !hasMedia {
-                    Image("MogaMark")
+                    Image("MogaMarkOnDark")
                         .resizable()
                         .scaledToFit()
                         .frame(width: 150, height: 50)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 10)
-                        .background(Color(hex: 0xF4F5FA), in: RoundedRectangle(cornerRadius: 12))
                         .padding(.bottom, 6)
                 }
                 Canvas { ctx, size in
