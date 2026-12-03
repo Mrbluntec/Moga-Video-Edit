@@ -1720,6 +1720,16 @@ extension MCPTools {
             let set = tf
             // MOGA: el 3D de la capa (su interruptor, su profundidad y sus giros). Con la cámara de la
             // composición encendida, la capa se dibuja en perspectiva.
+            // MOGA: el modo de fusion (lo anuncia el esquema de esta herramienta).
+            var blendValue = c.blend
+            if let b = args["blend"] as? String {
+                let key = b.lowercased().replacingOccurrences(of: " ", with: "")
+                guard let m = BlendMode.allCases.first(where: { $0.rawValue.lowercased() == key || $0.label.lowercased().replacingOccurrences(of: " ", with: "") == key }) else {
+                    throw MCPToolError("There's no blend mode '\(b)'. Modes: \(BlendMode.allCases.map(\.rawValue).joined(separator: ", ")).")
+                }
+                blendValue = m == .normal ? nil : m
+            }
+            let laFusion = blendValue
             var set3D = c.layer3D ?? Layer3D()
             var cambia3D = false
             if let b = args["is_3d"] as? Bool { set3D.is3D = b; cambia3D = true }
@@ -1732,6 +1742,11 @@ extension MCPTools {
             if cambia3D {
                 edits.append(.change(c.id, "3D") { q in
                     if let i = q.index(of: c.id) { q.clips[i].layer3D = tres.isNeutral ? nil : tres }
+                })
+            }
+            if laFusion != c.blend {
+                edits.append(.change(c.id, "Blend") { q in
+                    if let i = q.index(of: c.id) { q.clips[i].blend = laFusion }
                 })
             }
             try await perform(edits, model, who, draft)

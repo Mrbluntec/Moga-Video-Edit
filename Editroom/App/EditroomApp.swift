@@ -270,7 +270,7 @@ struct EditroomApp: App {
                 Button("Close") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.undo() }.keyboardShortcut(keys.menu(.undo))
+                Button(model.undoActionName.map { "Undo \($0)" } ?? "Undo") { model.undo() }.keyboardShortcut(keys.menu(.undo))
                 Button("Redo") { model.redo() }.keyboardShortcut(keys.menu(.redo))
             }
             CommandMenu("Clip") {

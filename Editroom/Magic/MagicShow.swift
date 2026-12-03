@@ -142,7 +142,7 @@ final class MagicShow: NSObject {
         }
         // No timeline on screen to show it on: just make the change.
         guard let canvas = TimelineCanvas.current, let window = canvas.window, window.isVisible else {
-            model.mutate { p in for e in edits { e.apply(&p, 1) } }
+            model.mutate({ p in for e in edits { e.apply(&p, 1) } }, action: edits.count == 1 ? edits[0].label : nil)
             performer.done(performer.start)
             return
         }

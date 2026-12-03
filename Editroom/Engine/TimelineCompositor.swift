@@ -356,6 +356,29 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
 
     /// The frame at timeline time `t`: every layer showing then, bottom first. `picture` gives a video
     /// layer's own frame, as it comes from the file (the player's decoded frame, or a scrub frame).
+    /// MOGA: la des-proyeccion del plano Z=0 a traves de la camara: ese plano se ve como una semejanza (una
+    /// escala y un giro alrededor del eje de la camara), asi que se deshace con una transformacion afin.
+    static func unproject(_ image: CIImage, cam: Camera3DData, canvas: CGSize) -> CIImage {
+        let hh = max(1, canvas.height / 2)
+        let fov = min(max(cam.fov, 5), 160)
+        let d = hh / tan(fov * 0.5 * Double.pi / 180)
+        let c = cam.camera()
+        // La direccion en la que mira la camara (hacia el origen) y la distancia al plano Z=0.
+        let mira = (-c.x, -c.y, -c.z)
+        let largo = (mira.0 * mira.0 + mira.1 * mira.1 + mira.2 * mira.2).squareRoot()
+        guard largo > 1e-6 else { return image }
+        // La escala con la que se ve ese plano: la distancia focal sobre la distancia a la camara.
+        let k = largo / d
+        // El giro de la camara alrededor del lienzo (su eje mira al origen, que es el centro del cuadro).
+        let giro = atan2(0.0, -1.0) - atan2(mira.1, mira.0)
+        let centro = CGPoint(x: canvas.width / 2, y: canvas.height / 2)
+        var m = CGAffineTransform(translationX: -centro.x, y: -centro.y)
+        m = m.concatenating(CGAffineTransform(rotationAngle: giro))
+        m = m.concatenating(CGAffineTransform(scaleX: k, y: k))
+        m = m.concatenating(CGAffineTransform(translationX: centro.x, y: centro.y))
+        return image.transformed(by: m)
+    }
+
     static func compose(_ instruction: TimelineInstruction, at t: Double, output: CGSize,
                         picture: (Int, RenderLayer) -> CIImage?) -> CIImage {
         let size = instruction.canvas
@@ -439,6 +462,10 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 }
             }
             let turn = layer.rotation(at: t)
+            // MOGA: la homografia de la capa 3D (si la hay) y su imagen plana, para poder mezclarla
+            // con lo de abajo en el espacio de la camara (como en After Effects).
+            var homografia3D: [Double]?
+            var plano3D: CIImage?
             if let l3d = layer.layer3D, let cam = instruction.camera3D, cam.enabled {
                 // MOGA: la capa es 3D. Su posición y su escala son las de siempre, pero el giro y la
                 // profundidad se ven a través de la cámara: el compositor la proyecta con una homografía.
@@ -451,7 +478,10 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 let model = Transform3D.layerModelMatrix(l3d, px: tf.x * 2, py: -tf.y * 2, sx: tf.scale, sy: tf.scale,
                                                          rot2d: -turn, ax: 0, ay: 0, halfW: cx, halfH: cy)
                 let h = Transform3D.projectModelMatrix3D(model, halfW: cx, halfH: cy, cam: cam)
+                homografia3D = h
                 // El lienzo es el dominio de la proyeccion, asi que la imagen se recorta a el antes.
+                plano3D = image.cropped(to: frame)
+                image = plano3D ?? image
                 image = image.cropped(to: frame)
                 // MOGA: la luz 3D sombrea la capa (difuso de Lambert y brillo de Blinn-Phong).
                 var shade = 1.0, spec = 0.0
@@ -511,9 +541,17 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             }
             if let base = out {
                 if let f = layer.blend?.filter {
-                    // MOGA: fusionado con lo de abajo; fuera del clip queda lo de abajo tal cual.
-                    let blended = image.applyingFilter(f, parameters: [kCIInputBackgroundImageKey: base]).cropped(to: base.extent)
-                    out = blended.composited(over: base)
+                    if let h = homografia3D, let plano = plano3D, let cam = instruction.camera3D {
+                        // MOGA: la mezcla en el espacio de la cámara (como en After Effects): la capa se mezcla
+                        // con lo de abajo en el espacio plano y el resultado es lo que la cámara proyecta.
+                        let basePlano = TimelineCompositor.unproject(base, cam: cam, canvas: size)
+                        let mezclado = plano.applyingFilter(f, parameters: [kCIInputBackgroundImageKey: basePlano])
+                        out = ProjectiveWarp.warp(mezclado, with: h, canvas: size, context: context) ?? mezclado
+                    } else {
+                        // MOGA: fusionado con lo de abajo; fuera del clip queda lo de abajo tal cual.
+                        let blended = image.applyingFilter(f, parameters: [kCIInputBackgroundImageKey: base]).cropped(to: base.extent)
+                        out = blended.composited(over: base)
+                    }
                 } else {
                     out = image.composited(over: base)
                 }

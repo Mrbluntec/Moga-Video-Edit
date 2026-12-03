@@ -179,6 +179,9 @@ final class EditorModel: ObservableObject {
 
     private var undoStack: [Project] = []
     private var redoStack: [Project] = []
+    /// MOGA: el nombre de cada paso (para que el menú Deshacer diga qué deshace).
+    private var undoLabels: [String] = []
+    private var redoLabels: [String] = []
     /// For each redo step, the library items there were before it: so redoing a deletion takes the
     /// items away again, without touching anything imported since.
     private var redoKnown: [Set<UUID>] = []
@@ -935,20 +938,27 @@ final class EditorModel: ObservableObject {
         Task { await syncFolders() }
     }
     var canUndo: Bool { !undoStack.isEmpty || liveSnapshot != nil }
+    /// MOGA: lo que el menú Deshacer va a deshacer ("Transform", "Camera"…), si se sabe.
+    var undoActionName: String? {
+        guard let last = undoLabels.last, !last.isEmpty else { return nil }
+        return last
+    }
     var canRedo: Bool { !redoStack.isEmpty }
 
     // MARK: Mutation & undo
 
-    /// One undoable change.
-    func mutate(_ body: (inout Project) -> Void) {
+    /// One undoable change. `action` es lo que dirá el menú Deshacer ("Transform", "Camera"…).
+    func mutate(_ body: (inout Project) -> Void, action: String? = nil) {
         commitLive()
         var p = project
         body(&p)
         p.sanitize()
         guard p != project else { return }
         undoStack.append(project)
-        if undoStack.count > 200 { undoStack.removeFirst() }
+        undoLabels.append(action ?? "")
+        if undoStack.count > 200 { undoStack.removeFirst(); if !undoLabels.isEmpty { undoLabels.removeFirst() } }
         redoStack.removeAll()
+        redoLabels.removeAll()
         redoKnown.removeAll()
         project = p
         didChange()
@@ -964,6 +974,7 @@ final class EditorModel: ObservableObject {
         p.sanitize()
         guard p != project else { return }
         redoStack.removeAll()
+        redoLabels.removeAll()
         redoKnown.removeAll()
         project = p
         didChange()
@@ -1011,6 +1022,7 @@ final class EditorModel: ObservableObject {
         if snapshot != project {
             undoStack.append(snapshot)
             redoStack.removeAll()
+            redoLabels.removeAll()
         redoKnown.removeAll()
         }
     }
@@ -1019,6 +1031,7 @@ final class EditorModel: ObservableObject {
         commitLive()
         guard var prev = undoStack.popLast() else { return }
         redoStack.append(project)
+        redoLabels.append(undoLabels.popLast() ?? "")
         redoKnown.append(Set(prev.assets.map(\.id)))
         // The library isn't undone (imports and relinks stay), except that items a step deleted come back.
         prev.assets = Self.restoring(prev.assets, into: project.assets)
@@ -1052,6 +1065,7 @@ final class EditorModel: ObservableObject {
     func redo() {
         commitLive()
         guard var next = redoStack.popLast() else { return }
+        if let l = redoLabels.popLast() { undoLabels.append(l) }
         let known = redoKnown.popLast() ?? []
         undoStack.append(project)
         // Items the step deleted go again; everything else in the library stays as it is now.
@@ -3156,6 +3170,9 @@ final class EditorModel: ObservableObject {
         commitLive()
         undoStack.removeAll()
         redoStack.removeAll()
+        redoLabels.removeAll()
+        undoLabels.removeAll()
+        redoLabels.removeAll()
         redoKnown.removeAll()
         selection = []
         mediaSelection = []
@@ -3227,6 +3244,9 @@ final class EditorModel: ObservableObject {
         // Undo snapshots still hold the old paths, so they can't be kept.
         undoStack.removeAll()
         redoStack.removeAll()
+        redoLabels.removeAll()
+        undoLabels.removeAll()
+        redoLabels.removeAll()
         redoKnown.removeAll()
         didChange()
         return true
