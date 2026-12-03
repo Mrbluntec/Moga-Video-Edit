@@ -12,7 +12,7 @@ or buffering. Say what you want and watch Claude, ChatGPT or your Mac cut it for
 Because it's open source (MIT), you can download the Xcode project and add, remove, or modify any
 feature to fit your workflow.
 
-![The editor](docs/screenshot.webp)
+![Moga Video Edit editing a timeline](docs/screenshot.webp)
 
 ## Qué añade sobre Editroom 1.2.2
 

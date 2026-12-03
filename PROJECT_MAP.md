@@ -117,7 +117,9 @@ sincronizados con carpeta: un archivo nuevo dentro de `Editroom/` entra solo en 
 
 **Sin suite de pruebas:** un solo target, ningún XCTest, y el arnés `App/SelfTest.swift` va tras `#if MOGA_FULL_SELFTEST`. Las comprobaciones de este mapa son bancos sueltos en `/tmp`, no tests que se ejecuten.
 
-**Divergencia con upstream:** `moga` está 13 commits por delante de `origin/main`, que a su vez está 17 por detrás (medido). Upstream toca `UI/TimelineCanvas.swift`, `Model/EditorModel.swift` y `project.pbxproj`: las dos primeras son zonas donde MOGA también cambió, así que un rebase va a chocar. El parche de Sparkle sí aguanta.
+**Divergencia con upstream:** `moga` está 21 commits por delante de `upstream/main` (`b119f9d`, Editroom 1.2.6), que está 18 por detrás (medido). Upstream toca `UI/TimelineCanvas.swift`, `Model/EditorModel.swift` y `project.pbxproj`: las dos primeras son zonas donde MOGA también cambió, así que un rebase va a chocar. El parche de Sparkle sí aguanta.
+
+**La captura del README, ya de Moga:** `docs/screenshot.webp` (2000×1196) se ha vuelto a hacer con material **sintético** (tres degradados y un seno generados con ffmpeg), no con material del usuario: se abre en una **segunda instancia** de la app con `--open`, que no toca la sesión ni los proyectos abiertos. Se hizo así porque el MCP trabaja siempre sobre la **pestaña activa**, y con el usuario usando la app a la vez, un cambio acaba en su proyecto: por eso los trabajos de captura van con una instancia aparte y un `.room` propio, escrito a mano (el esquema exige `text` en cada clip y `version` en la envoltura).
 
 **Siguiente decisión:** (1) la línea de tiempo accesible y navegable con teclado —ya está en el código y la app ya se ve, pero falta probarla en pantalla con el teclado—; (2) exportar con los sistemas nuevos (efectos, formas, partículas, máscaras, 3D) y comprobarlo por píxeles en el MP4; (3) qué más de Deathcore traer (el emparentado era lo que faltaba de su lado 3D).
 
