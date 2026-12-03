@@ -68,6 +68,8 @@ de copyright y la licencia en las copias que se distribuyan.
 | `8fdfa80` | El registro del fork al día con las doce filas que faltaban |
 | `585e800` | **La forma de la transición sigue a la imagen, no al lienzo**: con un vertical encajado el iris se comía la imagen (82,8 % visible al 50 % del cruce, sin borde) y el deslizamiento desaparecía (0 %). Medido antes y después en la app |
 | (este) | `scripts/install-app.sh`: compilar → limpiar los stubs AppleDouble → firmar en el disco interno → instalar y verificar. Las trampas del volumen externo, en `PROJECT_MAP.md` |
+| `92a4526` | **El mate de seguimiento** (como en After Effects): el alfa o la luminancia de otro clip recorta a éste. Cuatro modos, los de Deathcore; verificado por píxeles en la app |
+| `89e8858` | **Los proxies** (copias pequeñas para editar el 4K sin que el disco sufra) y **el banco del motor de transiciones en el repo** (`scripts/transitions-bank.sh`, 150 comprobaciones) |
 
 ### La trampa de Sparkle (sigue viva, ya neutralizada)
 
