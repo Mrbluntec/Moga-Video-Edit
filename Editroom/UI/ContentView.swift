@@ -23,10 +23,11 @@ struct ContentView: View {
                     if layout.showLibrary {
                     VStack(spacing: 0) {
                         LeftPanelTabs(layout: layout)
-                        if layout.leftTab == .effects {
-                            EffectsPanel(model: model)
-                        } else {
+                        switch layout.leftTab {
+                        case .media:
                             LibraryView(model: model, media: model.media)
+                        case .effects, .textShape, .color:
+                            EffectsPanel(model: model, tab: layout.leftTab)
                         }
                     }
                         .frame(width: layout.libraryWidth)

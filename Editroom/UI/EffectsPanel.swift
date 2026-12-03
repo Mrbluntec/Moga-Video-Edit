@@ -2,11 +2,15 @@ import SwiftUI
 import AppKit
 import CoreImage
 
-/// MOGA: panel "Effects", como el de Premiere pero con miniaturas: cada tarjeta muestra el efecto ya aplicado a una imagen
-/// de muestra. Filtros por categoría arriba, buscador, y doble clic (o el botón "+") para aplicarlo al clip elegido.
+/// MOGA: el panel de herramientas de la columna izquierda, como el de Premiere pero con miniaturas: cada
+/// tarjeta muestra el efecto ya aplicado a una imagen de muestra. Filtros por categoría arriba, buscador, y
+/// doble clic (o el botón "+") para aplicarlo al clip elegido.
+/// Va en tres pestañas (efectos, texto y formas, y color): cada una lleva sus grupos.
 /// Es una vista más del editor: llama a los mismos cambios que el inspector y lee el catálogo `FXLibrary`.
 struct EffectsPanel: View {
     @ObservedObject var model: EditorModel
+    /// MOGA: la pestaña del panel: efectos, texto y formas, o color.
+    var tab: PanelLayout.LeftTab = .effects
     @State private var query = ""
     @State private var filter = "All"
     @State private var note: String?
@@ -21,12 +25,12 @@ struct EffectsPanel: View {
         let run: () -> String?              // devuelve un aviso (éxito o motivo de no aplicar)
     }
 
-    private static let groupOrder = ["Shapes", "Text", "Particles", "Transitions", "Stylize", "Blur & Sharpen", "Light & Glow", "Distort", "Retro", "Color", "Looks", "Adjust"]
     private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
 
     var body: some View {
-        let all = items
-        let shown = all.filter { item in
+        let groups = tab.panelGroups
+        let shown = items.filter { item in
+            guard groups.contains(item.group) else { return false }
             if !query.isEmpty { return item.name.localizedCaseInsensitiveContains(query) || item.blurb.localizedCaseInsensitiveContains(query) }
             return filter == "All" || item.group == filter
         }
@@ -37,7 +41,7 @@ struct EffectsPanel: View {
             ScrollView {
                 Color.clear.frame(height: 0).id("fx-top")
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(Self.groupOrder, id: \.self) { group in
+                    ForEach(groups, id: \.self) { group in
                         let rows = shown.filter { $0.group == group }
                         if !rows.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -61,11 +65,15 @@ struct EffectsPanel: View {
             .onAppear { DispatchQueue.main.async { proxy.scrollTo("fx-top", anchor: .top) } }
             .onChange(of: filter) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
             .onChange(of: query) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
+            // MOGA: al cambiar de pestaña, la lista es otra: arriba del todo, no donde se quedó la anterior.
+            .onChange(of: tab) { _, _ in DispatchQueue.main.async { proxy.scrollTo("fx-top", anchor: .top) } }
             }
             Hairline()
             footer
         }
         .background(Theme.panel)
+        // MOGA: al cambiar de pestaña, el filtro de grupo puede no existir en la nueva.
+        .onChange(of: tab) { _, _ in filter = "All" }
     }
 
     // MARK: - Piezas
@@ -73,7 +81,7 @@ struct EffectsPanel: View {
     private var search: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.textDim)
-            TextField("Search effects", text: $query)
+            TextField(tab.panelSearch, text: $query)
                 .textFieldStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.text)
             if !query.isEmpty {
                 Button { query = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)) }
@@ -88,7 +96,7 @@ struct EffectsPanel: View {
     private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
-                ForEach(["All"] + Self.groupOrder, id: \.self) { name in
+                ForEach(["All"] + tab.panelGroups, id: \.self) { name in
                     let on = filter == name && query.isEmpty
                     Button { filter = name; query = "" } label: {
                         Text(name)
@@ -460,30 +468,70 @@ private struct EffectCard: View {
     }
 }
 
-/// MOGA: pestañas de la columna izquierda: Media y Effects.
+/// MOGA: pestañas de la columna izquierda: Media, Effects, Texto y formas, y Color.
 struct LeftPanelTabs: View {
     @ObservedObject var layout: PanelLayout
     var body: some View {
-        HStack(spacing: 0) {
-            tab("MEDIA", .media)
-            tab("EFFECTS", .effects)
-            Spacer()
+        // MOGA: con cuatro pestañas, la columna estrecha las deja con scroll en vez de cortarlas.
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                tab(.media)
+                tab(.effects)
+                tab(.textShape)
+                tab(.color)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
         }
-        .padding(.horizontal, 10)
         .frame(height: 28)
         .background(Theme.panel)
     }
 
-    private func tab(_ title: String, _ value: PanelLayout.LeftTab) -> some View {
+    private func tab(_ value: PanelLayout.LeftTab) -> some View {
         let on = layout.leftTab == value
         return Button { layout.leftTab = value } label: {
-            Text(title)
-                .font(Theme.label()).kerning(1.4)
+            Text(value.panelTitle)
+                .font(Theme.label(9)).kerning(1)
                 .foregroundStyle(on ? Theme.text : Theme.textDim)
-                .padding(.horizontal, 8).frame(height: 28)
+                .padding(.horizontal, 6).frame(height: 28)
                 .overlay(alignment: .bottom) { Rectangle().fill(on ? Theme.accent : .clear).frame(height: 2) }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// MOGA: lo que lleva cada pestaña de la columna izquierda. El panel de herramientas va en tres:
+/// la de efectos (efectos y distorsión), la de texto y formas, y la de color (estilo, color, looks y
+/// ajustes). Lo que no está en ninguna de las tres se queda en la de efectos.
+extension PanelLayout.LeftTab {
+    var panelTitle: String {
+        switch self {
+        case .media: "MEDIA"
+        case .effects: "EFFECTS"
+        case .textShape: "TEXTO & SHAPES"
+        case .color: "COLOR"
+        }
+    }
+
+    /// Los grupos del panel de herramientas que lleva esta pestaña, en el orden en que se ven.
+    var panelGroups: [String] {
+        switch self {
+        case .media: []
+        case .effects: ["Blur & Sharpen", "Light & Glow", "Distort", "Retro", "Transitions", "Particles"]
+        case .textShape: ["Shapes", "Text"]
+        case .color: ["Stylize", "Color", "Looks", "Adjust"]
+        }
+    }
+
+    /// Lo que se busca en esta pestaña.
+    var panelSearch: String {
+        switch self {
+        case .media: "Search media"
+        case .effects: "Search effects"
+        case .textShape: "Search shapes and text"
+        case .color: "Search color and adjustments"
+        }
     }
 }

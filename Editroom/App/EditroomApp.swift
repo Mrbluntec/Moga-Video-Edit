@@ -357,6 +357,13 @@ struct EditroomApp: App {
                 Toggle("Effects", isOn: Binding(
                     get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .effects },
                     set: { on in PanelLayout.shared.leftTab = .effects; PanelLayout.shared.showLibrary = on }))
+                // MOGA: el panel de herramientas va en tres pestañas (efectos, texto y formas, y color).
+                Toggle("Text & Shapes", isOn: Binding(
+                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .textShape },
+                    set: { on in PanelLayout.shared.leftTab = .textShape; PanelLayout.shared.showLibrary = on }))
+                Toggle("Color", isOn: Binding(
+                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .color },
+                    set: { on in PanelLayout.shared.leftTab = .color; PanelLayout.shared.showLibrary = on }))
                 Toggle("Inspector", isOn: Binding(
                     get: { PanelLayout.shared.showInspector },
                     set: { PanelLayout.shared.showInspector = $0 }))

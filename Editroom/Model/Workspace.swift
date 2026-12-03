@@ -170,7 +170,8 @@ final class PanelLayout: ObservableObject {
     static let shared = PanelLayout()
     @Published var libraryWidth: CGFloat = 252
     /// MOGA: qué se ve en la columna izquierda y qué paneles están a la vista (menú Window).
-    enum LeftTab: String { case media, effects }
+    /// Las tres del panel de herramientas van separadas: la de efectos, la de texto y formas, y la de color.
+    enum LeftTab: String { case media, effects, textShape, color }
     @Published var leftTab = LeftTab(rawValue: UserDefaults.standard.string(forKey: "moga.leftTab") ?? "") ?? .media {
         didSet { UserDefaults.standard.set(leftTab.rawValue, forKey: "moga.leftTab") }
     }
