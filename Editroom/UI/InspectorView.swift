@@ -474,6 +474,7 @@ struct InspectorView: View {
             if movable.count == 1, movable[0].kind == .video { trackSection(movable[0]) }
             blendSection(movable)
             layer3DSection(movable)
+            matteSection(movable)
         } else if visual.count == 1, visual[0].kind == .text {
             textTransformSection(visual[0])
             // MOGA: un titulo tambien lleva claves (las escribe el estabilizador).
@@ -1294,6 +1295,70 @@ struct InspectorView: View {
     }
 
     /// Emparentar una capa (o dejarla sin padre). Una capa con padre vive en el espacio 3D.
+    /// MOGA: el mate de seguimiento (como en After Effects): otro clip, en una pista de detrás, decide
+    /// qué parte de esta se ve con su alfa o su luminancia.
+    @ViewBuilder private func matteSection(_ clips: [Clip]) -> some View {
+        let c = clips.first
+        let marcada = clips.contains { $0.matteClipID != nil }
+        InspectorSection("Matte", collapsedByDefault: true, marked: marcada) {
+            if let c {
+                let candidatos = matteCandidates(c)
+                let elegido = c.matteClipID.flatMap { model.project.clip($0) }
+                titleRow("Matte", icon: "square.on.square.dashed") {
+                    Menu {
+                        Button("None") { setMatte(c.id, nil, nil) }
+                        ForEach(candidatos) { o in
+                            Button(model.project.name(of: o)) { setMatte(c.id, o.id, c.matteMode ?? .alpha) }
+                        }
+                    } label: {
+                        Text(elegido.map { model.project.name(of: $0) } ?? "None")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                }
+                if c.matteClipID != nil {
+                    // MOGA: el mate puede recortar por su alfa o por su luminancia (y al reves).
+                    HStack {
+                        Text("By")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.textFaint)
+                        Picker("", selection: Binding(get: { c.matteMode ?? .alpha },
+                                                     set: { m in setMatte(c.id, c.matteClipID, m) })) {
+                            ForEach(MatteMode.allCases.filter { $0 != .none }, id: \.self) { m in
+                                Text(m.label).tag(m)
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.menu).controlSize(.mini)
+                    }
+                }
+            }
+        }
+    }
+
+    /// MOGA: los clips que pueden ser mate de este: los de las pistas de detrás (V1 es la de atrás;
+    /// V2 y las de arriba, delante), que se dibujan antes y por tanto quedan detrás.
+    private func matteCandidates(_ c: Clip) -> [Clip] {
+        let p = model.project
+        guard let mia = p.videoTracks.firstIndex(where: { $0.id == c.trackID }) else { return [] }
+        var out: [Clip] = []
+        for (i, t) in p.videoTracks.enumerated() where i < mia {
+            for otro in p.clips where otro.trackID == t.id && otro.kind != .audio && otro.kind != .text {
+                out.append(otro)
+            }
+        }
+        return out
+    }
+
+    private func setMatte(_ id: UUID, _ mate: UUID?, _ modo: MatteMode?) {
+        model.mutate { q in
+            guard let i = q.index(of: id) else { return }
+            q.clips[i].matteClipID = mate
+            q.clips[i].matteMode = mate == nil ? nil : (modo ?? .alpha)
+        }
+    }
+
     private func setParent(_ id: UUID, _ padre: UUID?) {
         model.mutate { q in
             guard let i = q.index(of: id) else { return }

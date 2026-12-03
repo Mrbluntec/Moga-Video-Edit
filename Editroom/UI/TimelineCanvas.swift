@@ -2175,6 +2175,8 @@ final class TimelineCanvas: NSView {
                 }
             }()
             if c.isFreeze { label += "   Freeze" } else if abs(c.speed - 1) > 0.001 { label += "   \(Int((c.speed * 100).rounded()))%" }
+            // MOGA: el clip que tiene mate lo dice en su rotulo (como los demas avisos del clip).
+            if c.matteClipID != nil { label += "   Matte" }
             if c.isReversed { label += "   Reversed" }
             if c.kind == .audio, abs(c.gainDB) > 0.05 { label += "   " + formatDB(c.gainDB) }
             var lx = max(r.minX, 0) + 8

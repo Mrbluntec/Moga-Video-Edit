@@ -77,11 +77,23 @@ struct RenderLayer {
     let scrub: ScrubSource?
     /// True when the fitted source fills the entire canvas with no transparent edges (enables opaque occlusion culling).
     let fillsCanvas: Bool
+    /// MOGA: el clip al que pertenece esta capa (para encontrar su mate).
+    let clipID: UUID
+    /// MOGA: si esta capa es el mate de otra, su imagen no se dibuja: sólo enmascara.
+    let isMatte: Bool
+    /// MOGA: el clip cuyo alfa (o luminancia) recorta esta capa.
+    let matteClipID: UUID?
+    /// MOGA: cómo se usa el mate.
+    let matteMode: MatteMode?
 
     init(clip: Clip, ancestors: [ParentChain.Node] = [], source: Source, cube: Data? = nil, color: SourceColor = .standard,
-         plan: TransitionPlan = TransitionPlan(), scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
+         plan: TransitionPlan = TransitionPlan(), scrub: ScrubSource? = nil, fillsCanvas: Bool = false, isMatte: Bool = false) {
         self.scrub = scrub
         self.fillsCanvas = fillsCanvas
+        clipID = clip.id
+        self.isMatte = isMatte
+        matteClipID = clip.matteClipID
+        matteMode = clip.matteMode
         self.ancestors = ancestors
         self.cube = cube
         self.color = color
@@ -354,6 +366,48 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
     /// layer's own frame, as it comes from the file (the player's decoded frame, or a scrub frame).
     /// MOGA: la des-proyeccion del plano Z=0 a traves de la camara: ese plano se ve como una semejanza (una
     /// escala y un giro alrededor del eje de la camara), asi que se deshace con una transformacion afin.
+    /// MOGA: la capa recortada por su mate (como en `matte_composite.frag` de Deathcore): el mate
+    /// aporta su alfa o su luminancia, y la capa sale con esa cobertura. El mate va premultiplicado,
+    /// asi que su alfa es su alfa y su luminancia es la de sus pixeles.
+    static func applyMatte(_ image: CIImage, _ mate: CIImage, mode: MatteMode) -> CIImage {
+        // La mascara es un blanco premultiplicado con alfa = la cobertura: al multiplicar, la capa
+        // sale con ese alfa (su color y su transparencia).
+        let mask: CIImage
+        switch mode {
+        case .luma:
+            let w = CIVector(x: 0.2126, y: 0.587, z: 0.114, w: 0)
+            mask = mate.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": w, "inputGVector": w, "inputBVector": w, "inputAVector": w,
+            ])
+        case .lumaInverted:
+            let w = CIVector(x: -0.2126, y: -0.587, z: -0.114, w: 0)
+            mask = mate.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": w, "inputGVector": w, "inputBVector": w, "inputAVector": w,
+                "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+        case .alphaInverted:
+            mask = mate.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                "inputGVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+        default:
+            mask = mate.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            ])
+        }
+        let acotada = mask.applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+        ])
+        return image.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: acotada])
+    }
+
     static func unproject(_ image: CIImage, cam: Camera3DData, canvas: CGSize) -> CIImage {
         let hh = max(1, canvas.height / 2)
         let fov = min(max(cam.fov, 5), 160)
@@ -396,8 +450,13 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 break
             }
         }
+        // MOGA: si hay mates, no se puede descartar lo de debajo: la imagen del mate puede estar
+        // entre las capas que se quitan.
+        if active.contains(where: { $0.layer.isMatte }) { startAt = 0 }
 
         var out: CIImage?
+        // MOGA: las imagenes de los mates, por clip.
+        var matteImages: [UUID: CIImage] = [:]
         for i in startAt..<active.count {
             let index = active[i].index
             let layer = active[i].layer
@@ -543,6 +602,16 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 image = image.applyingFilter("CIColorMatrix", parameters: [
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity),
                 ])
+            }
+            // MOGA: un mate no se dibuja: su imagen es la máscara de la capa que lo usa (como en
+            // `matte_composite.frag` de Deathcore). Va en una pista de detrás, así que ya está
+            // dibujado cuando llega aquí.
+            if layer.isMatte {
+                matteImages[layer.clipID] = image
+                continue
+            }
+            if let mateID = layer.matteClipID, let mate = matteImages[mateID] {
+                image = TimelineCompositor.applyMatte(image, mate, mode: layer.matteMode ?? .alpha)
             }
             if let base = out {
                 if let f = layer.blend?.filter {

@@ -120,6 +120,13 @@ enum MCPTools {
             tool("list_looks", "List looks", "The built-in looks for set_grade.", readOnly: true),
             tool("set_audio", "Set level and fades", "A clip's sound level, and its fades: a sound clip's fade its sound, a video, photo, title or solid's fade its picture (in from black, out to black).", ["clip_id": str("A clip's id."), "gain_db": num("Sound level in dB, -60...12."), "fade_in": num("Seconds."), "fade_out": num("Seconds.")], required: ["clip_id"]),
             tool("set_transition", "Set transition", "A transition into a clip from the clip that ends where it starts on the same track. The kind is any of the transitions in list_transitions (the names Deathcore uses work too: diagonal_wipe, cross_zoom, blinds_v…).", ["clip_id": str("The later clip's id."), "kind": ["type": "string", "enum": TransitionKind.allCases.map(\.rawValue) + ["none"]], "duration": num("Seconds (default 0.5).")], required: ["clip_id", "kind"]),
+            tool("set_matte", "Set matte", "A clip's matte: another clip, on a track BEHIND this one, whose alpha (or luminance) decides what of this clip is seen. The matte clip is not drawn itself. Pass an empty matte_clip_id to take the matte off.",
+                 ["clip_id": str("The masked clip's id."),
+                  "matte_clip_id": str("The matte clip's id (empty removes it)."),
+                  "mode": str("How the matte cuts: alpha (default), alphaInverted, luma or lumaInverted.")], required: ["clip_id"]),
+            tool("make_proxies", "Make proxies", "Makes a small copy of the media (the proxy) to edit with: the editor reads the copy instead of the big file, which is what makes big footage workable. The original is untouched and is what gets exported. The proxy is made in the background with the hardware encoder.",
+                 ["asset_ids": ["type": "array", "items": ["type": "string"], "description": "The library items' ids; empty means every video in the project."],
+                  "width": num("The proxy's width in pixels (default 640).")], required: []),
             tool("add_track", "Add track", "Adds an empty track on top of the others of its kind.", ["kind": ["type": "string", "enum": ["video", "audio"]]], required: ["kind"]),
             tool("set_sequence", "Set sequence", "The frame size, frame rate and dynamic range of the cut.", ["width": ["type": "integer"], "height": ["type": "integer"], "fps": num("23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 100, 119.88 or 120."),
                  "hdr": ["type": "boolean", "description": "true: HDR (HLG): HDR footage keeps its highlights in the viewer and the export (10-bit HEVC); false: SDR (Rec.709)."]]),
@@ -537,6 +544,48 @@ enum MCPTools {
                 try await perform([.transition(c.id, t)], model, who, draft)
             }
             return json(clipsJSON([c.id], now()))
+
+        case "set_matte":
+            let c = try clipArg(args, p)
+            var mate: UUID?
+            if let s = args["matte_clip_id"] as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty {
+                guard let id = UUID(uuidString: s), let mc = p.clip(id) else {
+                    throw MCPToolError("No clip with id \(s). get_project has them.")
+                }
+                guard mc.id != c.id else { throw MCPToolError("A clip cannot be its own matte.") }
+                // El mate va en una pista de detrás: si fuese delante, taparía al clip enmascarado.
+                let miPista = p.videoTracks.firstIndex { $0.id == c.trackID }
+                let suPista = p.videoTracks.firstIndex { $0.id == mc.trackID }
+                guard let mi = miPista, let su = suPista, su < mi else {
+                    throw MCPToolError("\(p.name(of: mc)) is not on a track behind \(p.name(of: c)); the matte has to be drawn first.")
+                }
+                mate = id
+            }
+            let modo: MatteMode = {
+                guard let s = (args["mode"] as? String)?.lowercased() else { return .alpha }
+                switch s {
+                case "alphainverted", "alpha_inverted": return .alphaInverted
+                case "luma", "luminance": return .luma
+                case "lumainverted", "luma_inverted", "luminanceinverted": return .lumaInverted
+                default: return .alpha
+                }
+            }()
+            try await perform([.change(c.id, "Matte") { q in
+                if let i = q.index(of: c.id) {
+                    q.clips[i].matteClipID = mate
+                    q.clips[i].matteMode = mate == nil ? nil : modo
+                }
+            }], model, who, draft)
+            return json(clipsJSON([c.id], now()))
+
+        case "make_proxies":
+            var ids: Set<UUID>?
+            if let arr = args["asset_ids"] as? [String] {
+                ids = Set(arr.compactMap { UUID(uuidString: $0) })
+            }
+            let width = Int((args["width"] as? Double) ?? 640)
+            let n = await model.makeProxies(ids: ids, width: width)
+            return text("Made \(n) prox\(n == 1 ? "y" : "ies").")
 
         case "add_track":
             let kind: TrackKind = (args["kind"] as? String) == "audio" ? .audio : .video

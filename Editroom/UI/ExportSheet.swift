@@ -276,6 +276,22 @@ struct ExportSheet: View {
         }
     }
 
+    /// Lo que el FCPXML no puede expresar en este proyecto: se exporta lo que se puede y se avisa
+    /// de lo que no, nunca en silencio.
+    private func xmlLimitations(_ p: Project) -> String {
+        var cosas: [String] = []
+        if p.clips.contains(where: { $0.matteClipID != nil }) { cosas.append("mattes") }
+        if p.clips.contains(where: { ($0.vectorMasks?.isEmpty == false) }) { cosas.append("vector masks") }
+        if p.clips.contains(where: { $0.layer3D?.is3D == true }) { cosas.append("3D layers") }
+        if p.clips.contains(where: { $0.grade != nil }) { cosas.append("color grades") }
+        if p.clips.contains(where: { $0.voiceIsolation != nil }) { cosas.append("voice isolation") }
+        if p.clips.contains(where: { $0.ramp != nil }) { cosas.append("speed ramps") }
+        guard !cosas.isEmpty else {
+            return "Editroom-only effects (color grades, voice isolation, speed ramps) don't transfer via XML."
+        }
+        return "This project's \(cosas.joined(separator: ", ")) don't transfer via XML."
+    }
+
     private func xmlSummaryBox(for p: Project) -> some View {
         let vClips = p.clips.filter { $0.kind != .audio }.count
         let aClips = p.clips.filter { $0.kind == .audio }.count
@@ -297,7 +313,7 @@ struct ExportSheet: View {
                 xmlSummaryLine("slider.horizontal.3", "Cuts, transforms, speed, dissolves, audio levels\(markers > 0 ? ", \(markers) markers" : "")")
             }
             Spacer(minLength: 0)
-            Text("Editroom-only effects (color grades, voice isolation, speed ramps) don't transfer via XML.")
+            Text(xmlLimitations(p))
                 .font(.system(size: 10.5))
                 .foregroundStyle(SheetStyle.label.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)

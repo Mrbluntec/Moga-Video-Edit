@@ -182,6 +182,10 @@ struct Clip: Identifiable, Codable, Hashable {
     var mask: ClipMask?
     /// MOGA: máscaras vectoriales (caminos de Bézier sobre el dibujo del clip, con modos de combinación); nil: ninguna.
     var vectorMasks: [VectorMask]?
+    /// MOGA: el mate de esta capa: el clip cuyo alfa (o luminancia) decide qué parte se ve.
+    var matteClipID: UUID?
+    /// MOGA: cómo se usa ese mate (por su alfa o por su luminancia, y su inverso).
+    var matteMode: MatteMode?
     /// MOGA: lo que hace a esta capa 3D (su profundidad y su orientación en el espacio de la cámara).
     var layer3D: Layer3D?
     var greenScreen: ChromaKey?
@@ -265,6 +269,37 @@ struct Transition: Codable, Hashable {
     var kind = TransitionKind.dissolve
     /// Seconds; may be shortened to what the clips allow.
     var duration = 0.5
+}
+
+/// MOGA: el mate de seguimiento (como en After Effects): el alfa o la luminancia de otro clip decide
+/// qué parte de este se ve. Los modos son los de Deathcore (`matte_composite.frag`).
+enum MatteMode: String, Codable, Hashable, CaseIterable {
+    case none
+    case alpha
+    case alphaInverted
+    case luma
+    case lumaInverted
+
+    /// El número de Deathcore (0 = sin mate, 1 alfa, 2 alfa invertido, 3 luminancia, 4 invertida).
+    var deathcore: Int {
+        switch self {
+        case .none: return 0
+        case .alpha: return 1
+        case .alphaInverted: return 2
+        case .luma: return 3
+        case .lumaInverted: return 4
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .none: return "None"
+        case .alpha: return "Alpha"
+        case .alphaInverted: return "Alpha (inverted)"
+        case .luma: return "Luminance"
+        case .lumaInverted: return "Luminance (inverted)"
+        }
+    }
 }
 
 /// A stretch of time over which a clip is brought in or taken out by a transition.
@@ -433,6 +468,8 @@ struct MediaAsset: Identifiable, Codable, Hashable {
     var relativePath: String?
     /// Set when the original had to be converted to something AVFoundation can decode.
     var playablePath: String?
+    /// MOGA: la copia pequena que se usa para editar (el proxy). El original sigue siendo el que se exporta.
+    var proxyPath: String?
     var name: String
     var kind: MediaKind
     var duration: Double

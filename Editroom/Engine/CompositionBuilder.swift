@@ -126,6 +126,9 @@ enum CompositionBuilder {
         // exportacion): la camara y las profundidades se pasan a las unidades del lienzo.
         let unitScale = canvas.height / CGFloat(max(project.height, 1))
 
+        // MOGA: los clips que se usan como mate de otro: su imagen no se dibuja, sólo recorta.
+        let matteIDs = Set(project.clips.compactMap { $0.matteClipID })
+
         if includeVideo {
             for track in project.videoTracks where keepAllTracks || !track.hidden {
                 hasher.combine(track.id)
@@ -170,7 +173,7 @@ enum CompositionBuilder {
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
                                                   cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
-                                                  fillsCanvas: fills))
+                                                  fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
                     case .video where clip.assetID.flatMap { media.runtimes[$0] }.map { hdr ? !$0.sourceColor.isHDR : !$0.sourceColor.isStandard } == true:
                         // Read from the file as it plays, so the compositor gets the file's own pixels; no composition
                         // track needed. An SDR project: HDR and Log. An HDR project: SDR and Log.
@@ -185,7 +188,7 @@ enum CompositionBuilder {
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
                                                   cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
-                                                  fillsCanvas: fills))
+                                                  fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
                     case .video:
                         guard let id = clip.assetID, let rt = media.runtimes[id], let src = rt.videoTrack else { continue }
                         let lane = index % 2
@@ -204,7 +207,7 @@ enum CompositionBuilder {
                         let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
-                                                  fillsCanvas: fills))
+                                                  fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
                     case .image:
                         guard let cg = media.still(clip.assetID) else { continue }
                         let img = CIImage(cgImage: cg)
@@ -215,7 +218,7 @@ enum CompositionBuilder {
                                                                            ty: (frame.height - e.height * s) / 2))
                         let hasAlpha = cg.alphaInfo != .none && cg.alphaInfo != .noneSkipFirst && cg.alphaInfo != .noneSkipLast
                         let fills = !hasAlpha && e.height > 0 && canvas.height > 0 && abs((e.width / e.height) / (canvas.width / canvas.height) - 1) < 0.005
-                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: fills))
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
                     case .solid:
                         let c = clip.color
                         // MOGA: un sólido con forma se dibuja como imagen (el relleno es su color).
@@ -226,11 +229,11 @@ enum CompositionBuilder {
                             break
                         }
                         if let sh = clip.shape, let img = ShapeRenderer.image(sh, fill: c, size: canvas) {
-                            layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(img), cube: nil, plan: plan))
+                            layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(img), cube: nil, plan: plan, isMatte: matteIDs.contains(clip.id)))
                             break
                         }
                         // Solids aren't graded, like titles: their colour is what's set.
-                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan, fillsCanvas: c.a >= 0.999))
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan, fillsCanvas: c.a >= 0.999, isMatte: matteIDs.contains(clip.id)))
                     case .text:
                         guard let img = TextRenderer.image(clip.text, renderSize: canvas) else { continue }
                         // Titles aren't graded (one from before keeps its grade saved, but it isn't drawn), nor are solids.
