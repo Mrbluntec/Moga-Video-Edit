@@ -10,6 +10,34 @@ Because it's open source, you can download the Xcode project and add, remove, or
 
 ![Editroom](docs/screenshot.webp)
 
+## Moga Video Edit (copia de trabajo de la agencia)
+
+Esta copia del upstream es **Moga Video Edit**, la versión que usa la agencia MogaGod. No
+es un fork público: es una copia de trabajo con historial completo, sobre la rama `moga`.
+
+Lo que añade sobre Editroom 1.2.2:
+
+- **Marca y tema:** nombre, identificador, icono y logo propios, con el tema `moga`
+  (morado `#4E2178` y lima `#9AC31C`) como predeterminado.
+- **3D de verdad:** cámara en perspectiva con punto de interés, capas en el espacio con
+  profundidad, giros y pivote, **luces 3D** (difuso de Lambert y brillo de Blinn-Phong),
+  **profundidad de campo** y **emparentado** (la columna "Parent": una capa hereda de su
+  padre la posición, la escala, el giro y la profundidad, en cadena de cualquier largo).
+- **Estabilizador planar** con detección de cortes, **rotoscopia** (una máscara que
+  persigue al punto seguido) y el **tracker de un punto** con sus propias herramientas.
+- **Máscaras vectoriales** de Bézier con los modos de After Effects (sumar, restar,
+  intersecar, diferencia), difuminado, engorde y desplazamiento.
+- **Efectos, keyframes, formas, texto animado y partículas**, con un catálogo de 23
+  efectos que se extiende desde una sola entrada.
+- **Línea de tiempo accesible**: cada clip es un elemento del lector de pantalla con su
+  nombre, su pista y sus tiempos, y se recorre con Tab.
+- **52 herramientas MCP** para que un agente monte la línea de tiempo, mida fotogramas y
+  exporte sin tocar la interfaz.
+
+Documentación: [`PROJECT_MAP.md`](PROJECT_MAP.md) (arquitectura, tokens, módulo por
+módulo y checkpoint) y [`MOGA-CHANGES.md`](MOGA-CHANGES.md) (estado del fork, trampas y
+lo que queda). La licencia MIT del upstream se conserva.
+
 ## Installation
 
 Download the latest release from [GitHub Releases](https://github.com/robbietilton/Editroom/releases/latest), open the DMG and drag Editroom to Applications. Editroom checks for updates itself (Editroom › Check for Updates…).

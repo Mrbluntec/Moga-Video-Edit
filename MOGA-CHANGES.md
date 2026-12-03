@@ -8,9 +8,9 @@ es una copia de trabajo con historial completo, lista para modificarse.
 | Upstream | https://github.com/robbietilton/Editroom |
 | Commit fijado | `e921fc7` — *Publish update feed for Editroom 1.2.2* (2026-11-30) |
 | Versión | 1.2.2 (build 23) |
-| Historial | 507 commits |
 | Licencia | MIT — © 2026 Wonder Assembly LLC |
-| Rama de trabajo | `moga` (creada sobre `main`, sin cambios aplicados todavía) |
+| Rama de trabajo | `moga` — 13 commits por delante de `origin/main`, que está 17 por detrás |
+| Toolchain | Xcode 27.2 (build 27B52) · Swift 5 · SwiftUI + AppKit |
 
 La licencia MIT permite modificar y redistribuir. Obligación única: conservar el aviso
 de copyright y la licencia en las copias que se distribuyan. Para uso interno no hay
@@ -18,90 +18,86 @@ obligación de publicar nada.
 
 ---
 
-## Estado actual: no compila en esta máquina
+## Estado real (2026-12-02)
 
-`xcodebuild` no existe. Solo están las Command Line Tools:
+**Compila, corre y responde.** El fork ya no es un plan:
 
-```
-xcode-select -p  →  /Library/Developer/CommandLineTools
-```
+- `xcodebuild` funciona (Xcode 27.2 instalado con licencia aceptada).
+- La app arranca, y su servidor MCP expone **52 herramientas** en `127.0.0.1:47920`.
+  Un agente puede montar la línea de tiempo, medir fotogramas y exportar sin tocar la interfaz.
+- Todo lo portado de Deathcore está **verificado por píxeles dentro de la app**, no por
+  compilación. El detalle de cada pieza —qué se vio y qué no— está en `PROJECT_MAP.md`.
 
-Editar y compilar exige **Xcode 26** (App Store, ~15 GB). Sin él, el repositorio es
-solo lectura de código: se puede estudiar, no reconstruir.
+### Lo que lleva este fork, commit a commit
 
----
+| Commit | Qué trae |
+|---|---|
+| `670bb0d` | El mapa de divergencia con el upstream y el parche obligatorio de Sparkle |
+| `ea75e6c` | **Moga Video Edit**: marca (nombre, id, icono, logo), tema `moga`, exportación Lottie y el arreglo de compilación |
+| `fa3e3d8` | `PROJECT_MAP.md`: arquitectura, tokens y checkpoint |
+| `0e840bd` | De Deathcore: efectos genéricos (23), keyframes, 17 modos de fusión, formas, texto animado, partículas y el tracker de un punto |
+| `d862b34` | El estabilizador planar, con detección de cortes y sus herramientas MCP |
+| `9288c19` | Las máscaras vectoriales |
+| `503faf3` | El 3D: matrices, quaterniones, cámara en perspectiva y capa en el espacio; y los huecos de la auditoría de interfaz |
+| `4cbe76c` | Línea de tiempo accesible y navegable con teclado; el panel al día |
+| `e3e954a` | La proyección 3D a mano (el filtro de Core Image no sirve) y la profundidad de campo |
+| `08bbb49` | Las luces 3D y la rotoscopia, con herramientas propias del tracker |
+| `5212ecd` | La fusión 3D en el espacio de la cámara, y el Deshacer que nombra la acción |
+| `df3f5e1` | El menú llama *Vector Masks* a la sección |
+| `6d383ff` | **El emparentado 3D** (la columna "Parent"), con cadena de cualquier largo; y de paso el fallo del giro en grados |
 
-## Trampa previa a cualquier compilación: Sparkle
+### La trampa de Sparkle (sigue viva, ya neutralizada)
 
-La app se auto-actualiza contra el feed del autor:
+La app se auto-actualizaba contra el feed del autor:
 
 ```
 Info.plist         SUFeedURL = .../robbietilton/Editroom/main/appcast.xml
                    SUEnableAutomaticChecks = true
                    SUPublicEDKey = vbFPYYiK4V1vHIpbrWv3a1N7qQwOQVRpeqEuWGmh9QA=
 EditroomApp.swift:83    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
-EditroomApp.swift:245   Button("Check for Updates…") { Updates.shared.check() }
+EditroomApp.swift:245   Button("Check for Updates…") { Updates.check() }
 ```
 
 Una compilación propia **sería sustituida por la oficial** en el primer arranque: la
-firma del autor es válida para Sparkle. Hay que neutralizarlo antes de construir.
-
-**Parche mínimo (una línea).** En `Editroom/App/EditroomApp.swift`, eliminar la llamada
-de la línea 83:
-
-```swift
-// antes
-DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
-// después: nada. El menú «Check for Updates…» queda inerte (updater == nil).
-```
-
-Comprobación de que no hay otra vía: `Updates.active` ya excluye los arranques con
-cualquier argumento que empiece por `--`, así que lanzar la app como `Editroom --moga`
-también evita el updater sin tocar código. Sirve de plan B, pero no cubre el doble clic.
+firma del autor es válida para Sparkle. En este fork ya está neutralizado por las tres
+vías (`SUEnableAutomaticChecks=false`, sin `Updates.shared.start()`, sin el menú), pero
+**si se pierde en un rebase del upstream, hay que reaplicarlo**: es el único cambio
+crítico.
 
 Alternativa si algún día queremos actualizaciones propias: generar un par de claves
 Sparkle, sustituir `SUPublicEDKey` y `SUFeedURL`, y publicar nuestro `appcast.xml`.
-No hace falta para uso interno.
 
----
+### Otra trampa: la app en marcha puede ser una imagen vieja
 
-## Plan de cambios, por orden de retorno
-
-**Nivel 0 — sin compilar.** Presets de export, LUTs de marca, proyecto-plantilla,
-atajos. Vive fuera del repo (`ai-agency-core/integrations/editroom/`), no aquí.
-
-**Nivel 1 — envoltorio MCP.** No toca este repositorio. Un servidor Node que se pone
-delante de las 44 herramientas de Editroom y añade verbos de la casa. Inmune a las
-actualizaciones del autor. **Es la vía recomendada.**
-
-**Nivel 2 — cambios en el editor.** Solo si se instala Xcode. Candidatos, por coste
-creciente:
-
-1. Neutralizar Sparkle (línea 83). *Obligatorio antes de cualquier build.*
-2. `CFBundleIdentifier` y nombre propios, para que la app de la agencia no colisione
-   con la oficial instalada en `/Applications`.
-3. UI en español. **Caro**: la app no tiene un solo `.lproj`; las cadenas están
-   incrustadas en 86 archivos Swift. No es una traducción, es una refactorización.
-4. Herramientas MCP propias dentro de `Editroom/MCP/MCPTools.swift` (114 KB, un solo
-   archivo). Aditivo y de bajo riesgo, pero obliga a mantener el fork.
-
-Nota de tamaño: ≈2,2 MB de Swift en 86 archivos, y cinco archivos concentran el 40 %
-del código (`SelfTest` 240 KB, `InspectorView` 187 KB, `EditorModel` 166 KB,
-`TimelineCanvas` 119 KB, `MCPTools` 114 KB). Personalizable en los bordes, caro en el núcleo.
-
----
-
-## Compilar (cuando haya Xcode)
+El binario en ejecución y el del disco no son siempre el mismo (un relink no reinicia la
+app). Antes de dar por buena una prueba, compara la fecha del proceso con la del binario:
 
 ```bash
-cd ~/Antigravity/Editroom
-xcodebuild -project Editroom.xcodeproj -scheme Editroom -configuration Release \
-           -derivedDataPath build CODE_SIGN_IDENTITY="-" build
-open build/Build/Products/Release/Editroom.app
+ps -o lstart -p $(pgrep -f "Moga Video Edit")
+ls -l "build/Debug/Moga Video Edit.app/Contents/MacOS/Editroom"
 ```
 
-Firma ad-hoc (`-`) suficiente para uso local. Para distribuir haría falta Developer ID
-y notarización, como en `scripts/release.sh`.
+Si el proceso es más viejo que el binario, hay que firmarlo (`codesign`), matarlo y
+volver a abrirlo; si no, se estaría probando el código anterior.
+
+---
+
+## Compilar
+
+```bash
+cd ~/antigravity/Editroom
+xcodebuild -project Editroom.xcodeproj -target Editroom -configuration Debug \
+           CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=NO build
+codesign --force --deep -s - "build/Debug/Moga Video Edit.app"
+open "build/Debug/Moga Video Edit.app"
+```
+
+El target (`-target Editroom`) deja la app en `build/Debug/`. La variante por *scheme*
+(`-scheme Editroom -derivedDataPath build`) deja la salida en `build/Build/Products/Debug/`
+— son dos rutas distintas y confundirlas hace perder media hora.
+
+El servidor MCP levanta con la app: `MCPServer.port` = 47920 en `127.0.0.1`.
+`Editroom --mcp` es un puente por stdio que le pasa.
 
 ---
 
@@ -113,5 +109,24 @@ git log --oneline moga..origin/main        # qué hay nuevo
 git rebase origin/main                     # o merge, según el caso
 ```
 
-Si el parche de Sparkle se pierde en el rebase, reaplicarlo (línea 83). Es el único
-cambio crítico.
+**Va a chocar.** Upstream toca `UI/TimelineCanvas.swift`, `Model/EditorModel.swift` y
+`project.pbxproj`, y las dos primeras son zonas donde MOGA también cambió. El parche de
+Sparkle sí aguanta.
+
+---
+
+## Lo que queda (honestamente)
+
+- **La interfaz nueva no se ha visto en pantalla.** En esta máquina `screencapture` no
+  tiene permiso y el escritorio está tapado: la fila *Parent*, la sección 3D, la de
+  cámara, los botones del tracker y el arrastre de vértices sólo están verificados por
+  compilación y por la misma lógica respondiendo por MCP.
+- **No hay suite de pruebas**: un solo target, ningún XCTest. Las comprobaciones son
+  bancos sueltos en `/tmp`, no tests que se ejecuten.
+- **No se ha probado exportar** con los sistemas nuevos (3D, máscaras vectoriales,
+  estabilizador). La proyección 3D va por CPU: en el visor (640×360) no se nota, pero en
+  una exportación 4K con capas 3D irá lenta.
+- **El tracker de un punto** sigue sin cubrir: rotación y escala del objetivo, recorte
+  automático al estabilizar.
+- **El rebase con el upstream** está pendiente, y con él la decisión de qué hacer con
+  los 17 commits que tiene detrás.
