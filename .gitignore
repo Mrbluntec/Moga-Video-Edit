@@ -16,3 +16,6 @@ claude_desktop_config.json
 *.key
 secrets*
 dist/
+
+# Metadatos AppleDouble que crea macOS al escribir en el volumen externo
+._*

@@ -61,7 +61,7 @@ enum FXLibrary {
 
     // MARK: - Ayudas
 
-    private static func short(_ box: CGRect) -> Double { Double(min(box.width, box.height)) }
+    static func short(_ box: CGRect) -> Double { Double(min(box.width, box.height)) }
     private static func mid(_ box: CGRect) -> CIVector { CIVector(x: box.midX, y: box.midY) }
     private static func gray(_ g: Double) -> CIColor { CIColor(red: g, green: g, blue: g) }
 
@@ -110,7 +110,11 @@ enum FXLibrary {
 
     // MARK: - Catálogo
 
-    static let all: [FXDef] = [
+    /// Los portados en la primera tanda, más los de `FXLibraryDeathcore` (la segunda tanda, con la matemática de
+    /// los shaders de Deathcore). El catálogo entero se lee desde un solo sitio, así que añadir una entrada lo
+    /// ofrece el panel Effects, el Inspector y el MCP.
+    static let all: [FXDef] = core + FXLibraryDeathcore.defs
+    static let core: [FXDef] = [
         // ---- Blur & Sharpen
         FXDef(kind: "gaussianBlur", name: "Gaussian Blur", category: .blur, symbol: "aqi.medium", blurb: "Soft, even blur.",
               params: [FXParam(key: "radius", label: "Radius", range: 0...100, def: 20)],
@@ -401,6 +405,6 @@ enum FXLibrary {
     ]
 }
 
-private extension Double {
+extension Double {
     var clamped01x100: Double { min(100, max(0, self)) }
 }
