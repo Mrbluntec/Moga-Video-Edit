@@ -372,12 +372,9 @@ private enum Thumbs {
             return sample.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: 0.3, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.3, z: 0, w: 0),
                 "inputBVector": CIVector(x: 0, y: 0, z: 0.3, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)])
-        case .wipe:
-            return sample.cropped(to: CGRect(x: 0, y: 0, width: box.width * 0.5, height: box.height)).composited(over: back)
-        case .linearWipe:
-            return TransitionMasks.linearWipe(sample, progress: 0.5).composited(over: back)
-        case .blinds:
-            return TransitionMasks.blinds(sample, progress: 0.5, width: 0.2).composited(over: back)
+        default:
+            // MOGA: el resto del juego de Deathcore, con su motor.
+            return TransitionFX.apply(sample, kind: kind, progress: 0.5, canvas: box.size).composited(over: back)
         }
     }
 }

@@ -261,25 +261,6 @@ extension Comparable {
     func clamped(to r: ClosedRange<Self>) -> Self { min(max(self, r.lowerBound), r.upperBound) }
 }
 
-enum TransitionKind: String, Codable, CaseIterable {
-    case dissolve, dipToBlack, wipe
-    /// MOGA: de Deathcore Studio (linear_wipe y venetian_blinds).
-    case linearWipe, blinds
-
-    var label: String {
-        switch self {
-        case .dissolve: return "Dissolve"
-        case .dipToBlack: return "Dip to Black"
-        case .wipe: return "Wipe"
-        case .linearWipe: return "Diagonal Wipe"
-        case .blinds: return "Blinds"
-        }
-    }
-
-    /// Las que descubren la imagen con una máscara en vez de subir la opacidad.
-    var revealsByMask: Bool { self == .wipe || self == .linearWipe || self == .blinds }
-}
-
 struct Transition: Codable, Hashable {
     var kind = TransitionKind.dissolve
     /// Seconds; may be shortened to what the clips allow.

@@ -121,7 +121,7 @@ struct RenderLayer {
         let ft = min(max(t, fadeStart), fadeEnd)
         if fadeIn > 0 { o = min(o, inCurve.apply((ft - fadeStart) / fadeIn)) }
         if fadeOut > 0 { o = min(o, outCurve.apply((fadeEnd - ft) / fadeOut)) }
-        if let r = reveal, !r.kind.revealsByMask { o *= r.progress(t) }
+        if let r = reveal, r.kind.fadesByOpacity { o *= r.progress(t) }
         if let c = conceal { o *= 1 - c.progress(t) }
         if let k = anim?.value(.opacity, at: ft - fadeStart) { o *= min(max(k, 0), 1) }
         return max(0, min(1, o))
@@ -155,17 +155,17 @@ struct RenderLayer {
         }
     }
 
-    /// For a wipe in progress, how much of the picture (from the left) is showing.
-    func wipe(at t: Double) -> Double? {
-        guard let r = reveal, r.kind.revealsByMask, t < r.end else { return nil }
-        let p = r.progress(t)
-        return p * p * (3 - 2 * p)
+    /// How far the transition that brings this clip in has got, from 0 to 1. The transitions that come in
+    /// by fading up have no picture of their own: they fade with the layer's opacity.
+    func transition(at t: Double) -> Double? {
+        guard let r = reveal, !r.kind.fadesByOpacity, t < r.end else { return nil }
+        return r.progress(t)
     }
 
     /// True when this layer is 100% opaque and covers every pixel of `canvas` at time `t`,
     /// allowing the compositor to skip decoding and rendering all layers underneath it.
     func occludesCanvas(at t: Double, opacity: Double) -> Bool {
-        guard fillsCanvas, opacity >= 0.999, blend == nil, mask == nil, vectorMasks == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil,
+        guard fillsCanvas, opacity >= 0.999, blend == nil, mask == nil, vectorMasks == nil, greenScreen == nil, dropShadow == nil, transition(at: t) == nil,
               abs(rotation(at: t)) < 1e-6 else {
             return false
         }
@@ -450,12 +450,10 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             // MOGA: efectos espaciales sobre la imagen propia del clip, antes de Transform (viajan con él).
             if let fx = layer.stylize { image = StylizeEffects.apply(image, fx, time: t) }
             if let list = layer.fxList(at: t) { image = FXLibrary.apply(list, to: image, time: t) }
-            if let w = layer.wipe(at: t) {
-                switch layer.reveal?.kind {
-                case .linearWipe: image = TransitionMasks.linearWipe(image, progress: w)
-                case .blinds: image = TransitionMasks.blinds(image, progress: w)
-                default: image = image.cropped(to: CGRect(x: 0, y: 0, width: size.width * w, height: size.height))
-                }
+            // MOGA: la transición que trae este clip (el juego de Deathcore): el clip entra por una forma,
+            // se mueve o se deforma, por encima del que sale.
+            if let r = layer.reveal, let w = layer.transition(at: t) {
+                image = TransitionFX.apply(image, kind: r.kind, progress: w, canvas: size)
             }
             let turn = layer.rotation(at: t)
             // MOGA: la homografia de la capa 3D (si la hay) y su imagen plana, para poder mezclarla
