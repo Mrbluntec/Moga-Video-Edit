@@ -2743,7 +2743,7 @@ private struct AddEffectButton: View {
                 // Colour above, the rest below.
                 if (grade != nil || hueSaturation != nil || levels != nil) && (mask != nil || greenScreen != nil) { Divider() }
                 if let mask { Button("Mask", action: mask) }
-                if let vectorMask { Button("Vector Mask", action: vectorMask) }
+                if let vectorMask { Button("Vector Masks", action: vectorMask) }
                 if let greenScreen { Button("Green Screen", action: greenScreen) }
                 if let stylize { Button("Stylize", action: stylize) }
                 if let dropShadow { Button("Drop Shadow", action: dropShadow) }
