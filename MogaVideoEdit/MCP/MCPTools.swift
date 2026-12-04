@@ -720,6 +720,7 @@ enum MCPTools {
         switch name {
         case "Claude": return NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1)
         case "Codex", "ChatGPT": return NSColor(srgbRed: 0.06, green: 0.64, blue: 0.50, alpha: 1)
+        case "Antigravity": return NSColor(srgbRed: 0.26, green: 0.52, blue: 0.96, alpha: 1)
         default:
             var h: UInt64 = 1469598103934665603
             for b in name.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
@@ -1318,7 +1319,21 @@ extension MCPTools {
             let q = model.project
             guard !q.clips.isEmpty else { throw MCPToolError("The timeline is empty.") }
             var s = ExportSettings()
-            if (args["format"] as? String) == "audio" { s.format = .wav }
+            if let fmt = (args["format"] as? String)?.lowercased() {
+                switch fmt {
+                case "video", "mp4": s.selectFormat(.mp4)
+                case "mov", "quicktime": s.selectFormat(.mov)
+                case "webm": s.selectFormat(.webm)
+                case "gif": s.selectFormat(.gif)
+                case "png_sequence", "png": s.selectFormat(.pngSequence)
+                case "audio", "wav": s.selectFormat(.wav)
+                case "m4a": s.selectFormat(.m4a)
+                case "mp3": s.selectFormat(.mp3)
+                case "flac": s.selectFormat(.flac)
+                case "fcpxml": s.selectFormat(.fcpxml)
+                default: throw MCPToolError("format is mp4, mov, webm, gif, png_sequence, wav, m4a, mp3, flac or fcpxml.")
+                }
+            }
             if let shape = args["shape"] as? String {
                 guard let v = ExportSettings.Shape(rawValue: shape) else { throw MCPToolError("shape is original, vertical, square or portrait.") }
                 s.shape = v
@@ -1327,7 +1342,22 @@ extension MCPTools {
                 guard (144...4320).contains(h) else { throw MCPToolError("height is 144…4320.") }
                 s.height = h
             }
-            if (args["codec"] as? String) == "hevc" { s.codec = .hevc }
+            if let c = (args["codec"] as? String)?.lowercased() {
+                switch c {
+                case "h264": s.codec = .h264
+                case "hevc", "h265": s.codec = .hevc
+                case "hevc_alpha": s.codec = .hevcAlpha; s.includeAlpha = true
+                case "prores4444", "prores_4444": s.codec = .prores4444
+                case "prores422hq", "prores_422_hq": s.codec = .prores422HQ
+                case "prores422", "prores_422": s.codec = .prores422
+                case "prores422lt", "prores_422_lt": s.codec = .prores422LT
+                case "prores422proxy", "prores_422_proxy": s.codec = .prores422Proxy
+                case "vp9": s.codec = .vp9
+                case "av1": s.codec = .av1
+                default: throw MCPToolError("Unknown codec '\(c)'.")
+                }
+            }
+            if let alpha = args["alpha"] as? Bool { s.includeAlpha = alpha }
             if (args["quality"] as? String) == "web" { s.quality = .web }
             if let a = args["include_audio"] as? Bool { s.includeAudio = a }
             if let l = double(args["loudness"]) {
@@ -1339,7 +1369,7 @@ extension MCPTools {
                 s.rangeOnly = true
             }
             s.reframe = CGPoint(x: (double(args["reframe_x"]) ?? 0.5).clamped(to: 0...1), y: (double(args["reframe_y"]) ?? 0.5).clamped(to: 0...1))
-            if s.format == .wav, !q.clips.contains(where: { $0.kind == .audio }) { throw MCPToolError("There's no sound on the timeline.") }
+            if s.format.isAudioOnly, !q.clips.contains(where: { $0.kind == .audio }) { throw MCPToolError("There's no sound on the timeline.") }
             // Where the person last exported to, else beside the project, else Movies.
             let fm = FileManager.default
             var isDir: ObjCBool = false
@@ -1351,15 +1381,16 @@ extension MCPTools {
             var base = ((args["name"] as? String) ?? q.exportName ?? model.title).trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             if base.isEmpty { base = model.title }
-            var url = folder.appendingPathComponent(base + "." + s.fileExtension)
+            let extSuffix = s.format == .pngSequence ? "" : "." + s.fileExtension
+            var url = folder.appendingPathComponent(base + extSuffix)
             var n = 2
             while fm.fileExists(atPath: url.path) || model.exports.items.contains(where: { $0.url == url }) {
-                url = folder.appendingPathComponent("\(base) \(n).\(s.fileExtension)")
+                url = folder.appendingPathComponent("\(base) \(n)\(extSuffix)")
                 n += 1
             }
             model.exports.add(project: q, media: model.media, settings: s, url: url)
             let size = s.renderSize(for: s.output(q))
-            var out: [String: Any] = ["file": url.path, "size": s.format == .wav ? "audio" : "\(Int(size.width))×\(Int(size.height))",
+            var out: [String: Any] = ["file": url.path, "size": s.format.isAudioOnly ? "audio" : "\(Int(size.width))×\(Int(size.height))",
                                       "status": "started"]
             if args["wait"] as? Bool == true {
                 let started = Date()

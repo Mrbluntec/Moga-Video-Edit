@@ -3,7 +3,7 @@ import Foundation
 
 /// The AI apps MogaVideoEdit can connect to with one click.
 enum AgentApp: String, CaseIterable, Identifiable {
-    case claude, chatgpt, claudeCode
+    case claude, chatgpt, claudeCode, antigravity
     var id: String { rawValue }
 
     var title: String {
@@ -11,6 +11,7 @@ enum AgentApp: String, CaseIterable, Identifiable {
         case .claude: "Claude"
         case .chatgpt: "ChatGPT"
         case .claudeCode: "Claude Code"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -19,6 +20,7 @@ enum AgentApp: String, CaseIterable, Identifiable {
         switch self {
         case .claude, .claudeCode: "Claude"
         case .chatgpt: "Codex"
+        case .antigravity: "Antigravity"
         }
     }
 
@@ -27,6 +29,7 @@ enum AgentApp: String, CaseIterable, Identifiable {
         case .claude: URL(string: "https://claude.ai/download")
         case .chatgpt: URL(string: "https://chatgpt.com/download")
         case .claudeCode: nil
+        case .antigravity: URL(string: "https://antigravity.google")
         }
     }
 }
@@ -62,6 +65,7 @@ final class AgentConnect: ObservableObject {
 
     static let claudeBundleID = "com.anthropic.claudefordesktop"
     static let chatgptBundleIDs = ["com.openai.codex", "com.openai.chat"]
+    static let antigravityBundleID = "com.google.antigravity"
     static let mogaVideoEditBundleID = Bundle.main.bundleIdentifier ?? "com.moga.VideoEdit"
 
     private var watch: Timer?
@@ -90,6 +94,12 @@ final class AgentConnect: ObservableObject {
         case .claudeCode:
             if claudeCodeConnected { return .connected }
             return claudeCLI == nil ? .missing : .ready
+        case .antigravity:
+            if antigravityConnected { return .connected }
+            let installed = Self.appURL(Self.antigravityBundleID) != nil
+                || geminiCLI != nil
+                || FileManager.default.fileExists(atPath: antigravityDir.path)
+            return installed ? .ready : .missing
         }
     }
 
@@ -117,6 +127,7 @@ final class AgentConnect: ObservableObject {
                     if !claudeExtensionInstalled { try connectClaude() }
                 case .chatgpt: try connectCodex()
                 case .claudeCode: try await runClaudeCLI(["mcp", "add", "--scope", "user", "--transport", "http", "mogavideoedit", MCPServer.endpoint])
+                case .antigravity: try connectAntigravity()
                 }
                 if app == .claude, openInClaude, !claudeExtensionInstalled {
                     states[app] = .waiting
@@ -140,6 +151,7 @@ final class AgentConnect: ObservableObject {
                     claudeAppOff = true
                 case .chatgpt: try disconnectCodex()
                 case .claudeCode: try await runClaudeCLI(["mcp", "remove", "--scope", "user", "mogavideoedit"])
+                case .antigravity: try disconnectAntigravity()
                 }
                 states[app] = status(of: app)
             } catch {
@@ -405,6 +417,53 @@ final class AgentConnect: ObservableObject {
 
     static func tomlString(_ s: String) -> String {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    // MARK: Antigravity / Gemini CLI
+
+    private var antigravityDir: URL { home.appendingPathComponent(".gemini/antigravity", isDirectory: true) }
+    private var antigravityConfig: URL { antigravityDir.appendingPathComponent("mcp_config.json") }
+
+    var antigravityConnected: Bool {
+        guard let data = try? Data(contentsOf: antigravityConfig),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let servers = json["mcpServers"] as? [String: Any] else { return false }
+        return servers["mogavideoedit"] != nil || servers["moga-video-edit"] != nil
+    }
+
+    private func connectAntigravity() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: antigravityDir, withIntermediateDirectories: true)
+        var root: [String: Any] = [:]
+        if let data = try? Data(contentsOf: antigravityConfig),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = existing
+        }
+        var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
+        servers.removeValue(forKey: "moga-video-edit")
+        servers["mogavideoedit"] = ["serverUrl": MCPServer.endpoint]
+        root["mcpServers"] = servers
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: antigravityConfig, options: .atomic)
+    }
+
+    private func disconnectAntigravity() throws {
+        guard let data = try? Data(contentsOf: antigravityConfig),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var servers = root["mcpServers"] as? [String: Any] else { return }
+        servers.removeValue(forKey: "mogavideoedit")
+        servers.removeValue(forKey: "moga-video-edit")
+        root["mcpServers"] = servers
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try out.write(to: antigravityConfig, options: .atomic)
+    }
+
+    /// The `gemini` CLI program used by Magic when Antigravity is selected.
+    var geminiCLI: URL? {
+        let fm = FileManager.default
+        let h = home.path
+        let known = ["/opt/homebrew/bin/gemini", "/usr/local/bin/gemini", "\(h)/.local/bin/gemini", "/usr/bin/gemini"]
+        return known.first(where: { fm.isExecutableFile(atPath: $0) }).map { URL(fileURLWithPath: $0) }
     }
 
     // MARK: Claude Code

@@ -47,16 +47,26 @@ struct MediaFolder: Identifiable, Codable, Hashable {
         return files.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    /// A file MogaVideoEdit can bring in, by its type.
+    /// A file MogaVideoEdit can bring in, by its type or extension (covers pro codecs/containers like MXF, WebM, EXR, DPX, DNxHR, CineForm, HAP, etc.).
     static func isMedia(_ url: URL) -> Bool {
-        guard let t = UTType(filenameExtension: url.pathExtension.lowercased()) else { return false }
+        let ext = url.pathExtension.lowercased()
+        if extraExtensions.contains(ext) { return true }
+        guard let t = UTType(filenameExtension: ext) else { return false }
         return types.contains { t.conforms(to: $0) }
     }
 
-    /// What MogaVideoEdit imports: anything AVFoundation reads, and formats ffmpeg converts.
+    static let extraExtensions: Set<String> = [
+        "mkv", "webm", "avi", "flv", "wmv", "mts", "m2ts", "ts", "mxf", "ogv", "ogg", "opus", "flac",
+        "3gp", "3g2", "mpg", "mpeg", "vob", "f4v", "dv", "dif", "asf", "rm", "rmvb", "ivf", "y4m",
+        "gif", "webp", "apng", "exr", "dpx", "tga", "tif", "tiff", "psd", "heic", "heif", "avif",
+        "wav", "aif", "aiff", "aifc", "caf", "mp3", "m4a", "aac", "ac3", "eac3", "dts", "wma", "alac",
+        "nut", "gxf", "lxf", "mov", "mp4", "m4v"
+    ]
+
+    /// What MogaVideoEdit imports: anything AVFoundation reads, and formats ffmpeg converts (including pro codecs & alpha).
     static let types: [UTType] = {
         var types: [UTType] = [.movie, .video, .audio, .image, .audiovisualContent]
-        for ext in ["mkv", "webm", "avi", "flv", "wmv", "mts", "m2ts", "ts", "mxf", "ogv", "ogg", "opus", "flac", "3gp", "mpg", "mpeg", "vob", "f4v"] {
+        for ext in extraExtensions.sorted() {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
         }
         return types

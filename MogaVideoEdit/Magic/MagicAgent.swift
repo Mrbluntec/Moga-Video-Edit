@@ -10,16 +10,29 @@ final class MagicAgent: ObservableObject {
     static let shared = MagicAgent()
 
     enum Kind: String, CaseIterable, Identifiable {
-        case claude, chatgpt
+        case claude, chatgpt, antigravity
         var id: String { rawValue }
-        var name: String { self == .claude ? "Claude" : "ChatGPT" }
+        var name: String {
+            switch self {
+            case .claude: "Claude"
+            case .chatgpt: "ChatGPT"
+            case .antigravity: "Antigravity"
+            }
+        }
     }
 
     /// The Magic popover's tabs: an AI, or the built-in cut on this Mac.
     enum Tab: String, CaseIterable, Identifiable {
-        case claude, chatgpt, local
+        case claude, chatgpt, antigravity, local
         var id: String { rawValue }
-        var kind: Kind? { self == .claude ? .claude : self == .chatgpt ? .chatgpt : nil }
+        var kind: Kind? {
+            switch self {
+            case .claude: .claude
+            case .chatgpt: .chatgpt
+            case .antigravity: .antigravity
+            case .local: nil
+            }
+        }
         var name: String { kind?.name ?? "Local" }
     }
 
@@ -80,12 +93,17 @@ final class MagicAgent: ObservableObject {
         switch kind {
         case .claude: return c.states[.claude] == .connected || c.states[.claudeCode] == .connected
         case .chatgpt: return c.states[.chatgpt] == .connected
+        case .antigravity: return c.states[.antigravity] == .connected
         }
     }
 
-    /// The program Magic runs is on this Mac: Claude Code, or the Codex that comes with ChatGPT.
+    /// The program Magic runs is on this Mac: Claude Code, Codex, or Gemini CLI (for Antigravity).
     func runnable(_ kind: Kind) -> Bool {
-        kind == .claude ? AgentConnect.shared.claudeCLI != nil : AgentConnect.shared.codexCLI != nil
+        switch kind {
+        case .claude: return AgentConnect.shared.claudeCLI != nil
+        case .chatgpt: return AgentConnect.shared.codexCLI != nil
+        case .antigravity: return AgentConnect.shared.geminiCLI != nil
+        }
     }
 
     /// The app (or its program) is on this Mac at all.
@@ -93,6 +111,7 @@ final class MagicAgent: ObservableObject {
         switch kind {
         case .claude: return AgentConnect.appURL(AgentConnect.claudeBundleID) != nil || AgentConnect.shared.claudeCLI != nil
         case .chatgpt: return AgentConnect.chatgptBundleIDs.contains { AgentConnect.appURL($0) != nil } || AgentConnect.shared.codexCLI != nil
+        case .antigravity: return AgentConnect.appURL(AgentConnect.antigravityBundleID) != nil || AgentConnect.shared.geminiCLI != nil
         }
     }
 
@@ -150,6 +169,12 @@ final class MagicAgent: ObservableObject {
                 return ModelOption(id: slug, name: name, efforts: efforts ?? ["low", "medium", "high", "xhigh"],
                                    defaultEffort: m?["default_reasoning_level"] as? String ?? "medium")
             }
+        case .antigravity:
+            return [
+                ModelOption(id: "", name: "Default", blurb: "Antigravity default", efforts: []),
+                ModelOption(id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", blurb: "Best edits", efforts: []),
+                ModelOption(id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", blurb: "Fast", efforts: []),
+            ]
         }
     }
 
@@ -401,7 +426,11 @@ final class MagicAgent: ObservableObject {
             log("MAGIC AI \(kind.rawValue) isn't connected")
             return
         }
-        let cli: URL? = kind == .claude ? AgentConnect.shared.claudeCLI : AgentConnect.shared.codexCLI
+        let cli: URL? = switch kind {
+        case .claude: AgentConnect.shared.claudeCLI
+        case .chatgpt: AgentConnect.shared.codexCLI
+        case .antigravity: AgentConnect.shared.geminiCLI
+        }
         guard let cli else { return }
         self.model = model
         // What they're pointing at, before Magic locks the window and clears the selection.
@@ -429,7 +458,7 @@ final class MagicAgent: ObservableObject {
             draft = d
             status = "\(kind.name) is thinking"
             // The thinking show, driven by its tool calls (see MCPHandler).
-            MagicThinking.begin(model: model, name: kind.name, color: MCPTools.color(for: kind == .claude ? "Claude" : "ChatGPT"))
+            MagicThinking.begin(model: model, name: kind.name, color: MCPTools.color(for: kind.name))
             launch(kind, cli, url: "\(endpoint)?draft=\(d.token)", brief: Self.brief(request: request, project: model.project, pointers: pointers))
         }
     }
@@ -492,6 +521,12 @@ final class MagicAgent: ObservableObject {
         case .chatgpt:
             let out = await run(cli, ["login", "status"])
             return out.localizedCaseInsensitiveContains("logged in") && !out.localizedCaseInsensitiveContains("not logged in")
+        case .antigravity:
+            let fm = FileManager.default
+            let h = fm.homeDirectoryForCurrentUser.path
+            return fm.fileExists(atPath: "\(h)/.gemini/oauth_creds.json")
+                || fm.fileExists(atPath: "\(h)/.gemini/google_accounts.json")
+                || ProcessInfo.processInfo.environment["GEMINI_API_KEY"] != nil
         }
     }
 
@@ -562,6 +597,22 @@ final class MagicAgent: ObservableObject {
             if !model(for: kind).isEmpty { p.arguments! += ["-m", model(for: kind)] }
             if !effort(for: kind).isEmpty { p.arguments! += ["-c", "model_reasoning_effort=\"\(effort(for: kind))\""] }
             p.arguments! += ["-"]
+        case .antigravity:
+            // Escribe un .gemini/settings.json aislado dentro de la carpeta de Magic apuntando al borrador MCP.
+            let geminiDir = folder.appendingPathComponent(".gemini", isDirectory: true)
+            try? fm.createDirectory(at: geminiDir, withIntermediateDirectories: true)
+            let settings: [String: Any] = [
+                "mcpServers": [
+                    "mogavideoedit": [
+                        "httpUrl": url
+                    ]
+                ]
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]) {
+                try? data.write(to: geminiDir.appendingPathComponent("settings.json"), options: .atomic)
+            }
+            p.arguments = ["-p", brief, "-o", "stream-json", "--approval-mode", "yolo"]
+            if !model(for: kind).isEmpty { p.arguments! += ["-m", model(for: kind)] }
         }
         p.environment = Self.environment
         let input = Pipe(), output = Pipe(), errors = Pipe()
@@ -612,6 +663,7 @@ final class MagicAgent: ObservableObject {
             switch kind {
             case .claude: readClaude(json)
             case .chatgpt: readCodex(json)
+            case .antigravity: readAntigravity(json)
             }
         }
     }
@@ -630,6 +682,32 @@ final class MagicAgent: ObservableObject {
             }
             if let text = content.last(where: { $0["type"] as? String == "text" })?["text"] as? String, !text.isEmpty {
                 lastMessage = text
+            }
+        default: break
+        }
+    }
+
+    private func readAntigravity(_ json: [String: Any]) {
+        switch json["type"] as? String {
+        case "tool_use":
+            if let name = json["tool_name"] as? String ?? json["name"] as? String {
+                toolCalled(name.replacingOccurrences(of: "mogavideoedit__", with: "")
+                               .replacingOccurrences(of: "mcp__mogavideoedit__", with: ""))
+            }
+        case "message":
+            if (json["role"] as? String) == "assistant", let content = json["content"] as? String, !content.isEmpty {
+                lastMessage = content
+            }
+        case "result":
+            if let stats = json["status"] as? String, stats != "success" {
+                failure = lastMessage.isEmpty ? "Antigravity stopped (\(stats))." : lastMessage
+            }
+            if let msg = json["response"] as? String, !msg.isEmpty {
+                lastMessage = msg
+            }
+        case "error":
+            if let msg = json["message"] as? String, !msg.isEmpty {
+                failure = msg
             }
         default: break
         }
@@ -723,8 +801,12 @@ final class MagicAgent: ObservableObject {
             : "Codex's sign-in on this Mac has expired. Sign in again in your browser, and Magic will try your request again."
         ask.addButton(withTitle: "Sign In")
         ask.addButton(withTitle: "Cancel")
-        guard ask.runModal() == .alertFirstButtonReturn,
-              let cli = kind == .claude ? AgentConnect.shared.claudeCLI : AgentConnect.shared.codexCLI else { return }
+        let cli: URL? = switch kind {
+        case .claude: AgentConnect.shared.claudeCLI
+        case .chatgpt: AgentConnect.shared.codexCLI
+        case .antigravity: AgentConnect.shared.geminiCLI
+        }
+        guard ask.runModal() == .alertFirstButtonReturn, let cli else { return }
         let retry = lastRun
         running = true
         stopped = false

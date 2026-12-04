@@ -604,7 +604,7 @@ private struct MagicSettings: View {
 
     /// Claude Code only when it's on this Mac.
     private var apps: [AgentApp] {
-        [.chatgpt, .claude, .claudeCode].filter { $0 != .claudeCode || connect.states[$0] != .missing }
+        [.antigravity, .chatgpt, .claude, .claudeCode].filter { $0 != .claudeCode || connect.states[$0] != .missing }
     }
 
     var body: some View {
@@ -767,6 +767,7 @@ private struct AppRow: View {
         let id: String? = switch app {
         case .claude, .claudeCode: AgentConnect.claudeBundleID
         case .chatgpt: AgentConnect.chatgptBundleIDs.first { AgentConnect.appURL($0) != nil }
+        case .antigravity: AgentConnect.antigravityBundleID
         }
         guard let id, let url = AgentConnect.appURL(id) else { return nil }
         return NSWorkspace.shared.icon(forFile: url.path)
@@ -787,6 +788,8 @@ private struct AppRow: View {
         case (.chatgpt, .connected): "Connected. ChatGPT can edit here, and Magic can use it."
         case (.claudeCode, .ready): "Adds MogaVideoEdit to Claude Code for all your projects."
         case (.claudeCode, .connected): "Connected. New Claude Code sessions can edit here."
+        case (.antigravity, .ready): "Adds MogaVideoEdit to Antigravity so it can edit here and power Magic."
+        case (.antigravity, .connected): "Connected. Antigravity can edit here, and Magic can use it."
         default: ""
         }
     }

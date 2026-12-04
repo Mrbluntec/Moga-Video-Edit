@@ -79,7 +79,7 @@ enum CompositionBuilder {
     /// each track's sound itself (AudioStream), at once.
     static func build(project: Project, media: MediaStore, renderSize: CGSize,
                       includeVideo: Bool = true, includeAudio: Bool = true, reframe: CGPoint? = nil,
-                      keepAllTracks: Bool = false, upscale: Bool = false) -> BuiltTimeline? {
+                      keepAllTracks: Bool = false, upscale: Bool = false, transparentBackground: Bool = false) -> BuiltTimeline? {
         // The sequence is laid out on `canvas`, then `offset` picks the output's window from it.
         var canvas = renderSize
         var offset = CGPoint.zero
@@ -169,7 +169,7 @@ enum CompositionBuilder {
                         shown.sourceStart = clip.sourceTime(at: shown.start)
                         hash(shown, media: media, into: &hasher)
                         let limit = Int(max(canvas.width, canvas.height).rounded())
-                        let fills = asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
+                        let fills = !rt.hasAlpha && asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
                                                   cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
@@ -184,7 +184,7 @@ enum CompositionBuilder {
                         hash(shown, media: media, into: &hasher)
                         let limit = Int(max(canvas.width, canvas.height).rounded())
                         let asset = project.asset(id)
-                        let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
+                        let fills = !rt.hasAlpha && (asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false)
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
                                                   cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
@@ -204,7 +204,7 @@ enum CompositionBuilder {
                         guard let ct = compTracks[lane], insert(shown, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
                         hash(shown, media: media, into: &hasher)
                         let asset = project.asset(id)
-                        let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
+                        let fills = !rt.hasAlpha && (asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false)
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
@@ -444,13 +444,13 @@ enum CompositionBuilder {
         }
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: canvas, offset: offset,
                                                   captions: captions, upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
-                                                  light3D: luz)
+                                                  light3D: luz, transparentBackground: transparentBackground)
         // Split instructions by active composition tracks when multiple tracks exist, so AVFoundation only
         // decodes tracks visible at the current time instead of keeping every track's decoder running.
         vc.instructions = Self.buildInstructions(range: range, layers: layers, requiredTracks: requiredTracks,
                                                  canvas: canvas, offset: offset, captions: captions,
                                                  upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
-                                                 light3D: luz, fallback: fullInstruction)
+                                                 light3D: luz, transparentBackground: transparentBackground, fallback: fullInstruction)
 
         var mix: AVMutableAudioMix?
         if !mixParams.isEmpty {
@@ -479,7 +479,7 @@ enum CompositionBuilder {
     private static func buildInstructions(range: CMTimeRange, layers: [RenderLayer], requiredTracks: [CMPersistentTrackID],
                                           canvas: CGSize, offset: CGPoint, captions: [CaptionLayer],
                                           upscale: Bool, hdr: Bool, camera3D: Camera3DData?, unitScale: Double,
-                                          light3D: Light3DData?, fallback: TimelineInstruction) -> [TimelineInstruction] {
+                                          light3D: Light3DData?, transparentBackground: Bool, fallback: TimelineInstruction) -> [TimelineInstruction] {
         guard requiredTracks.count > 1, range.duration > .zero else { return [fallback] }
         let start = range.start, end = range.end
         var cuts: [CMTime] = [start, end]
@@ -521,7 +521,7 @@ enum CompositionBuilder {
             return TimelineInstruction(timeRange: CMTimeRange(start: s.start, end: s.end), layers: subLayers,
                                        trackIDs: s.tracks, canvas: canvas, offset: offset,
                                        captions: subCaptions, upscale: upscale, hdr: hdr, camera3D: camera3D, unitScale: unitScale,
-                                       light3D: light3D)
+                                       light3D: light3D, transparentBackground: transparentBackground)
         }
     }
 

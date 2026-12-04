@@ -111,8 +111,13 @@ private struct ExportList: View {
         let s = item.settings
         let kind: String = switch s.format {
         case .wav: "WAV"
+        case .m4a: "M4A"
+        case .mp3: "MP3"
+        case .flac: "FLAC"
         case .fcpxml: "FCPXML"
-        case .mp4: "\(s.codec.rawValue) · \(Int(s.renderSize(for: item.project).height))p"
+        case .gif: "GIF · \(Int(s.renderSize(for: item.project).height))p"
+        case .pngSequence: "PNG Seq · \(Int(s.renderSize(for: item.project).height))p"
+        case .mp4, .mov, .webm: "\(s.codec.rawValue)\(s.exportsAlpha ? " Alpha" : "") · \(Int(s.renderSize(for: item.project).height))p"
         }
         switch item.status {
         case .running: return kind + " · \(Int(queue.progress * 100))%"

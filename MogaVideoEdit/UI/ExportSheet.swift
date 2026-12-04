@@ -44,8 +44,9 @@ struct ExportSheet: View {
         return [("Source (\(Int(source.width)) × \(Int(source.height)))", nil)] + scaled
     }
 
-    private var isVideo: Bool { settings.format == .mp4 }
+    private var isVideo: Bool { settings.format.isVideo }
     private var isXML: Bool { settings.format == .fcpxml }
+    private var isAudioOnly: Bool { settings.format.isAudioOnly }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -97,7 +98,7 @@ struct ExportSheet: View {
                         .textFieldStyle(.plain)
                         .fixedSize()
                         .focused($nameFocused)
-                    Text("." + settings.fileExtension)
+                    Text(settings.format == .pngSequence ? "/" : "." + settings.fileExtension)
                         .padding(.leading, -4)
                     Spacer(minLength: 0)
                 }
@@ -122,14 +123,20 @@ struct ExportSheet: View {
                 }
             }
             row("Format") {
-                let label = isVideo ? "MP4 Video" : isXML ? "FCPXML Timeline" : "WAV Audio"
-                let symbol = isVideo ? "film" : isXML ? "chevron.left.forwardslash.chevron.right" : "waveform"
-                SheetMenu(label: label, symbol: symbol, height: h) {
-                    Button("MP4 Video") { settings.format = .mp4 }
-                    Button("WAV Audio") { settings.format = .wav }
+                SheetMenu(label: settings.format.rawValue, symbol: settings.format.symbol, height: h) {
+                    Button("MP4 Video") { settings.selectFormat(.mp4) }
+                    Button("QuickTime (MOV)") { settings.selectFormat(.mov) }
+                    Button("WebM Video") { settings.selectFormat(.webm) }
+                    Button("Animated GIF") { settings.selectFormat(.gif) }
+                    Button("PNG Sequence") { settings.selectFormat(.pngSequence) }
+                    Divider()
+                    Button("WAV Audio") { settings.selectFormat(.wav) }
+                    Button("M4A Audio") { settings.selectFormat(.m4a) }
+                    Button("MP3 Audio") { settings.selectFormat(.mp3) }
+                    Button("FLAC Audio") { settings.selectFormat(.flac) }
                     if fcpxmlEnabled {
                         Divider()
-                        Button("FCPXML Timeline") { settings.format = .fcpxml }
+                        Button("FCPXML Timeline") { settings.selectFormat(.fcpxml) }
                     }
                 }
             }
@@ -151,21 +158,48 @@ struct ExportSheet: View {
                         }
                     }
                 }
-                row("Codec") {
-                    // An HDR project is always 10-bit HEVC in HLG (H.264 can't carry HDR).
-                    if model.project.isHDR {
-                        SheetMenu(label: "HEVC · HDR (HLG)", height: h) {
-                            Button("HEVC · HDR (HLG, 10-bit)") {}
-                            Text("H.264 can't carry HDR. For an SDR file, set the sequence to SDR.")
-                        }
-                    } else {
-                        SheetMenu(label: settings.codec.rawValue, height: h) {
-                            ForEach(ExportSettings.Codec.allCases, id: \.self) { codec in
-                                Button(codec.rawValue) { settings.codec = codec }
+                if !settings.format.availableCodecs.isEmpty {
+                    row("Codec") {
+                        // An HDR project in MP4 is always 10-bit HEVC in HLG (H.264 can't carry HDR).
+                        if model.project.isHDR && settings.format == .mp4 {
+                            SheetMenu(label: "HEVC · HDR (HLG)", height: h) {
+                                Button("HEVC · HDR (HLG, 10-bit)") {}
+                                Text("H.264 can't carry HDR. For an SDR file, set the sequence to SDR.")
+                            }
+                        } else {
+                            SheetMenu(label: settings.codec.rawValue, height: h) {
+                                ForEach(settings.format.availableCodecs, id: \.self) { codec in
+                                    Button(codec.rawValue) {
+                                        settings.codec = codec
+                                        if codec == .hevcAlpha { settings.includeAlpha = true }
+                                        else if !settings.supportsAlpha { settings.includeAlpha = false }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                if settings.supportsAlpha {
+                    row("Background") {
+                        let forced = settings.format == .mov && settings.codec == .hevcAlpha
+                        SheetMenu(label: settings.exportsAlpha ? "Transparent (Alpha)" : "Opaque (Black)", height: h) {
+                            Button("Transparent (Alpha)") { settings.includeAlpha = true }
+                            if !forced {
+                                Button("Opaque (Black)") { settings.includeAlpha = false }
+                            }
+                        }
+                    }
+                }
+                if (!settings.format.availableCodecs.isEmpty && settings.codec.usesQuality) || settings.format == .webm {
+                    row("Quality") {
+                        SheetMenu(label: settings.quality == .high ? "High" : "Web", height: h) {
+                            Button("High") { settings.quality = .high }
+                            Button("Web") { settings.quality = .web }
+                        }
+                    }
+                }
+            }
+            if settings.format == .mp3 || settings.format == .m4a {
                 row("Quality") {
                     SheetMenu(label: settings.quality == .high ? "High" : "Web", height: h) {
                         Button("High") { settings.quality = .high }
@@ -173,8 +207,8 @@ struct ExportSheet: View {
                     }
                 }
             }
-            // Whether there's sound, and how loud: one menu ("No audio" only for video; a WAV is its sound).
-            if !isXML {
+            // Whether there's sound, and how loud: one menu ("No audio" only for video; audio formats always carry sound).
+            if settings.format.hasAudioOption || isAudioOnly {
                 row("Audio") {
                     SheetMenu(label: isVideo && !settings.includeAudio ? "No audio" : Self.loudnessLabel(settings.loudness), height: h) {
                         if isVideo {
@@ -189,7 +223,7 @@ struct ExportSheet: View {
                         }
                     }
                 }
-            } else {
+            } else if isXML {
                 Text("For Final Cut Pro and DaVinci Resolve. References original media files on disk without rendering.")
                     .font(.system(size: 11))
                     .foregroundStyle(SheetStyle.label)
@@ -404,7 +438,9 @@ struct ExportSheet: View {
         var clean = name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
         if clean.isEmpty { clean = model.title }
         name = clean
-        let url = folder.appendingPathComponent(clean + "." + settings.fileExtension)
+        let url = settings.format == .pngSequence
+            ? folder.appendingPathComponent(clean, isDirectory: true)
+            : folder.appendingPathComponent(clean + "." + settings.fileExtension)
         if FileManager.default.fileExists(atPath: url.path) {
             let alert = MogaVideoEditAlert()
             alert.messageText = "Replace “\(url.lastPathComponent)”?"
@@ -415,7 +451,7 @@ struct ExportSheet: View {
         }
         model.commitLive()
         let p = model.project
-        if settings.format == .wav && !p.clips.contains(where: { $0.kind == .audio }) {
+        if settings.format.isAudioOnly && !p.clips.contains(where: { $0.kind == .audio }) {
             failure = "There's no audio on the timeline."
             return
         }

@@ -17,6 +17,8 @@ final class MediaRuntime: @unchecked Sendable {
     var naturalSize = CGSize.zero
     /// How the picture is encoded: standard, HDR or Log.
     var sourceColor = SourceColor.standard
+    /// MOGA: true cuando el video trae canal alfa (ProRes 4444, HEVC con Alpha, WebM/Animation/PNG/HAP convertidos a 4444).
+    var hasAlpha = false
     /// The file's sound played backwards, once it's been made.
     var reversedAudio: (asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange)?
     /// Its sound split for Voice Isolation (the voice, everything else), once it's been made.
@@ -126,17 +128,21 @@ final class MediaStore: ObservableObject {
         let name = old?.name ?? url.deletingPathExtension().lastPathComponent
         let id = old?.id ?? UUID()
         if let type = UTType(filenameExtension: url.pathExtension.lowercased()), type.conforms(to: .image) {
-            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else { return nil }
-            var w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
-            var h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
-            if let o = props[kCGImagePropertyOrientation] as? UInt32, o >= 5 { swap(&w, &h) }
-            guard w > 0, h > 0 else { return nil }
-            if let old, old.kind != .image { return nil }
-            let asset = MediaAsset(id: id, path: url.path, name: name, kind: .image, duration: 0, width: w, height: h, fps: 0, hasAudio: false)
-            forget(id)
-            loadStill(asset)
-            return asset
+            if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+               CGImageSourceGetCount(src) <= 1,
+               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+                var w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
+                var h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+                if let o = props[kCGImagePropertyOrientation] as? UInt32, o >= 5 { swap(&w, &h) }
+                guard w > 0, h > 0 else { return nil }
+                if let old, old.kind != .image { return nil }
+                let asset = MediaAsset(id: id, path: url.path, name: name, kind: .image, duration: 0, width: w, height: h, fps: 0, hasAudio: false)
+                forget(id)
+                loadStill(asset)
+                return asset
+            }
+            // Imágenes animadas (GIF, WebP animado, APNG) o formatos que ImageIO no abre (DPX, etc.):
+            // pasan por el flujo de video (FFmpeg -> ProRes 4444 con alfa si corresponde).
         }
 
         var playable: String?
@@ -377,6 +383,7 @@ final class MediaStore: ObservableObject {
                 info.fps = Double(rate)
                 rt.orientation = orientation(for: tf)
                 rt.sourceColor = SourceColor.of(t)
+                rt.hasAlpha = await Self.trackHasAlpha(t)
             } else if t.mediaType == .audio, rt.audioTrack == nil {
                 guard let (decodable, range, scale) = try? await t.load(.isDecodable, .timeRange, .naturalTimeScale),
                       decodable, range.duration.seconds > 0 else { continue }
@@ -399,6 +406,35 @@ final class MediaStore: ObservableObject {
             return t.b > 0 ? .right : .left
         }
         return t.a < 0 ? .down : .up
+    }
+
+    /// MOGA: detecta si una pista de video de AVFoundation trae canal alfa (ProRes 4444, HEVC con Alpha, Animation, PNG, etc.).
+    nonisolated static func trackHasAlpha(_ track: AVAssetTrack) async -> Bool {
+        guard let descs = try? await track.load(.formatDescriptions) else { return false }
+        let alphaSubtypes: Set<FourCharCode> = [
+            kCMVideoCodecType_AppleProRes4444,
+            kCMVideoCodecType_AppleProRes4444XQ,
+            kCMVideoCodecType_HEVCWithAlpha,
+            kCMVideoCodecType_Animation,
+            0x706E6720, // 'png '
+            0x48617041, // 'HapA'
+            0x48617059, // 'HapY'
+        ]
+        for desc in descs {
+            let sub = CMFormatDescriptionGetMediaSubType(desc)
+            if alphaSubtypes.contains(sub) { return true }
+            if let ext = CMFormatDescriptionGetExtension(desc, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? Bool, ext {
+                return true
+            }
+            if let num = CMFormatDescriptionGetExtension(desc, extensionKey: kCMFormatDescriptionExtension_ContainsAlphaChannel) as? NSNumber, num.boolValue {
+                return true
+            }
+            if let depth = CMFormatDescriptionGetExtension(desc, extensionKey: kCMFormatDescriptionExtension_Depth) as? Int,
+               depth == 32 || depth == 64 {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: Posters & stills
@@ -810,9 +846,66 @@ enum FFmpeg {
     /// MogaVideoEdit's own (a small LGPL build in the app, Contents/MacOS/ffmpeg); one installed on the
     /// Mac only if that's missing.
     static var binary: String? {
-        ([Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")?.path].compactMap { $0}
+        ([Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")?.path].compactMap { $0 }
             + ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"])
             .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// MOGA: prefiere el ffmpeg completo del sistema (Homebrew) cuando existe, porque incluye códecs
+    /// profesionales de After Effects / Premiere (ProRes 4444, VP9 Alpha, DNxHR, CineForm, HAP,
+    /// Animation, UtVideo, AV1, GIF, MP3, FLAC); cae al embebido si no está instalado.
+    static var fullBinary: String? {
+        (["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+            + [Bundle.main.url(forAuxiliaryExecutable: "ffmpeg")?.path].compactMap { $0 })
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static var ffprobeBinary: String? {
+        ["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe", "/usr/bin/ffprobe"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    struct StreamProbe {
+        var hasAlpha = false
+        var videoCodec: String?
+        var pixFmt: String?
+    }
+
+    /// Inspecciona el flujo de video con ffprobe (o ffmpeg -i) para detectar canal alfa y códec real.
+    static func probeStream(_ url: URL) async -> StreamProbe {
+        let ext = url.pathExtension.lowercased()
+        var res = StreamProbe()
+        if let probe = ffprobeBinary {
+            let (ok, out) = await runCapture(probe, [
+                "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=codec_name,pix_fmt:stream_tags=alpha_mode",
+                "-of", "default=noprint_wrappers=1", url.path
+            ])
+            if ok {
+                for line in out.split(separator: "\n") {
+                    let parts = line.split(separator: "=", maxSplits: 1)
+                    guard parts.count == 2 else { continue }
+                    let k = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+                    let v = parts[1].trimmingCharacters(in: .whitespaces).lowercased()
+                    if k == "codec_name" { res.videoCodec = v }
+                    else if k == "pix_fmt" { res.pixFmt = v }
+                    else if k == "tag:alpha_mode" || k == "alpha_mode", v == "1" { res.hasAlpha = true }
+                }
+            }
+        }
+        if let pf = res.pixFmt {
+            if pf.contains("yuva") || pf.contains("rgba") || pf.contains("bgra") || pf.contains("argb")
+                || pf.contains("abgr") || pf.contains("gbrap") || pf.hasPrefix("ya") || pf == "pal8" {
+                res.hasAlpha = true
+            }
+        }
+        if let c = res.videoCodec, ["qtrle", "png", "apng", "gif", "webp", "hap"].contains(c) {
+            if c == "qtrle" || c == "gif" || c == "apng" || c == "webp" || c == "png" {
+                res.hasAlpha = true
+            }
+        }
+        if ["gif", "apng", "webp"].contains(ext) { res.hasAlpha = true }
+        return res
     }
 
     static var cacheDir: URL {
@@ -831,23 +924,30 @@ enum FFmpeg {
 
     /// MOGA: el proxy: una copia mas pequena del fichero, para editar sin que el disco sufra. Se
     /// hace con el codificador de hardware, asi que es rapido; el original sigue intacto y es el
-    /// que se exporta.
+    /// que se exporta. Si el original tiene alfa, el proxy se hace en ProRes 4444 para no perderlo.
     static func makeProxy(_ url: URL, maxWidth: Int) async -> URL? {
-        guard let bin = binary else { return nil }
+        guard let bin = fullBinary ?? binary else { return nil }
+        let info = await probeStream(url)
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let stamp = "\(url.path)|\(attrs?[.size] ?? 0)|\(attrs?[.modificationDate] ?? Date.distantPast)"
+        let stamp = "\(url.path)|\(attrs?[.size] ?? 0)|\(attrs?[.modificationDate] ?? Date.distantPast)|\(info.hasAlpha ? "a" : "o")"
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in stamp.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
         let base = url.deletingPathExtension().lastPathComponent + "-" + String(hash, radix: 36)
-        // .mov: el ffmpeg que lleva la app sólo escribe en contenedores QuickTime.
         let out = proxyDir.appendingPathComponent(base + ".mov")
         if FileManager.default.fileExists(atPath: out.path) { return out }
-        // La misma duracion y la misma cadencia que el original: el proxy es el mismo plano, mas pequeno.
-        guard await run(bin, ["-y", "-i", url.path, "-map", "0:v:0", "-map", "0:a:0?",
-                              "-vf", "scale=\(maxWidth):-2:flags=bicubic",
-                              "-c:v", "h264_videotoolbox", "-q:v", "60", "-pix_fmt", "yuv420p",
-                              "-c:a", "aac", "-b:a", "96k", out.path]),
-              await MediaStore.probe(out) != nil else {
+        let args: [String]
+        if info.hasAlpha {
+            args = ["-y", "-i", url.path, "-map", "0:v:0", "-map", "0:a:0?",
+                    "-vf", "scale=\(maxWidth):-2:flags=bicubic",
+                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0",
+                    "-c:a", "aac", "-b:a", "96k", out.path]
+        } else {
+            args = ["-y", "-i", url.path, "-map", "0:v:0", "-map", "0:a:0?",
+                    "-vf", "scale=\(maxWidth):-2:flags=bicubic",
+                    "-c:v", "h264_videotoolbox", "-q:v", "60", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "96k", out.path]
+        }
+        guard await run(bin, args), await MediaStore.probe(out) != nil else {
             try? FileManager.default.removeItem(at: out)
             return nil
         }
@@ -855,21 +955,48 @@ enum FFmpeg {
     }
 
     /// Rewraps (or, failing that, transcodes) a file into something AVFoundation decodes.
+    /// Preserves alpha channel via ProRes 4444 (`yuva444p10le`) and supports pro codecs (DNxHR, CineForm,
+    /// Animation/qtrle, WebM VP8/VP9 Alpha, HAP, UtVideo, AV1, MXF, GIF/WebP/APNG).
     static func makePlayable(_ url: URL) async -> URL? {
-        guard let bin = binary else { return nil }
+        guard let bin = fullBinary ?? binary else { return nil }
         if CommandLine.arguments.contains("--import-test") {
             FileHandle.standardError.write("IMPORT converting with \(bin)\n".data(using: .utf8)!)
         }
+        let info = await probeStream(url)
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-        let stamp = "\(url.path)|\(attrs?[.size] ?? 0)|\(attrs?[.modificationDate] ?? Date.distantPast)|\(attrs?[.systemFileNumber] ?? 0)"
+        let stamp = "\(url.path)|\(attrs?[.size] ?? 0)|\(attrs?[.modificationDate] ?? Date.distantPast)|\(attrs?[.systemFileNumber] ?? 0)|v2-\(info.hasAlpha ? "a" : "o")"
         // A hash that is the same on every launch, so re-converting a file reuses its copy's name.
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in stamp.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
         let base = url.deletingPathExtension().lastPathComponent + "-" + String(hash, radix: 36)
         let out = cacheDir.appendingPathComponent(base + ".mov")
+        if FileManager.default.fileExists(atPath: out.path), await MediaStore.probe(out) != nil {
+            return out
+        }
 
-        // 1. Stream copy into a QuickTime container (instant for H.264/HEVC/AAC inside MKV etc). Some sound copies in
-        // but macOS can't play it (DTS, Vorbis): the picture is copied and the sound made AAC instead.
+        // 0. Videos con canal alfa (WebM VP8/VP9 Alpha, QuickTime Animation qtrle, PNG mov, HAP Alpha,
+        //    CineForm RGBA, UtVideo RGBA, GIF/WebP/APNG animados): transcodificar a ProRes 4444 con alfa.
+        if info.hasAlpha {
+            var inputArgs: [String] = ["-y"]
+            if info.videoCodec == "vp9" { inputArgs += ["-c:v", "libvpx-vp9"] }
+            else if info.videoCodec == "vp8" { inputArgs += ["-c:v", "libvpx"] }
+            inputArgs += ["-i", url.path]
+            let proresArgs = inputArgs + [
+                "-map", "0:v:0", "-map", "0:a:0?",
+                "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0",
+                "-c:a", "aac", "-b:a", "256k", out.path
+            ]
+            if await run(bin, proresArgs), await MediaStore.probe(out) != nil { return out }
+            // Reintentar sin audio por si el contenedor (GIF/WebP/PNG) no tiene audio o falla el mapeo.
+            let proresNoAudio = inputArgs + [
+                "-map", "0:v:0", "-an",
+                "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0",
+                out.path
+            ]
+            if await run(bin, proresNoAudio), await MediaStore.probe(out) != nil { return out }
+        }
+
+        // 1. Stream copy into a QuickTime container (instant for H.264/HEVC/AAC inside MKV/MXF/TS etc).
         for tag in [["-tag:v", "hvc1"], []] {
             guard await run(bin, ["-y", "-i", url.path, "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy"] + tag + [out.path]),
                   await MediaStore.probe(out) != nil else { continue }
@@ -877,18 +1004,72 @@ enum FFmpeg {
             if await run(bin, ["-y", "-i", url.path, "-map", "0:v:0?", "-map", "0:a:0?", "-c:v", "copy"] + tag
                                 + ["-c:a", "aac", "-b:a", "256k", out.path]),
                await MediaStore.probe(out) != nil, await soundPlays(out) { return out }
-            // Sound neither macOS nor MogaVideoEdit's ffmpeg can read: the picture, as copied, rather than nothing.
             if await run(bin, ["-y", "-i", url.path, "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy"] + tag + [out.path]),
                await MediaStore.probe(out) != nil { return out }
             break
         }
-        // 2. Full transcode with the hardware encoder.
+
+        // 2. Códecs profesionales de edición (DNxHD/DNxHR, CineForm, FFV1, UtVideo, MagicYUV, EXR/DPX, 10-bit):
+        //    convertir a ProRes 422 para preservar calidad de edición sin pérdidas visibles.
+        let proCodecs: Set<String> = ["dnxhd", "cfhd", "ffv1", "utvideo", "magicyuv", "exr", "dpx", "v210", "r210", "hap"]
+        if let c = info.videoCodec, proCodecs.contains(c) {
+            if await run(bin, ["-y", "-i", url.path, "-map", "0:v:0?", "-map", "0:a:0?",
+                               "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le", "-vendor", "apl0",
+                               "-c:a", "pcm_s24le", out.path]),
+               await MediaStore.probe(out) != nil { return out }
+        }
+
+        // 3. Full transcode with the hardware encoder (o fallback libx264).
         if await run(bin, ["-y", "-i", url.path, "-map", "0:v:0?", "-map", "0:a:0?",
                            "-c:v", "h264_videotoolbox", "-q:v", "70", "-pix_fmt", "yuv420p",
                            "-c:a", "aac", "-b:a", "256k", out.path]),
            await MediaStore.probe(out) != nil { return out }
+        if await run(bin, ["-y", "-i", url.path, "-map", "0:v:0?", "-map", "0:a:0?",
+                           "-c:v", "libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p",
+                           "-c:a", "aac", "-b:a", "256k", out.path]),
+           await MediaStore.probe(out) != nil { return out }
         try? FileManager.default.removeItem(at: out)
         return nil
+    }
+
+    /// Ejecuta ffmpeg devolviendo (éxito, stderr) para exportaciones externas (WebM, GIF, MP3, FLAC).
+    static func runExternal(_ args: [String]) async -> (ok: Bool, error: String) {
+        guard let bin = fullBinary ?? binary else {
+            return (false, "FFmpeg is not installed on this Mac.")
+        }
+        return await runCaptureStderr(bin, args)
+    }
+
+    private static func runCapture(_ bin: String, _ args: [String]) async -> (Bool, String) {
+        await withCheckedContinuation { cont in
+            let p = Process()
+            let pipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: bin)
+            p.arguments = args
+            p.standardOutput = pipe
+            p.standardError = FileHandle.nullDevice
+            p.terminationHandler = { proc in
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                cont.resume(returning: (proc.terminationStatus == 0, String(data: data, encoding: .utf8) ?? ""))
+            }
+            do { try p.run() } catch { cont.resume(returning: (false, "")) }
+        }
+    }
+
+    private static func runCaptureStderr(_ bin: String, _ args: [String]) async -> (Bool, String) {
+        await withCheckedContinuation { cont in
+            let p = Process()
+            let pipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: bin)
+            p.arguments = ["-hide_banner", "-loglevel", "error", "-nostdin"] + args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = pipe
+            p.terminationHandler = { proc in
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                cont.resume(returning: (proc.terminationStatus == 0, String(data: data, encoding: .utf8) ?? ""))
+            }
+            do { try p.run() } catch { cont.resume(returning: (false, error.localizedDescription)) }
+        }
     }
 
     /// Whether macOS can decode the file's sound (true when it has none).

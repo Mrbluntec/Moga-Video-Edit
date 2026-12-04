@@ -47,16 +47,20 @@ struct MagicPopover: View {
         if let kind = ai.tab.kind {
             if justConnected == kind {
                 Centered(logo: AppLogo(kind: kind, size: 36), title: "\(kind.name) is connected",
-                         text: kind == .claude ? "Tell it what to make. You can disconnect any time in AI Agents."
-                                               : "Tell it what to make. To edit from the ChatGPT app as well, quit and reopen it once.") {
+                         text: kind == .chatgpt
+                            ? "Tell it what to make. To edit from the ChatGPT app as well, quit and reopen it once."
+                            : "Tell it what to make. You can disconnect any time in AI Agents.") {
                     PillButton(title: "Continue", prominent: true) { justConnected = nil }
                 }
             } else if !ai.installed(kind) {
                 Centered(logo: AppLogo(kind: kind, size: 36), title: "Get the \(kind.name) app",
-                         text: kind == .claude ? "Claude edits for you through the Claude app on this Mac. Install it, then come back to connect."
-                                               : "ChatGPT edits for you through Codex in the ChatGPT app on this Mac. Install it, then come back to connect.") {
+                         text: kind == .claude
+                            ? "Claude edits for you through the Claude app on this Mac. Install it, then come back to connect."
+                            : kind == .antigravity
+                            ? "Antigravity edits for you through Antigravity and Gemini CLI on this Mac. Install it, then come back to connect."
+                            : "ChatGPT edits for you through Codex in the ChatGPT app on this Mac. Install it, then come back to connect.") {
                     PillButton(title: "Download \(kind.name)", prominent: true) {
-                        if let url = (kind == .claude ? AgentApp.claude : AgentApp.chatgpt).download { NSWorkspace.shared.open(url) }
+                        if let url = app(for: kind).download { NSWorkspace.shared.open(url) }
                     }
                 }
             } else if kind == .claude, connections.states[.claude] == .waiting {
@@ -72,8 +76,11 @@ struct MagicPopover: View {
                 }
             } else if !ai.connected(kind) {
                 Centered(logo: AppLogo(kind: kind, size: 36), title: "Connect \(kind.name)",
-                         text: kind == .claude ? "Let Claude edit for you, with your Claude plan. Nothing is shared until you ask it to make an edit."
-                                               : "Let ChatGPT edit for you, with your ChatGPT plan. It works through Codex in the ChatGPT app.") {
+                         text: kind == .claude
+                            ? "Let Claude edit for you, with your Claude plan. Nothing is shared until you ask it to make an edit."
+                            : kind == .antigravity
+                            ? "Let Antigravity edit for you, using your Google account. Nothing is shared until you ask it to make an edit."
+                            : "Let ChatGPT edit for you, with your ChatGPT plan. It works through Codex in the ChatGPT app.") {
                     VStack(spacing: 7) {
                         PillButton(title: "Connect \(kind.name)", prominent: true) { connect(kind) }
                         Text("No API key needed").font(.system(size: 10.5)).foregroundStyle(Theme.textFaint)
@@ -83,13 +90,24 @@ struct MagicPopover: View {
                     Text(why).font(.system(size: 11)).foregroundStyle(Color(hex: 0xE5735C)).frame(maxWidth: .infinity).padding(.top, 6)
                 }
             } else if !ai.runnable(kind) {
-                // Connected for use from the Claude app, but Magic runs Claude Code, which the Claude
-                // app installs the first time its Code tab is opened.
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "Open Claude Code once",
-                         text: "Magic uses Claude Code, which comes with the Claude app. Open the Claude app's Code tab once, then come back.") {
-                    PillButton(title: "Open Claude", prominent: true) {
-                        if let url = AgentConnect.appURL(AgentConnect.claudeBundleID) {
-                            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                if kind == .antigravity {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "Install Gemini CLI",
+                             text: "Antigravity is connected for editing from the Antigravity app. To run Magic directly here, install the Gemini CLI (brew install gemini-cli).") {
+                        PillButton(title: "Open Antigravity", prominent: true) {
+                            if let url = AgentConnect.appURL(AgentConnect.antigravityBundleID) {
+                                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                            }
+                        }
+                    }
+                } else {
+                    // Connected for use from the Claude app, but Magic runs Claude Code, which the Claude
+                    // app installs the first time its Code tab is opened.
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "Open Claude Code once",
+                             text: "Magic uses Claude Code, which comes with the Claude app. Open the Claude app's Code tab once, then come back.") {
+                        PillButton(title: "Open Claude", prominent: true) {
+                            if let url = AgentConnect.appURL(AgentConnect.claudeBundleID) {
+                                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                            }
                         }
                     }
                 }
@@ -156,6 +174,7 @@ struct MagicPopover: View {
     private func app(for kind: MagicAgent.Kind) -> AgentApp {
         switch kind {
         case .chatgpt: .chatgpt
+        case .antigravity: .antigravity
         // The Claude app's extension; Claude Code when there's no Claude app.
         case .claude: AgentConnect.appURL(AgentConnect.claudeBundleID) != nil ? .claude : .claudeCode
         }
@@ -246,7 +265,11 @@ struct AppLogo: View {
     let size: CGFloat
 
     private var icon: NSImage? {
-        let ids = kind == .claude ? [AgentConnect.claudeBundleID] : AgentConnect.chatgptBundleIDs
+        let ids: [String] = switch kind {
+        case .claude: [AgentConnect.claudeBundleID]
+        case .chatgpt: AgentConnect.chatgptBundleIDs
+        case .antigravity: [AgentConnect.antigravityBundleID]
+        }
         guard let url = ids.lazy.compactMap(AgentConnect.appURL).first else { return nil }
         return NSWorkspace.shared.icon(forFile: url.path)
     }
@@ -256,7 +279,7 @@ struct AppLogo: View {
             Image(nsImage: icon).resizable().interpolation(.high).frame(width: size, height: size)
         } else {
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
-                .fill(kind == .claude ? Color(hex: 0xD97757) : Color(hex: 0xF2F2F0))
+                .fill(kind == .claude ? Color(hex: 0xD97757) : kind == .antigravity ? Color(hex: 0x4285F4) : Color(hex: 0xF2F2F0))
                 .frame(width: size, height: size)
                 .overlay(Image(systemName: kind == .claude ? "asterisk" : "circle.dashed")
                     .font(.system(size: size * 0.5, weight: .bold))

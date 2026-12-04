@@ -216,15 +216,18 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let light3D: Light3DData?
     /// MOGA: cuánto smaller es el lienzo que el proyecto (el visor y la exportación renderizan más pequeño).
     let unitScale: Double
+    /// MOGA: exportar con fondo transparente (ProRes 4444, HEVC con Alpha, WebM Alpha, PNG sequence).
+    let transparentBackground: Bool
 
     init(timeRange: CMTimeRange, layers: [RenderLayer], trackIDs: [CMPersistentTrackID], canvas: CGSize, offset: CGPoint = .zero,
          captions: [CaptionLayer] = [], upscale: Bool = false, hdr: Bool = false, camera3D: Camera3DData? = nil,
-         unitScale: Double = 1, light3D: Light3DData? = nil) {
+         unitScale: Double = 1, light3D: Light3DData? = nil, transparentBackground: Bool = false) {
         self.upscale = upscale
         self.hdr = hdr
         self.camera3D = camera3D
         self.light3D = light3D
         self.unitScale = unitScale
+        self.transparentBackground = transparentBackground
         self.timeRange = timeRange
         self.canvas = canvas
         self.offset = offset
@@ -631,11 +634,14 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 }
             } else if layer.occludesCanvas(at: t, opacity: opacity) {
                 out = image
+            } else if instruction.transparentBackground {
+                out = image.composited(over: CIImage(color: .clear).cropped(to: frame))
             } else {
                 out = image.composited(over: CIImage(color: .black).cropped(to: frame))
             }
         }
-        var composed = out ?? CIImage(color: .black).cropped(to: frame)
+        let emptyBg = CIImage(color: instruction.transparentBackground ? .clear : .black).cropped(to: frame)
+        var composed = out ?? emptyBg
         if instruction.offset != .zero || output != size {
             composed = composed.transformed(by: CGAffineTransform(translationX: -instruction.offset.x, y: -instruction.offset.y))
         }
@@ -661,6 +667,8 @@ final class HDRTimelineCompositor: TimelineCompositor {
                 kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                 kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                kCVPixelFormatType_64RGBAHalf,
+                kCVPixelFormatType_32BGRA,
             ],
             kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: any Sendable](),
