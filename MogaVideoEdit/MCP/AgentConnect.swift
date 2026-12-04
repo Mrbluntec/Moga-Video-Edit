@@ -97,7 +97,7 @@ final class AgentConnect: ObservableObject {
         case .antigravity:
             if antigravityConnected { return .connected }
             let installed = Self.appURL(Self.antigravityBundleID) != nil
-                || geminiCLI != nil
+                || agyCLI != nil
                 || FileManager.default.fileExists(atPath: antigravityDir.path)
             return installed ? .ready : .missing
         }
@@ -445,9 +445,16 @@ final class AgentConnect: ObservableObject {
         root["mcpServers"] = servers
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: antigravityConfig, options: .atomic)
+        // Registrar también en el CLI `agy` para que Magic lo vea inmediatamente.
+        if let cli = agyCLI {
+            _ = Self.runSync(cli, ["mcp", "add", "--type", "http", "mogavideoedit", MCPServer.endpoint])
+        }
     }
 
     private func disconnectAntigravity() throws {
+        if let cli = agyCLI {
+            _ = Self.runSync(cli, ["mcp", "remove", "mogavideoedit"])
+        }
         guard let data = try? Data(contentsOf: antigravityConfig),
               var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               var servers = root["mcpServers"] as? [String: Any] else { return }
@@ -458,12 +465,28 @@ final class AgentConnect: ObservableObject {
         try out.write(to: antigravityConfig, options: .atomic)
     }
 
-    /// The `gemini` CLI program used by Magic when Antigravity is selected.
-    var geminiCLI: URL? {
+    /// The official Antigravity CLI (`agy`) used by Magic when Antigravity is selected.
+    var agyCLI: URL? {
         let fm = FileManager.default
         let h = home.path
-        let known = ["/opt/homebrew/bin/gemini", "/usr/local/bin/gemini", "\(h)/.local/bin/gemini", "/usr/bin/gemini"]
+        let known = ["/opt/homebrew/bin/agy", "/usr/local/bin/agy", "\(h)/.local/bin/agy", "/usr/bin/agy"]
         return known.first(where: { fm.isExecutableFile(atPath: $0) }).map { URL(fileURLWithPath: $0) }
+    }
+
+    @discardableResult
+    nonisolated static func runSync(_ cli: URL, _ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = cli
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+            p.waitUntilExit()
+            return p.terminationStatus
+        } catch {
+            return -1
+        }
     }
 
     // MARK: Claude Code

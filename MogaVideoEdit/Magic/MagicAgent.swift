@@ -97,12 +97,12 @@ final class MagicAgent: ObservableObject {
         }
     }
 
-    /// The program Magic runs is on this Mac: Claude Code, Codex, or Gemini CLI (for Antigravity).
+    /// The program Magic runs is on this Mac: Claude Code, Codex, or Antigravity CLI (`agy`).
     func runnable(_ kind: Kind) -> Bool {
         switch kind {
         case .claude: return AgentConnect.shared.claudeCLI != nil
         case .chatgpt: return AgentConnect.shared.codexCLI != nil
-        case .antigravity: return AgentConnect.shared.geminiCLI != nil
+        case .antigravity: return AgentConnect.shared.agyCLI != nil
         }
     }
 
@@ -111,7 +111,7 @@ final class MagicAgent: ObservableObject {
         switch kind {
         case .claude: return AgentConnect.appURL(AgentConnect.claudeBundleID) != nil || AgentConnect.shared.claudeCLI != nil
         case .chatgpt: return AgentConnect.chatgptBundleIDs.contains { AgentConnect.appURL($0) != nil } || AgentConnect.shared.codexCLI != nil
-        case .antigravity: return AgentConnect.appURL(AgentConnect.antigravityBundleID) != nil || AgentConnect.shared.geminiCLI != nil
+        case .antigravity: return AgentConnect.appURL(AgentConnect.antigravityBundleID) != nil || AgentConnect.shared.agyCLI != nil
         }
     }
 
@@ -141,39 +141,49 @@ final class MagicAgent: ObservableObject {
         }
     }
 
-    /// The models each AI offers. ChatGPT's come from Codex's own list on this Mac.
+    /// The models each AI offers, always resolved to the latest active models on this Mac.
     func models(for kind: Kind) -> [ModelOption] {
         switch kind {
         case .claude:
+            // Aliases oficiales de Claude Code: siempre apuntan al modelo vigente más reciente sin quedar obsoletos.
             let efforts = ["low", "medium", "high", "xhigh", "max"]
             return [
-                ("claude-opus-5-5", "Opus 5.5", "Best edits"), ("claude-sonnet-5-5", "Sonnet 5.5", "Fast"),
-                ("claude-haiku-5-5", "Haiku 5.5", "Fastest"), ("claude-fable-5-2", "Fable 5.2", "Most capable"),
+                ("opus", "Opus (Latest)", "Best edits"),
+                ("sonnet", "Sonnet (Latest)", "Fast"),
+                ("haiku", "Haiku (Latest)", "Fastest"),
             ].map { ModelOption(id: $0.0, name: $0.1, blurb: $0.2, efforts: efforts) }
         case .chatgpt:
-            // Just these, in this order. Names and efforts come from Codex's own list when it has them.
-            let picks = [("gpt-6.2-sol", "GPT-6.2-Sol"), ("gpt-6.2-astra", "GPT-6.2-Astra"),
-                         ("gpt-6.1-terra", "GPT-6.1-Terra"), ("gpt-6-luna", "GPT-6-Luna")]
+            // Lee dinámicamente los modelos vigentes desde ~/.codex/models_cache.json (en orden del servidor).
             let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/models_cache.json")
-            var known: [String: [String: Any]] = [:]
             if let data = try? Data(contentsOf: file),
-               let models = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["models"] as? [[String: Any]] {
-                for m in models { if let slug = m["slug"] as? String { known[slug] = m } }
+               let raw = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["models"] as? [[String: Any]] {
+                let excluded: Set<String> = ["codex-auto-review", "gpt-reserve"]
+                let dynamic: [ModelOption] = raw.compactMap { m in
+                    guard let slug = m["slug"] as? String, !excluded.contains(slug) else { return nil }
+                    let name = (m["display_name"] as? String) ?? (m["name"] as? String) ?? slug
+                    let efforts = (m["supported_reasoning_levels"] as? [[String: Any]])?
+                        .compactMap { $0["effort"] as? String }
+                        .filter { $0 != "ultra" }
+                    return ModelOption(id: slug, name: name, blurb: m["description"] as? String ?? "",
+                                       efforts: (efforts?.isEmpty == false ? efforts! : ["low", "medium", "high"]),
+                                       defaultEffort: m["default_reasoning_level"] as? String ?? "medium")
+                }
+                if !dynamic.isEmpty { return Array(dynamic.prefix(6)) }
             }
-            return picks.compactMap { slug, name in
-                let m = known[slug]
-                // Not listed by Codex on this Mac: this plan doesn't offer it.
-                if !known.isEmpty, m == nil { return nil }
-                // Not "ultra": it hands parts of the job to more agents, which costs much more.
-                let efforts = (m?["supported_reasoning_levels"] as? [[String: Any]])?.compactMap { $0["effort"] as? String }.filter { $0 != "ultra" }
-                return ModelOption(id: slug, name: name, efforts: efforts ?? ["low", "medium", "high", "xhigh"],
-                                   defaultEffort: m?["default_reasoning_level"] as? String ?? "medium")
-            }
-        case .antigravity:
             return [
-                ModelOption(id: "", name: "Default", blurb: "Antigravity default", efforts: []),
-                ModelOption(id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", blurb: "Best edits", efforts: []),
-                ModelOption(id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", blurb: "Fast", efforts: []),
+                ModelOption(id: "gpt-6.1-sol", name: "GPT-6.1-Sol", efforts: ["low", "medium", "high", "xhigh"]),
+                ModelOption(id: "gpt-6-astra", name: "GPT-6-Astra", efforts: ["low", "medium", "high"]),
+                ModelOption(id: "gpt-6.1-terra", name: "GPT-6.1-Terra", efforts: ["low", "medium", "high"]),
+                ModelOption(id: "gpt-6-luna", name: "GPT-6-Luna", efforts: ["low", "medium", "high"]),
+            ]
+        case .antigravity:
+            // Modelos vigentes de Antigravity (`agy models`).
+            return [
+                ModelOption(id: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)", blurb: "Best edits", efforts: []),
+                ModelOption(id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", blurb: "Deep reasoning", efforts: []),
+                ModelOption(id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)", blurb: "Fast", efforts: []),
+                ModelOption(id: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)", blurb: "Balanced", efforts: []),
+                ModelOption(id: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)", blurb: "Fastest", efforts: []),
             ]
         }
     }
@@ -429,7 +439,7 @@ final class MagicAgent: ObservableObject {
         let cli: URL? = switch kind {
         case .claude: AgentConnect.shared.claudeCLI
         case .chatgpt: AgentConnect.shared.codexCLI
-        case .antigravity: AgentConnect.shared.geminiCLI
+        case .antigravity: AgentConnect.shared.agyCLI
         }
         guard let cli else { return }
         self.model = model
@@ -473,6 +483,13 @@ final class MagicAgent: ObservableObject {
     }
 
     private func done() {
+        if agent == .antigravity, let cli = AgentConnect.shared.agyCLI {
+            // Restaurar el endpoint normal de MogaVideoEdit en `agy` al cerrar el borrador de Magic.
+            let ep = MCPServer.endpoint
+            Task.detached(priority: .utility) {
+                AgentConnect.runSync(cli, ["mcp", "add", "--type", "http", "mogavideoedit", ep])
+            }
+        }
         draft?.close()
         draft = nil
         process = nil
@@ -522,11 +539,8 @@ final class MagicAgent: ObservableObject {
             let out = await run(cli, ["login", "status"])
             return out.localizedCaseInsensitiveContains("logged in") && !out.localizedCaseInsensitiveContains("not logged in")
         case .antigravity:
-            let fm = FileManager.default
-            let h = fm.homeDirectoryForCurrentUser.path
-            return fm.fileExists(atPath: "\(h)/.gemini/oauth_creds.json")
-                || fm.fileExists(atPath: "\(h)/.gemini/google_accounts.json")
-                || ProcessInfo.processInfo.environment["GEMINI_API_KEY"] != nil
+            // `agy` usa la sesión activa de Antigravity en este Mac.
+            return AgentConnect.shared.agyCLI != nil
         }
     }
 
@@ -598,21 +612,15 @@ final class MagicAgent: ObservableObject {
             if !effort(for: kind).isEmpty { p.arguments! += ["-c", "model_reasoning_effort=\"\(effort(for: kind))\""] }
             p.arguments! += ["-"]
         case .antigravity:
-            // Escribe un .gemini/settings.json aislado dentro de la carpeta de Magic apuntando al borrador MCP.
-            let geminiDir = folder.appendingPathComponent(".gemini", isDirectory: true)
-            try? fm.createDirectory(at: geminiDir, withIntermediateDirectories: true)
-            let settings: [String: Any] = [
-                "mcpServers": [
-                    "mogavideoedit": [
-                        "httpUrl": url
-                    ]
-                ]
+            // Apunta el servidor MCP `mogavideoedit` en `agy` al borrador de esta sesión de Magic.
+            AgentConnect.runSync(cli, ["mcp", "add", "--type", "http", "mogavideoedit", url])
+            p.arguments = [
+                "-p", brief,
+                "--output-format", "stream-json",
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
             ]
-            if let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted]) {
-                try? data.write(to: geminiDir.appendingPathComponent("settings.json"), options: .atomic)
-            }
-            p.arguments = ["-p", brief, "-o", "stream-json", "--approval-mode", "yolo"]
-            if !model(for: kind).isEmpty { p.arguments! += ["-m", model(for: kind)] }
+            if !model(for: kind).isEmpty { p.arguments! += ["--model", model(for: kind)] }
         }
         p.environment = Self.environment
         let input = Pipe(), output = Pipe(), errors = Pipe()
@@ -648,7 +656,9 @@ final class MagicAgent: ObservableObject {
             alert("Couldn't start \(kind.name)", error.localizedDescription)
             return done()
         }
-        input.fileHandleForWriting.write(Data(brief.utf8))
+        if kind != .antigravity {
+            input.fileHandleForWriting.write(Data(brief.utf8))
+        }
         try? input.fileHandleForWriting.close()
         process = p
     }
@@ -688,25 +698,28 @@ final class MagicAgent: ObservableObject {
     }
 
     private func readAntigravity(_ json: [String: Any]) {
-        switch json["type"] as? String {
-        case "tool_use":
-            if let name = json["tool_name"] as? String ?? json["name"] as? String {
-                toolCalled(name.replacingOccurrences(of: "mogavideoedit__", with: "")
-                               .replacingOccurrences(of: "mcp__mogavideoedit__", with: ""))
-            }
-        case "message":
-            if (json["role"] as? String) == "assistant", let content = json["content"] as? String, !content.isEmpty {
-                lastMessage = content
+        switch json["event"] as? String {
+        case "step_update":
+            guard let step = json["step_update"] as? [String: Any] else { return }
+            let st = step["step_type"] as? String ?? ""
+            if st == "mcp_tool_call" || st == "tool_call" {
+                if let name = step["tool_name"] as? String ?? step["name"] as? String {
+                    toolCalled(name.replacingOccurrences(of: "mogavideoedit__", with: "")
+                                   .replacingOccurrences(of: "mcp__mogavideoedit__", with: ""))
+                }
+            } else if st == "agent_response", let delta = step["text_delta"] as? String, !delta.isEmpty {
+                lastMessage += delta
             }
         case "result":
-            if let stats = json["status"] as? String, stats != "success" {
-                failure = lastMessage.isEmpty ? "Antigravity stopped (\(stats))." : lastMessage
+            guard let res = json["result"] as? [String: Any] else { return }
+            if let msg = res["response"] as? String, !msg.isEmpty {
+                lastMessage = msg.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            if let msg = json["response"] as? String, !msg.isEmpty {
-                lastMessage = msg
+            if let status = res["status"] as? String, status.uppercased() != "SUCCESS" {
+                failure = lastMessage.isEmpty ? "Antigravity stopped (\(status))." : lastMessage
             }
         case "error":
-            if let msg = json["message"] as? String, !msg.isEmpty {
+            if let msg = json["message"] as? String ?? (json["error"] as? [String: Any])?["message"] as? String, !msg.isEmpty {
                 failure = msg
             }
         default: break
@@ -804,7 +817,7 @@ final class MagicAgent: ObservableObject {
         let cli: URL? = switch kind {
         case .claude: AgentConnect.shared.claudeCLI
         case .chatgpt: AgentConnect.shared.codexCLI
-        case .antigravity: AgentConnect.shared.geminiCLI
+        case .antigravity: AgentConnect.shared.agyCLI
         }
         guard ask.runModal() == .alertFirstButtonReturn, let cli else { return }
         let retry = lastRun

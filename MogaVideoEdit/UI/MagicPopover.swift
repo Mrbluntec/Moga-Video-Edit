@@ -91,8 +91,8 @@ struct MagicPopover: View {
                 }
             } else if !ai.runnable(kind) {
                 if kind == .antigravity {
-                    Centered(logo: AppLogo(kind: kind, size: 36), title: "Install Gemini CLI",
-                             text: "Antigravity is connected for editing from the Antigravity app. To run Magic directly here, install the Gemini CLI (brew install gemini-cli).") {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "Install Antigravity CLI",
+                             text: "Antigravity is connected for editing from the Antigravity app. To run Magic directly here, install the Antigravity CLI (`agy`).") {
                         PillButton(title: "Open Antigravity", prominent: true) {
                             if let url = AgentConnect.appURL(AgentConnect.antigravityBundleID) {
                                 NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
