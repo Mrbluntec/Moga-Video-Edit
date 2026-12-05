@@ -127,6 +127,22 @@ enum MCPApp {
         return ["closed": closed, "title": model.title]
     }
 
+    /// Packages the active project and only its used timeline assets into a portable folder.
+    static func packageProject(_ args: [String: Any], _ model: EditorModel) throws -> [String: Any] {
+        guard let raw = args["folder"] as? String, !raw.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw MCPToolError("Give the destination folder path in `folder`.")
+        }
+        let expanded = (raw as NSString).expandingTildeInPath
+        let folder = URL(fileURLWithPath: expanded, isDirectory: true)
+        let res = try model.packageProject(to: folder)
+        return [
+            "folder": folder.path,
+            "project": res.projectURL.path,
+            "copied_assets": res.copied,
+            "missing_assets": res.missing,
+        ]
+    }
+
     /// Empties the Open Recent list (File › Open Recent › Clear Menu).
     static func clearRecents(_ model: EditorModel) -> [String: Any] {
         model.clearRecents()

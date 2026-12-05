@@ -178,6 +178,7 @@ enum Theme {
             case .image: return image
             case .text: return textClip
             case .solid: return solid
+            case .model3D: return NSColor(hex: 0x0EA5E9)
             }
         }
 
@@ -190,6 +191,7 @@ enum Theme {
             case .audio: return NSColor(hex: 0x9AC31C)
             case .text: return NSColor(hex: 0x8A6FB0)
             case .solid: return NSColor(hex: 0xFF4A1C)
+            case .model3D: return NSColor(hex: 0x0EA5E9)
             }
         }
     }

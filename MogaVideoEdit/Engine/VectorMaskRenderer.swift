@@ -26,8 +26,10 @@ enum VectorMaskRenderer {
     /// `track` es el desplazamiento del punto seguido (en fracciones del cuadro): las máscaras con `followsTrack`
     /// se mueven con él (la rotoscopia).
     static func apply(_ image: CIImage, _ masks: [VectorMask], canvas: CGSize, track: CGPoint = .zero) -> CIImage {
-        guard !masks.isEmpty else { return image }
-        guard let cg = coverage(masks, canvas: canvas, track: track) else { return image }
+        // MOGA: las máscaras de trazado libre aún abiertas (dibujándose con el Pen Tool) no recortan hasta cerrarse.
+        let active = masks.filter { !($0.shape == .freeform && (!$0.path.closed || $0.path.vertices.count < 3)) }
+        guard !active.isEmpty else { return image }
+        guard let cg = coverage(active, canvas: canvas, track: track) else { return image }
         return image.applyingFilter("CIBlendWithAlphaMask", parameters: [
             kCIInputBackgroundImageKey: CIImage.empty(),
             kCIInputMaskImageKey: CIImage(cgImage: cg),

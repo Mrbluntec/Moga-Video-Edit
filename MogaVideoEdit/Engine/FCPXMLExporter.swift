@@ -223,7 +223,7 @@ enum FCPXMLExporter {
                 out += "\(indent)</video>\n"
                 return out
 
-            case .image:
+            case .image, .model3D:
                 guard let assetID = clip.assetID, let ref = assetResourceID[assetID],
                       let asset = project.asset(assetID) else {
                     return "\(indent)<gap offset=\"\(offset.fcpxml)\" duration=\"\(duration.fcpxml)\"/>\n"

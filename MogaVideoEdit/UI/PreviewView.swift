@@ -166,9 +166,13 @@ struct PreviewView: View {
                     if let c = clip, c.isTransformable, let m = c.mask, m.on, !model.isPlaying, source.current == nil {
                         MaskHandles(model: model, clip: c, mask: m, w: w, h: h)
                     }
-                    // MOGA: los nodos de las máscaras vectoriales, para darle forma al recorte.
-                    if let c = clip, c.isTransformable, let vm = c.vectorMasks, !vm.isEmpty, !model.isPlaying, source.current == nil {
-                        VectorMaskHandles(model: model, clip: c, masks: vm, w: w, h: h)
+                    // MOGA: los nodos de las máscaras vectoriales + Pen Tool interactivo para curvas Bézier.
+                    if !model.isPlaying, source.current == nil {
+                        if let c = clip, c.isTransformable, (model.penToolActive || !(c.vectorMasks ?? []).isEmpty) {
+                            VectorMaskHandles(model: model, clip: c, masks: c.vectorMasks ?? [], w: w, h: h, penMode: model.penToolActive)
+                        } else if model.penToolActive {
+                            PenToolEmptyCanvas(model: model, w: w, h: h)
+                        }
                     }
                     // MOGA: el objetivo del seguimiento, para llevarlo sobre lo que se quiere seguir.
                     if let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
@@ -181,6 +185,7 @@ struct PreviewView: View {
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("viewer"))
                         .onChanged { v in
+                            guard !model.penToolActive else { return }
                             guard let c = target else { return }
                             if c.kind == .text {
                                 if moveStart == nil { moveStart = (c.text.x, c.text.y) }
@@ -295,10 +300,14 @@ private struct VectorMaskHandles: View {
     let masks: [VectorMask]
     let w: CGFloat
     let h: CGFloat
-    /// La máscara y el nodo que se están moviendo.
-    @State private var drag: (mask: Int, node: Int)?
-    /// El punto de partida del arrastre, en el espacio del camino.
-    @State private var start: (mask: Int, node: Int, x: Double, y: Double)?
+    var penMode: Bool = false
+    /// La máscara y el nodo seleccionado (muestra sus manejadores Bézier in/out).
+    @State private var selectedNode: (mask: Int, node: Int)?
+    /// Estado del arrastre de un nodo existente (posición inicial del vértice).
+    @State private var nodeStart: (mask: Int, node: Int, vx: Double, vy: Double, px: Double, py: Double)?
+    /// Estado del arrastre al crear un punto nuevo con la Pen Tool (arrastrar estira las tangentes).
+    @State private var drawingVertex: (mask: Int, node: Int, x: Double, y: Double)?
+
     /// Cómo coloca el clip su dibujo ahora mismo (su escala y su desplazamiento, en fracciones del cuadro).
     private var placed: (scale: CGFloat, dx: CGFloat, dy: CGFloat) {
         guard let t = clip.transform?.at(model.playhead - clip.start) else { return (1, 0, 0) }
@@ -316,6 +325,12 @@ private struct VectorMaskHandles: View {
         let p = placed
         let x = Double((at.x - w / 2 - p.dx) / p.scale / w + 0.5) - mask.offsetX
         let y = Double((at.y - h / 2 - p.dy) / p.scale / h + 0.5) - mask.offsetY
+        return (x, y)
+    }
+    private func rawFraction(_ at: CGPoint) -> (Double, Double) {
+        let p = placed
+        let x = Double((at.x - w / 2 - p.dx) / p.scale / w + 0.5)
+        let y = Double((at.y - h / 2 - p.dy) / p.scale / h + 0.5)
         return (x, y)
     }
     /// El contorno de una máscara.
@@ -339,63 +354,376 @@ private struct VectorMaskHandles: View {
         }
         return p
     }
+
+    private var activeMaskIdx: Int? {
+        guard !masks.isEmpty else { return nil }
+        return min(max(0, model.penMaskIndex), masks.count - 1)
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
+            // Capa de captura del Pen Tool (debajo de los nodos y manejadores, encima del video).
+            if penMode {
+                Color.clear
+                    .frame(width: w, height: h)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .named("viewer"))
+                            .onChanged { v in handlePenDrag(v) }
+                            .onEnded { _ in
+                                drawingVertex = nil
+                                model.commitLive()
+                            }
+                    )
+            }
+
+            // Contornos de todas las máscaras vectoriales.
             ForEach(Array(masks.enumerated()), id: \.offset) { i, m in
+                let isActive = penMode && i == activeMaskIdx
                 outline(m)
-                    .stroke(Color.white.opacity(m.mode == .subtract ? 0.55 : 0.9),
-                            style: StrokeStyle(lineWidth: 1.2, dash: m.mode == .subtract ? [4, 3] : []))
+                    .stroke(isActive ? Color(hex: 0x38BDF8) : Color.white.opacity(m.mode == .subtract ? 0.55 : 0.9),
+                            style: StrokeStyle(lineWidth: isActive ? 1.8 : 1.2, dash: m.mode == .subtract ? [4, 3] : []))
                     .allowsHitTesting(false)
             }
+
+            // Líneas de tangentes Bézier (antenas) del nodo seleccionado o de la máscara activa en Pen Mode.
             ForEach(Array(masks.enumerated()), id: \.offset) { i, m in
                 ForEach(Array(m.path.vertices.enumerated()), id: \.offset) { j, v in
-                    node(i, j, at: view(v.x, v.y, m))
+                    let showHandles = (selectedNode?.mask == i && selectedNode?.node == j)
+                        || (penMode && i == activeMaskIdx && (abs(v.inX) > 1e-4 || abs(v.inY) > 1e-4 || abs(v.outX) > 1e-4 || abs(v.outY) > 1e-4))
+                    if showHandles {
+                        tangentOverlay(i, j, vertex: v, mask: m)
+                    }
                 }
+            }
+
+            // Nodos (vértices) de cada máscara.
+            ForEach(Array(masks.enumerated()), id: \.offset) { i, m in
+                ForEach(Array(m.path.vertices.enumerated()), id: \.offset) { j, v in
+                    node(i, j, at: view(v.x, v.y, m), isFirstOpen: penMode && i == activeMaskIdx && !m.path.closed && j == 0 && m.path.vertices.count >= 3)
+                }
+            }
+
+            // Barra flotante del Pen Tool arriba del visor.
+            if penMode {
+                penHUD
+                    .frame(width: w, alignment: .top)
+                    .padding(.top, 8)
             }
         }
         .frame(width: w, height: h, alignment: .topLeading)
+        .onExitCommand { if penMode { model.penToolActive = false } }
     }
-    /// Un nodo: el punto que se arrastra.
-    private func node(_ maskIndex: Int, _ nodeIndex: Int, at: CGPoint) -> some View {
-        ZStack {
-            Circle().fill(Color.white).frame(width: 8, height: 8)
-            Circle().strokeBorder(Color.black.opacity(0.4), lineWidth: 0.5)
+
+    private var penHUD: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "pencil.tip").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(hex: 0x38BDF8))
+                Text("Pen Tool").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.white)
+            }
+            Text("Click: point · Drag: curve · Click edge: add · ⌥: break handle · 2× click: smooth")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.white.opacity(0.72))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if let idx = activeMaskIdx, !masks[idx].path.closed, masks[idx].path.vertices.count >= 3 {
+                Button("Close Path") { closeMask(idx) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.black)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color(hex: 0x38BDF8)))
+            }
+            Button("New Path") { model.startNewPenMask(on: clip.id) }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.white.opacity(0.9))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+            Button("Done") { model.penToolActive = false }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Color.white.opacity(0.22)))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.76)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+        .padding(.horizontal, 12)
+    }
+
+    /// Clic o arrastre sobre el lienzo en modo Pen Tool:
+    /// 1) Si hay una máscara cerrada y el clic cae cerca de una curva, inserta un punto exacto (De Casteljau).
+    /// 2) Si la máscara activa está abierta, añade un nuevo vértice y al arrastrar estira sus tangentes Bézier.
+    /// 3) Si no hay ninguna máscara abierta, crea una nueva máscara `.freeform` con el primer punto allí.
+    private func handlePenDrag(_ v: DragGesture.Value) {
+        if let d = drawingVertex {
+            guard d.mask < masks.count else { return }
+            let m = masks[d.mask]
+            let (lx, ly) = fraction(v.location, m)
+            let dx = lx - d.x, dy = ly - d.y
+            let distPx = hypot(v.location.x - v.startLocation.x, v.location.y - v.startLocation.y)
+            guard distPx >= 3 else { return }
+            model.live(autoCommit: false) { p in
+                guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks,
+                      d.mask < list.count, d.node < list[d.mask].path.vertices.count else { return }
+                var vert = list[d.mask].path.vertices[d.node]
+                vert.outX = dx; vert.outY = dy
+                vert.inX = -dx; vert.inY = -dy
+                list[d.mask].path.vertices[d.node] = vert
+                p.clips[i].vectorMasks = list
+            }
+            return
+        }
+
+        let aspect = Double(w / max(h, 1))
+        // ¿El clic cae sobre el contorno de alguna máscara existente? Insertar punto en la curva!
+        for (mi, m) in masks.enumerated() where m.path.vertices.count >= 2 {
+            let (fx, fy) = fraction(v.startLocation, m)
+            if let hit = m.path.closestPoint(to: fx, fy, aspect: aspect), hit.dist < 0.025 {
+                var insertedIdx = 0
+                model.live(autoCommit: false) { p in
+                    guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, mi < list.count else { return }
+                    insertedIdx = list[mi].path.insertPoint(onSegment: hit.segment, t: hit.t)
+                    list[mi].shape = .freeform
+                    list[mi].syncBounds()
+                    p.clips[i].vectorMasks = list
+                }
+                model.penMaskIndex = mi
+                selectedNode = (mi, insertedIdx)
+                let pt = m.path.eval(segment: hit.segment, t: hit.t)
+                drawingVertex = (mi, insertedIdx, pt.x, pt.y)
+                return
+            }
+        }
+
+        // Si la máscara activa está abierta, añadir vértice al final.
+        if let idx = activeMaskIdx, !masks[idx].path.closed {
+            let m = masks[idx]
+            let (fx, fy) = fraction(v.startLocation, m)
+            var newNode = 0
+            model.live(autoCommit: false) { p in
+                guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, idx < list.count else { return }
+                list[idx].path.vertices.append(VectorMaskVertex(x: fx, y: fy))
+                newNode = list[idx].path.vertices.count - 1
+                list[idx].syncBounds()
+                p.clips[i].vectorMasks = list
+            }
+            selectedNode = (idx, newNode)
+            drawingVertex = (idx, newNode, fx, fy)
+        } else {
+            // Crear nueva máscara `.freeform` abierta con este primer vértice.
+            let (fx, fy) = rawFraction(v.startLocation)
+            model.startNewPenMask(on: clip.id, firstVertex: VectorMaskVertex(x: fx, y: fy))
+            let newMask = model.penMaskIndex
+            selectedNode = (newMask, 0)
+            drawingVertex = (newMask, 0, fx, fy)
+        }
+    }
+
+    @ViewBuilder
+    private func tangentOverlay(_ maskIndex: Int, _ nodeIndex: Int, vertex v: VectorMaskVertex, mask m: VectorMask) -> some View {
+        let center = view(v.x, v.y, m)
+        let inPt = view(v.x + v.inX, v.y + v.inY, m)
+        let outPt = view(v.x + v.outX, v.y + v.outY, m)
+        let hasIn = abs(v.inX) > 1e-4 || abs(v.inY) > 1e-4
+        let hasOut = abs(v.outX) > 1e-4 || abs(v.outY) > 1e-4
+        if hasIn {
+            Path { p in p.move(to: center); p.addLine(to: inPt) }
+                .stroke(Color(hex: 0x38BDF8).opacity(0.75), lineWidth: 1)
+                .allowsHitTesting(false)
+            handleDot(maskIndex, nodeIndex, isOut: false, at: inPt)
+        }
+        if hasOut {
+            Path { p in p.move(to: center); p.addLine(to: outPt) }
+                .stroke(Color(hex: 0x38BDF8).opacity(0.75), lineWidth: 1)
+                .allowsHitTesting(false)
+            handleDot(maskIndex, nodeIndex, isOut: true, at: outPt)
+        }
+    }
+
+    private func handleDot(_ maskIndex: Int, _ nodeIndex: Int, isOut: Bool, at: CGPoint) -> some View {
+        Circle()
+            .fill(Color(hex: 0x38BDF8))
+            .overlay(Circle().strokeBorder(Color.black.opacity(0.5), lineWidth: 0.5))
+            .frame(width: 7, height: 7)
+            .frame(width: 18, height: 18)
+            .contentShape(Rectangle())
+            .position(at)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .named("viewer"))
+                    .onChanged { drag in
+                        guard maskIndex < masks.count, nodeIndex < masks[maskIndex].path.vertices.count else { return }
+                        let m = masks[maskIndex]
+                        let vert = m.path.vertices[nodeIndex]
+                        let (lx, ly) = fraction(drag.location, m)
+                        let broken = NSEvent.modifierFlags.contains(.option)
+                        model.live(autoCommit: false) { p in
+                            guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks,
+                                  maskIndex < list.count else { return }
+                            list[maskIndex].shape = .freeform
+                            list[maskIndex].path.setHandle(vertex: nodeIndex, isOut: isOut,
+                                                           dx: lx - vert.x, dy: ly - vert.y, broken: broken)
+                            p.clips[i].vectorMasks = list
+                        }
+                    }
+                    .onEnded { _ in model.commitLive() }
+            )
+    }
+
+    /// Un nodo: clic para cerrar (si es el 1º de una curva abierta), arrastrar para mover,
+    /// doble clic para alternar suave/esquina, clic derecho para borrar/cerrar.
+    private func node(_ maskIndex: Int, _ nodeIndex: Int, at: CGPoint, isFirstOpen: Bool) -> some View {
+        let isSelected = selectedNode?.mask == maskIndex && selectedNode?.node == nodeIndex
+        return ZStack {
+            Circle()
+                .fill(isFirstOpen ? Color(hex: 0x38BDF8) : isSelected ? Color(hex: 0xFF4A1C) : Color.white)
+                .frame(width: isFirstOpen || isSelected ? 10 : 8, height: isFirstOpen || isSelected ? 10 : 8)
+            Circle()
+                .strokeBorder(Color.black.opacity(0.5), lineWidth: 0.75)
+                .frame(width: isFirstOpen || isSelected ? 10 : 8, height: isFirstOpen || isSelected ? 10 : 8)
         }
         .frame(width: 20, height: 20)
         .contentShape(Rectangle())
         .position(at)
+        .onTapGesture(count: 2) {
+            toggleSmooth(maskIndex, nodeIndex)
+        }
+        .onTapGesture(count: 1) {
+            if isFirstOpen {
+                closeMask(maskIndex)
+            } else {
+                selectedNode = (maskIndex, nodeIndex)
+                model.penMaskIndex = maskIndex
+            }
+        }
+        .contextMenu {
+            Button("Toggle Smooth / Corner") { toggleSmooth(maskIndex, nodeIndex) }
+            if maskIndex < masks.count {
+                Button(masks[maskIndex].path.closed ? "Open Path" : "Close Path") {
+                    toggleClosed(maskIndex)
+                }
+            }
+            Divider()
+            Button("Delete Point", role: .destructive) { deleteNode(maskIndex, nodeIndex) }
+        }
         .highPriorityGesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .named("viewer"))
+            DragGesture(minimumDistance: 2, coordinateSpace: .named("viewer"))
                 .onChanged { v in
-                    if start == nil {
+                    if nodeStart == nil {
+                        guard maskIndex < masks.count, nodeIndex < masks[maskIndex].path.vertices.count else { return }
                         let m = masks[maskIndex]
-                        let (x, y) = fraction(v.startLocation, m)
-                        start = (maskIndex, nodeIndex, x, y)
+                        let vert = m.path.vertices[nodeIndex]
+                        let (px, py) = fraction(v.startLocation, m)
+                        nodeStart = (maskIndex, nodeIndex, vert.x, vert.y, px, py)
+                        selectedNode = (maskIndex, nodeIndex)
+                        model.penMaskIndex = maskIndex
                     }
-                    guard let s = start, s.mask == maskIndex, s.node == nodeIndex else { return }
+                    guard let s = nodeStart, s.mask == maskIndex, s.node == nodeIndex, maskIndex < masks.count else { return }
                     let m = masks[maskIndex]
-                    let (x, y) = fraction(v.location, m)
-                    move(maskIndex, nodeIndex, to: (x, y), from: (s.x, s.y))
+                    let (nx, ny) = fraction(v.location, m)
+                    move(maskIndex, nodeIndex, to: (s.vx + (nx - s.px), s.vy + (ny - s.py)))
                 }
                 .onEnded { _ in
-                    start = nil
+                    nodeStart = nil
                     model.commitLive()
                 })
     }
-    /// Mueve un nodo (con sus tangentes, para que la curva no se deforme) o la máscara entera.
-    private func move(_ maskIndex: Int, _ nodeIndex: Int, to: (Double, Double), from: (Double, Double)) {
-        let dx = to.0 - from.0, dy = to.1 - from.1
+
+    /// Mueve un nodo a su nueva posición `(nx, ny)` manteniendo intactas sus tangentes relativas `in`/`out`.
+    private func move(_ maskIndex: Int, _ nodeIndex: Int, to: (Double, Double)) {
         model.live(autoCommit: false) { p in
             guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, maskIndex < list.count else { return }
             guard nodeIndex < list[maskIndex].path.vertices.count else { return }
-            var v = list[maskIndex].path.vertices[nodeIndex]
-            v.x += dx; v.y += dy
-            v.inX += dx; v.inY += dy
-            v.outX += dx; v.outY += dy
-            list[maskIndex].path.vertices[nodeIndex] = v
+            list[maskIndex].path.vertices[nodeIndex].x = to.0
+            list[maskIndex].path.vertices[nodeIndex].y = to.1
+            list[maskIndex].shape = .freeform
             list[maskIndex].syncBounds()
             p.clips[i].vectorMasks = list
         }
+    }
+
+    private func closeMask(_ maskIndex: Int) {
+        model.mutate(action: "Close Mask Path") { p in
+            guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, maskIndex < list.count else { return }
+            list[maskIndex].path.closed = true
+            list[maskIndex].syncBounds()
+            p.clips[i].vectorMasks = list
+        }
+    }
+
+    private func toggleClosed(_ maskIndex: Int) {
+        model.mutate(action: "Toggle Path Closed") { p in
+            guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, maskIndex < list.count else { return }
+            list[maskIndex].path.closed.toggle()
+            p.clips[i].vectorMasks = list
+        }
+    }
+
+    private func toggleSmooth(_ maskIndex: Int, _ nodeIndex: Int) {
+        model.mutate(action: "Convert Mask Point") { p in
+            guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, maskIndex < list.count else { return }
+            list[maskIndex].shape = .freeform
+            list[maskIndex].path.toggleSmooth(at: nodeIndex)
+            p.clips[i].vectorMasks = list
+        }
+    }
+
+    private func deleteNode(_ maskIndex: Int, _ nodeIndex: Int) {
+        selectedNode = nil
+        model.mutate(action: "Delete Mask Point") { p in
+            guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, maskIndex < list.count else { return }
+            list[maskIndex].shape = .freeform
+            list[maskIndex].path.removeVertex(at: nodeIndex)
+            list[maskIndex].syncBounds()
+            p.clips[i].vectorMasks = list
+        }
+    }
+}
+
+/// Lienzo del Pen Tool cuando no hay ningún clip seleccionado en el cabezal: al hacer clic crea un Shape Layer (Solid) con el primer punto.
+private struct PenToolEmptyCanvas: View {
+    @ObservedObject var model: EditorModel
+    let w: CGFloat
+    let h: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.clear
+                .frame(width: w, height: h)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("viewer"))
+                        .onEnded { v in
+                            let fx = Double(v.startLocation.x / max(w, 1))
+                            let fy = Double(v.startLocation.y / max(h, 1))
+                            let dx = Double((v.location.x - v.startLocation.x) / max(w, 1))
+                            let dy = Double((v.location.y - v.startLocation.y) / max(h, 1))
+                            let dist = hypot(v.location.x - v.startLocation.x, v.location.y - v.startLocation.y)
+                            let vert = dist >= 3
+                                ? VectorMaskVertex(x: fx, y: fy, inX: -dx, inY: -dy, outX: dx, outY: dy)
+                                : VectorMaskVertex(x: fx, y: fy)
+                            model.startNewPenMask(firstVertex: vert)
+                        }
+                )
+            HStack(spacing: 8) {
+                Image(systemName: "pencil.tip").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(hex: 0x38BDF8))
+                Text("Pen Tool — Click anywhere to create a freeform shape layer")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.white)
+                Spacer(minLength: 4)
+                Button("Done") { model.penToolActive = false }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.white)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white.opacity(0.22)))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.76)))
+            .padding(.horizontal, 12).padding(.top, 8)
+        }
+        .frame(width: w, height: h, alignment: .top)
+        .onExitCommand { model.penToolActive = false }
     }
 }
 /// A clip's mask in the viewer: its outline, a dot on each edge to size it (from its middle, snapping to a square),
@@ -535,6 +863,7 @@ struct TransportBar: View {
                         .foregroundStyle(Theme.textFaint)
                 }
                 Spacer()
+                IconButton(symbol: "pencil.tip", active: model.penToolActive, size: 28, help: "Pen Tool — Draw Bezier Masks & Shapes (G)") { model.togglePenTool() }
                 IconButton(symbol: "repeat", active: model.loop, size: 28, help: "Loop Playback (L)") { model.loop.toggle() }
                 // Output level, left and right.
                 HStack(spacing: 2) {

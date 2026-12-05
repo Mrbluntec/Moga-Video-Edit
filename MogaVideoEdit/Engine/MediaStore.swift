@@ -127,6 +127,18 @@ final class MediaStore: ObservableObject {
     func importFile(_ url: URL, replacing old: MediaAsset? = nil) async -> MediaAsset? {
         let name = old?.name ?? url.deletingPathExtension().lastPathComponent
         let id = old?.id ?? UUID()
+        // MOGA: modelos 3D (.obj, .glb, .gltf, .usdz, .dae, .stl, .abc)
+        if Model3DRenderer.isModel3D(url) {
+            let valid = await Task.detached(priority: .userInitiated) {
+                Model3DRenderer.shared.loadTemplate(url: url) != nil
+            }.value
+            guard valid else { return nil }
+            if let old, old.kind != .model3D { return nil }
+            let asset = MediaAsset(id: id, path: url.path, name: name, kind: .model3D, duration: 0, width: 1920, height: 1080, fps: 0, hasAudio: false)
+            forget(id)
+            loadModel3D(asset)
+            return asset
+        }
         if let type = UTType(filenameExtension: url.pathExtension.lowercased()), type.conforms(to: .image) {
             if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
                CGImageSourceGetCount(src) <= 1,
@@ -199,7 +211,9 @@ final class MediaStore: ObservableObject {
         expect(assets)
         var pending: [MediaAsset] = []
         for a in assets where runtimes[a.id] == nil {
-            if a.kind == .image { loadStill(a) } else { pending.append(a) }
+            if a.kind == .image { loadStill(a) }
+            else if a.kind == .model3D { loadModel3D(a) }
+            else { pending.append(a) }
         }
         guard !pending.isEmpty else { return reconverted }
         // Probe media concurrently (bounded to 4 in flight) so large projects open much faster without thrashing disk.
@@ -246,7 +260,39 @@ final class MediaStore: ObservableObject {
     }
 
     func isOffline(_ asset: MediaAsset) -> Bool {
-        asset.kind == .image ? stills[asset.id] == nil : runtimes[asset.id] == nil
+        switch asset.kind {
+        case .image: stills[asset.id] == nil
+        case .model3D: modelURLs[asset.id] == nil
+        case .video, .audio: runtimes[asset.id] == nil
+        }
+    }
+
+    private var modelURLs: [UUID: URL] = [:]
+
+    func modelURL(_ id: UUID?) -> URL? {
+        guard let id else { return nil }
+        return modelURLs[id]
+    }
+
+    private func loadModel3D(_ asset: MediaAsset) {
+        let url = asset.url
+        let id = asset.id
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            opened(id)
+            return
+        }
+        stamps[id] = FileStamp(asset.path)
+        modelURLs[id] = url
+        opening.remove(id)
+        notifyVisual()
+        Task.detached(priority: .userInitiated) {
+            let thumb = Model3DRenderer.shared.thumbnail(url: url)
+            await MainActor.run { [weak self] in
+                if let thumb { self?.posters[id] = thumb }
+                self?.onStillLoaded?()
+                self?.notifyVisual()
+            }
+        }
     }
 
     private var tagURLs: [UUID: URL] = [:]

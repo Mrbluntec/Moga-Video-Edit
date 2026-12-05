@@ -47,13 +47,14 @@ struct VectorMask: Codable, Hashable {
     }
     /// La forma que puede rehacer el camino.
     enum Shape: String, Codable, CaseIterable {
-        case rectangle, ellipse, star, polygon
+        case rectangle, ellipse, star, polygon, freeform
         var label: String {
             switch self {
             case .rectangle: "Rectangle"
             case .ellipse: "Ellipse"
             case .star: "Star"
             case .polygon: "Polygon"
+            case .freeform: "Pen Path"
             }
         }
         var symbol: String {
@@ -62,6 +63,7 @@ struct VectorMask: Codable, Hashable {
             case .ellipse: "circle"
             case .star: "star"
             case .polygon: "hexagon"
+            case .freeform: "pencil.tip"
             }
         }
     }
@@ -121,6 +123,7 @@ struct VectorMask: Codable, Hashable {
     }
     /// Rehace el camino desde la forma y sus medidas (cambia la forma; borra los puntos movidos a mano).
     mutating func regenerate() {
+        guard shape != .freeform else { return }
         path = VectorMaskPath.generated(shape: shape, x: x, y: y, width: width, height: height,
                                         corner: corner, points: points, inner: inner)
     }
@@ -217,7 +220,141 @@ extension VectorMaskPath {
         case .ellipse: return .ellipse(cx: x, cy: y, w: width, h: height)
         case .star: return .star(cx: x, cy: y, w: width, h: height, points: points, inner: inner)
         case .polygon: return .star(cx: x, cy: y, w: width, h: height, points: points, inner: 1)
+        case .freeform: return VectorMaskPath(vertices: [], closed: false)
         }
+    }
+
+    // MARK: - Operaciones Bézier del Pen Tool (De Casteljau, tangentes y edición de puntos)
+
+    var segmentCount: Int {
+        guard vertices.count >= 2 else { return 0 }
+        return closed ? vertices.count : vertices.count - 1
+    }
+
+    /// Evalúa la curva Bézier cúbica del segmento `seg` en `t` (0...1).
+    func eval(segment seg: Int, t: Double) -> (x: Double, y: Double) {
+        let n = vertices.count
+        let a = vertices[seg], b = vertices[(seg + 1) % n]
+        let p0x = a.x, p0y = a.y
+        let p1x = a.x + a.outX, p1y = a.y + a.outY
+        let p2x = b.x + b.inX, p2y = b.y + b.inY
+        let p3x = b.x, p3y = b.y
+        let u = 1 - t
+        let u2 = u * u, t2 = t * t
+        let x = u2 * u * p0x + 3 * u2 * t * p1x + 3 * u * t2 * p2x + t2 * t * p3x
+        let y = u2 * u * p0y + 3 * u2 * t * p1y + 3 * u * t2 * p2y + t2 * t * p3y
+        return (x, y)
+    }
+
+    /// Busca el punto más cercano del contorno a `(x, y)` (con `aspect = w/h` para medir distancia isotrópica).
+    func closestPoint(to x: Double, _ y: Double, aspect: Double = 16.0 / 9.0) -> (segment: Int, t: Double, dist: Double)? {
+        let count = segmentCount
+        guard count > 0 else { return nil }
+        var best: (Int, Double, Double)?
+        let steps = 28
+        for seg in 0..<count {
+            for k in 1..<steps {
+                let t = Double(k) / Double(steps)
+                let pt = eval(segment: seg, t: t)
+                let dx = (pt.x - x) * aspect
+                let dy = pt.y - y
+                let d = (dx * dx + dy * dy).squareRoot()
+                if best == nil || d < best!.2 { best = (seg, t, d) }
+            }
+        }
+        return best
+    }
+
+    /// Subdivisión exacta de De Casteljau: inserta un punto en el segmento `seg` en `t` sin deformar la curva.
+    @discardableResult
+    mutating func insertPoint(onSegment seg: Int, t: Double) -> Int {
+        let n = vertices.count
+        guard seg >= 0, seg < segmentCount else { return 0 }
+        let nextIdx = (seg + 1) % n
+        var a = vertices[seg], b = vertices[nextIdx]
+        let p0 = (a.x, a.y)
+        let p1 = (a.x + a.outX, a.y + a.outY)
+        let p2 = (b.x + b.inX, b.y + b.inY)
+        let p3 = (b.x, b.y)
+
+        func lerp(_ u: (Double, Double), _ v: (Double, Double)) -> (Double, Double) {
+            (u.0 + (v.0 - u.0) * t, u.1 + (v.1 - u.1) * t)
+        }
+        let q0 = lerp(p0, p1), q1 = lerp(p1, p2), q2 = lerp(p2, p3)
+        let r0 = lerp(q0, q1), r1 = lerp(q1, q2)
+        let m = lerp(r0, r1)
+
+        a.outX = q0.0 - a.x; a.outY = q0.1 - a.y
+        b.inX = q2.0 - b.x; b.inY = q2.1 - b.y
+        vertices[seg] = a
+        vertices[nextIdx] = b
+
+        let inserted = VectorMaskVertex(x: m.0, y: m.1,
+                                        inX: r0.0 - m.0, inY: r0.1 - m.1,
+                                        outX: r1.0 - m.0, outY: r1.1 - m.1)
+        let insertAt = seg + 1
+        vertices.insert(inserted, at: insertAt)
+        return insertAt
+    }
+
+    /// Alterna un vértice entre esquina aguda (tangentes 0) y curva suave (tangentes Catmull-Rom).
+    mutating func toggleSmooth(at index: Int) {
+        let n = vertices.count
+        guard index >= 0, index < n else { return }
+        var v = vertices[index]
+        let hasHandles = (v.inX * v.inX + v.inY * v.inY + v.outX * v.outX + v.outY * v.outY) > 1e-6
+        if hasHandles {
+            v.inX = 0; v.inY = 0; v.outX = 0; v.outY = 0
+        } else if n >= 3 {
+            let prev = vertices[(index - 1 + n) % n]
+            let next = vertices[(index + 1) % n]
+            let tx = (next.x - prev.x) * 0.2
+            let ty = (next.y - prev.y) * 0.2
+            v.inX = -tx; v.inY = -ty
+            v.outX = tx; v.outY = ty
+        }
+        vertices[index] = v
+    }
+
+    /// Ajusta la tangente `out` (o `in`) de un vértice; salvo `broken == true` (Option), mantiene la opuesta colineal.
+    mutating func setHandle(vertex index: Int, isOut: Bool, dx: Double, dy: Double, broken: Bool) {
+        guard index >= 0, index < vertices.count else { return }
+        var v = vertices[index]
+        if isOut {
+            v.outX = dx; v.outY = dy
+            if !broken {
+                let len = (dx * dx + dy * dy).squareRoot()
+                let oppLen = (v.inX * v.inX + v.inY * v.inY).squareRoot()
+                if len > 1e-6 {
+                    let keep = oppLen > 1e-6 ? oppLen : len
+                    v.inX = -dx / len * keep
+                    v.inY = -dy / len * keep
+                } else {
+                    v.inX = 0; v.inY = 0
+                }
+            }
+        } else {
+            v.inX = dx; v.inY = dy
+            if !broken {
+                let len = (dx * dx + dy * dy).squareRoot()
+                let oppLen = (v.outX * v.outX + v.outY * v.outY).squareRoot()
+                if len > 1e-6 {
+                    let keep = oppLen > 1e-6 ? oppLen : len
+                    v.outX = -dx / len * keep
+                    v.outY = -dy / len * keep
+                } else {
+                    v.outX = 0; v.outY = 0
+                }
+            }
+        }
+        vertices[index] = v
+    }
+
+    /// Elimina un vértice del trazado.
+    mutating func removeVertex(at index: Int) {
+        guard index >= 0, index < vertices.count else { return }
+        vertices.remove(at: index)
+        if vertices.count < 3 { closed = false }
     }
 }
 /// MOGA: decodificar campo a campo, para que una máscara guardada antes de que existiera un campo siga abriendo.

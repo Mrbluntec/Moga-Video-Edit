@@ -42,7 +42,7 @@ struct Track: Identifiable, Codable, Hashable {
 }
 
 enum ClipKind: String, Codable {
-    case video, audio, image, solid, text
+    case video, audio, image, solid, text, model3D
     var trackKind: TrackKind { self == .audio ? .audio : .video }
     var usesSource: Bool { self == .video || self == .audio }
 }
@@ -217,7 +217,7 @@ struct Clip: Identifiable, Codable, Hashable {
     var playsSource: Bool { kind.usesSource && !isFreeze }
 
     /// Clips that can be scaled and moved in the frame (text has its own placement).
-    var isTransformable: Bool { kind == .video || kind == .image || kind == .solid }
+    var isTransformable: Bool { kind == .video || kind == .image || kind == .solid || kind == .model3D }
 
     var end: Double { start + duration }
 
@@ -458,7 +458,7 @@ struct ClipTransform: Codable, Hashable {
     static let scaleRange = 0.05...10.0
 }
 
-enum MediaKind: String, Codable { case video, audio, image }
+enum MediaKind: String, Codable { case video, audio, image, model3D }
 
 struct MediaAsset: Identifiable, Codable, Hashable {
     var id = UUID()

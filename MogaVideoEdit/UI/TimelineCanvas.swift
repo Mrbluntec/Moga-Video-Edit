@@ -2133,6 +2133,9 @@ final class TimelineCanvas: NSView {
             ctx.fill(CGRect(x: r.minX, y: r.maxY - 5, width: r.width, height: 5))
         case .text:
             break
+        case .model3D:
+            ctx.setFillColor(NSColor(hex: 0x38BDF8).cgColor)
+            ctx.fill(CGRect(x: r.minX, y: r.maxY - 5, width: r.width, height: 5))
         }
 
         // MOGA: keyframes — a small diamond at each key time along the clip's lower edge.

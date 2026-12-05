@@ -261,6 +261,8 @@ struct MogaVideoEditApp: App {
                 Divider()
                 Button("Save") { model.save() }.keyboardShortcut(keys.menu(.save))
                 Button("Save As…") { model.saveAs() }.keyboardShortcut(keys.menu(.saveAs))
+                Button("Package Project…") { model.packageProject() }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
                 Divider()
                 Button("Import Media…") { model.showImportPanel() }.keyboardShortcut(keys.menu(.importMedia))
                 Button("Export…") { model.showExport = true }.keyboardShortcut(keys.menu(.export))
@@ -286,6 +288,8 @@ struct MogaVideoEditApp: App {
                     .disabled(!model.canFreezeFrame)
                 Button("Reverse") { model.reverseSelection() }.keyboardShortcut(keys.menu(.reverse))
                     .disabled(!model.canReverse)
+                Button(model.penToolActive ? "Exit Pen Tool" : "Pen Tool") { model.togglePenTool() }
+                    .keyboardShortcut("g", modifiers: [])
                 Divider()
                 Button("Copy Properties") { model.copyProperties() }
                     .keyboardShortcut(keys.menu(.copyProperties))

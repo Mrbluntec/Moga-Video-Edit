@@ -27,6 +27,8 @@ struct RenderLayer {
         /// Played forwards, read straight from the file (HDR and Log): at timeline time t the frame
         /// is the one showing at file time `clock.source(at: t)`.
         case decoded(ReverseFrames, CGImagePropertyOrientation, limit: Int, clock: SourceClock)
+        /// MOGA: modelo 3D real (.obj, .glb, .gltf, .usdz, .dae, .stl) renderizado en GPU con Metal/SceneKit.
+        case model3D(URL)
     }
 
     /// When the layer is drawn: the clip, plus any extra a transition shows before or after it.
@@ -99,10 +101,10 @@ struct RenderLayer {
         self.color = color
         transform = clip.transform.flatMap { $0.isIdentity ? nil : $0 }
         // Titles and sound have no effects.
-        let effects = clip.kind == .video || clip.kind == .image || clip.kind == .solid
+        let effects = clip.kind == .video || clip.kind == .image || clip.kind == .solid || clip.kind == .model3D
         mask = effects ? clip.mask.flatMap { $0.on ? $0 : nil } : nil
         vectorMasks = effects ? clip.vectorMasks.flatMap { $0.isEmpty ? nil : $0 } : nil
-        layer3D = clip.layer3D.flatMap { $0.is3D ? $0 : nil }
+        layer3D = clip.kind == .model3D ? (clip.layer3D ?? Layer3D(is3D: true)) : clip.layer3D.flatMap { $0.is3D ? $0 : nil }
         track = clip.track
         greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
         // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
@@ -144,6 +146,18 @@ struct RenderLayer {
 
     /// Giro en grados (positivo: en el sentido del reloj).
     func rotation(at t: Double) -> Double { layerRotation(anim, at: t - fadeStart) }
+
+    /// MOGA: propiedades 3D en `t` con los keyframes de `posZ`, `rotX`, `rotY` aplicados encima.
+    func layer3DResolved(at t: Double) -> Layer3D? {
+        guard var l = layer3D else { return nil }
+        if let a = anim {
+            let u = t - fadeStart
+            if let v = a.value(.posZ, at: u) { l.posZ = v }
+            if let v = a.value(.rotX, at: u) { l.rotX = v }
+            if let v = a.value(.rotY, at: u) { l.rotY = v }
+        }
+        return l
+    }
 
     /// MOGA: el desplazamiento del punto seguido en `t` (en fracciones del cuadro), para la máscara que lo
     /// persigue (la rotoscopia).
@@ -500,12 +514,44 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 // HDR: a solid's colour is SDR (sRGB), at standard white at most.
                 let c = instruction.hdr ? CIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha, colorSpace: sRGB) ?? color : color
                 image = CIImage(color: c).cropped(to: frame)
+            case .model3D(let url):
+                let tf = layer.framing(at: t) ?? ClipTransform()
+                let l3d = layer.layer3DResolved(at: t) ?? Layer3D(is3D: true)
+                let turn = layer.rotation(at: t)
+                let params = Model3DRenderer.RenderParams(
+                    posX: tf.x,
+                    posY: tf.y,
+                    posZ: l3d.posZ * instruction.unitScale,
+                    scale: tf.scale,
+                    rotX: l3d.rotX,
+                    rotY: l3d.rotY,
+                    rotZ: l3d.rotZ + turn,
+                    time: max(0, t - layer.fadeStart),
+                    camera: instruction.camera3D,
+                    light: instruction.light3D
+                )
+                guard let rendered = Model3DRenderer.shared.render(url: url, size: size, params: params) else { continue }
+                image = rendered
             }
             // Green screen, then the mask, on the clip's own picture (before Transform, so the mask goes with it).
             if let key = layer.greenScreen { image = ClipEffects.key(image, key) }
             if let mask = layer.mask { image = ClipEffects.mask(image, mask, canvas: size) }
-            // MOGA: las máscaras vectoriales, también sobre el dibujo propio del clip (antes de Transform).
-            if let masks = layer.vectorMasks {
+            // MOGA: las máscaras vectoriales, también sobre el dibujo propio del clip (antes de Transform),
+            // evaluando sus parámetros animables (feather, expansion, opacity) si tienen keyframes.
+            if var masks = layer.vectorMasks {
+                if let a = layer.anim {
+                    let u = t - layer.fadeStart
+                    let f = a.value(.maskFeather, at: u)
+                    let e = a.value(.maskExpansion, at: u)
+                    let o = a.value(.maskOpacity, at: u)
+                    if f != nil || e != nil || o != nil {
+                        for idx in masks.indices {
+                            if let f { masks[idx].feather = max(0, f) }
+                            if let e { masks[idx].expansion = e }
+                            if let o { masks[idx].opacity = min(max(o, 0), 1) }
+                        }
+                    }
+                }
                 // MOGA: la mascara que persigue al punto se mueve con el.
                 image = VectorMaskRenderer.apply(image, masks, canvas: size, track: layer.trackOffset(at: t))
             }
@@ -517,12 +563,22 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             if let r = layer.reveal, let w = layer.transition(at: t) {
                 image = TransitionFX.apply(image, kind: r.kind, progress: w, canvas: size)
             }
+            let isReal3D: Bool = { if case .model3D = layer.source { return true }; return false }()
             let turn = layer.rotation(at: t)
             // MOGA: la homografia de la capa 3D (si la hay) y su imagen plana, para poder mezclarla
             // con lo de abajo en el espacio de la camara (como en After Effects).
             var homografia3D: [Double]?
             var plano3D: CIImage?
-            if let l3d = layer.layer3D, let cam = instruction.camera3D, cam.enabled {
+            if isReal3D {
+                // El modelo 3D ya se proyectó en Metal con su cámara, luz y transformaciones 3D; sólo aplicamos DoF si la cámara lo pide.
+                if let cam = instruction.camera3D, cam.enabled, cam.dofEnabled, let l3d = layer.layer3DResolved(at: t) {
+                    let z = abs(l3d.posZ * instruction.unitScale - cam.posZ)
+                    let radius = cam.circleOfConfusion(z: z) / 2
+                    if radius > 0.2 {
+                        image = image.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                    }
+                }
+            } else if let l3d = layer.layer3DResolved(at: t), let cam = instruction.camera3D, cam.enabled {
                 // MOGA: la capa es 3D. Su posición y su escala son las de siempre, pero el giro y la
                 // profundidad se ven a través de la cámara: el compositor la proyecta con una homografía.
                 let cx = size.width / 2, cy = size.height / 2
@@ -574,6 +630,21 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 image = image.transformed(by: m)
             }
             // Grade and Hue/Saturation/Levels: in HDR, convert to HLG once around both cubes instead of twice.
+            // MOGA: también evaluamos keyframes animados de Color (exposure, contrast, saturation) en GPU.
+            if let a = layer.anim {
+                let u = t - layer.fadeStart
+                if let ev = a.value(.exposure, at: u), abs(ev) > 1e-4 {
+                    image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev])
+                }
+                let con = a.value(.contrast, at: u)
+                let sat = a.value(.saturation, at: u)
+                if con != nil || sat != nil {
+                    image = image.applyingFilter("CIColorControls", parameters: [
+                        kCIInputContrastKey: max(0, 1 + (con ?? 0)),
+                        kCIInputSaturationKey: max(0, 1 + (sat ?? 0)),
+                    ])
+                }
+            }
             if layer.cube != nil || layer.adjust != nil {
                 let clipBounds = image.extent
                 if instruction.hdr { image = image.matchedFromWorkingSpace(to: hlg) ?? image }

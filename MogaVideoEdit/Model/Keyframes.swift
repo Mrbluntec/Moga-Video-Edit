@@ -128,15 +128,26 @@ struct KeyTrack: Codable, Hashable {
 
 /// Lo que se puede animar en un clip (además de los controles de cada efecto, que usan `fx.<id>.<clave>`).
 enum AnimProp: String, CaseIterable, Codable {
-    case x, y, scale, rotation, opacity
+    case x, y, posZ, scale, rotX, rotY, rotation, opacity
+    case exposure, contrast, saturation
+    case maskFeather, maskExpansion, maskOpacity
 
     var label: String {
         switch self {
         case .x: "Position X"
         case .y: "Position Y"
+        case .posZ: "Position Z"
         case .scale: "Scale"
-        case .rotation: "Rotation"
+        case .rotX: "Rotation X"
+        case .rotY: "Rotation Y"
+        case .rotation: "Rotation Z"
         case .opacity: "Opacity"
+        case .exposure: "Exposure"
+        case .contrast: "Contrast"
+        case .saturation: "Saturation"
+        case .maskFeather: "Mask Feather"
+        case .maskExpansion: "Mask Expansion"
+        case .maskOpacity: "Mask Opacity"
         }
     }
 
@@ -144,9 +155,17 @@ enum AnimProp: String, CaseIterable, Codable {
         switch self {
         case .x: "arrow.left.and.right"
         case .y: "arrow.up.and.down"
+        case .posZ: "cube.transparent"
         case .scale: "arrow.up.left.and.arrow.down.right"
+        case .rotX, .rotY: "rotate.3d"
         case .rotation: "rotate.right"
         case .opacity: "circle.lefthalf.striped.horizontal"
+        case .exposure: "sun.max"
+        case .contrast: "circle.righthalf.filled"
+        case .saturation: "drop.halffull"
+        case .maskFeather: "aqi.medium"
+        case .maskExpansion: "arrow.up.left.and.down.right.magnifyingglass"
+        case .maskOpacity: "square.dashed"
         }
     }
 
@@ -154,25 +173,32 @@ enum AnimProp: String, CaseIterable, Codable {
     var range: ClosedRange<Double> {
         switch self {
         case .x, .y: -1.5...1.5
+        case .posZ: -2000...2000
         case .scale: 0.05...10
-        case .rotation: -720...720
-        case .opacity: 0...1
+        case .rotX, .rotY, .rotation: -720...720
+        case .opacity, .maskOpacity: 0...1
+        case .exposure: -2...2
+        case .contrast, .saturation: -1...1
+        case .maskFeather: 0...200
+        case .maskExpansion: -100...100
         }
     }
 
     /// El valor con el que empieza una propiedad que aún no se animó.
     var neutral: Double {
         switch self {
-        case .x, .y, .rotation: 0
-        case .scale, .opacity: 1
+        case .x, .y, .posZ, .rotX, .rotY, .rotation, .exposure, .contrast, .saturation, .maskFeather, .maskExpansion: 0
+        case .scale, .opacity, .maskOpacity: 1
         }
     }
 
-    /// Cómo se muestra: multiplicador y sufijo (X/Y y Opacity en %, Scale en %, Rotation en grados).
+    /// Cómo se muestra: multiplicador y sufijo.
     var shown: (k: Double, suffix: String) {
         switch self {
-        case .x, .y, .scale, .opacity: (100, "%")
-        case .rotation: (1, "°")
+        case .x, .y, .scale, .opacity, .maskOpacity, .contrast, .saturation: (100, "%")
+        case .posZ, .maskFeather, .maskExpansion: (1, "px")
+        case .rotX, .rotY, .rotation: (1, "°")
+        case .exposure: (1, " EV")
         }
     }
 }

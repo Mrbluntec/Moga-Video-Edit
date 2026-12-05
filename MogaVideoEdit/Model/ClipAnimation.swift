@@ -13,15 +13,28 @@ extension Clip {
             case .x: return text.x - 0.5
             case .y: return text.y - 0.5
             case .scale: return 1
-            case .rotation, .opacity: return p.neutral
+            case .posZ: return layer3D?.posZ ?? 0
+            case .rotX: return layer3D?.rotX ?? 0
+            case .rotY: return layer3D?.rotY ?? 0
+            default: return p.neutral
             }
         }
         let tf = transform?.at(animLocal(t)) ?? ClipTransform()
         switch p {
         case .x: return tf.x
         case .y: return tf.y
+        case .posZ: return layer3D?.posZ ?? 0
         case .scale: return tf.scale
-        case .rotation, .opacity: return p.neutral
+        case .rotX: return layer3D?.rotX ?? 0
+        case .rotY: return layer3D?.rotY ?? 0
+        case .rotation: return layer3D?.rotZ ?? p.neutral
+        case .opacity: return p.neutral
+        case .exposure: return grade?.exposure ?? 0
+        case .contrast: return grade?.contrast ?? 0
+        case .saturation: return grade?.saturation ?? 0
+        case .maskFeather: return vectorMasks?.first?.feather ?? mask?.feather ?? 0
+        case .maskExpansion: return vectorMasks?.first?.expansion ?? 0
+        case .maskOpacity: return vectorMasks?.first?.opacity ?? 1
         }
     }
 

@@ -777,6 +777,7 @@ private struct MentionOption: Identifiable {
             case .video: length + "  ·  Video"
             case .audio: length + "  ·  Audio"
             case .image: "Photo"
+            case .model3D: "3D Model"
             }
             return MentionOption(id: a.id.uuidString, name: a.name, detail: detail)
         }
@@ -804,6 +805,7 @@ private struct MentionOption: Identifiable {
                 case .image: "Photo"
                 case .solid: "Solid"
                 case .text: "Text"
+                case .model3D: "3D Model"
                 }
                 return MentionOption(id: l.id.uuidString, name: "clip:" + l.name, detail: "\(l.track)  ·  \(clock(l.start))  ·  \(kind)")
             }

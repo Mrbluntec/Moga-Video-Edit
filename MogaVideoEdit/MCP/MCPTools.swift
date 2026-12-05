@@ -284,9 +284,10 @@ enum MCPTools {
             let track = try trackArg(args["track"] as? String ?? (audioOnly ? "A1" : "V1"), p, kind: audioOnly ? .audio : .video)
             let start = max(0, (args["start"] as? Double) ?? (p.clips.filter { $0.trackID == track }.map(\.end).max() ?? 0))
             let source = max(0, (args["source_start"] as? Double) ?? 0)
-            guard asset.kind == .image || source < asset.duration - 0.05 else { throw MCPToolError("source_start is past the end of \(asset.name) (\(round3(asset.duration))s).") }
-            let rest = asset.kind == .image ? 5 : asset.duration - source
-            let length = max(1 / p.fps, min((args["duration"] as? Double) ?? rest, asset.kind == .image ? 3600 : rest))
+            let untimed = asset.kind == .image || asset.kind == .model3D
+            guard untimed || source < asset.duration - 0.05 else { throw MCPToolError("source_start is past the end of \(asset.name) (\(round3(asset.duration))s).") }
+            let rest = untimed ? 5 : asset.duration - source
+            let length = max(1 / p.fps, min((args["duration"] as? Double) ?? rest, untimed ? 3600 : rest))
             let audioTrack = audioOnly ? track : (p.freeTrack(.audio, start: start, duration: length) ?? p.audioTracks.first?.id ?? TrackToken.newAudio)
             var clips = model.makeClips(.asset(asset.id), at: p.snapFrame(start), videoTrack: audioOnly ? (p.videoTracks.first?.id ?? track) : track,
                                         audioTrack: audioTrack)
@@ -1198,6 +1199,8 @@ extension MCPTools {
                  ["path": str("The full path of the project file to open.")], required: ["path"]),
             tool("save_project_as", "Save project as", "Saves the project to the given path, overwriting the file if one is already there. The project then opens from that file.",
                  ["path": str("The full path to save it to.")], required: ["path"]),
+            tool("package_project", "Package project", "Collects the project file (.room) and only the media assets used on the timeline into a portable folder (Assets/ with relative paths).",
+                 ["folder": str("The destination folder path where the packaged project and Assets/ will be saved.")], required: ["folder"]),
             tool("list_projects", "List projects", "The projects open in tabs (title, file, unsaved changes, clips) and the ones opened or saved recently.", readOnly: true),
             tool("close_project", "Close project", "Closes the project in front, leaving an empty one in its place. It refuses when there are unsaved changes: save it with save_project_as first, or pass discard to throw the changes away.",
                  ["discard": ["type": "boolean", "description": "Throw the unsaved changes away instead of refusing. Nobody is asked."]]),
@@ -1592,8 +1595,24 @@ extension MCPTools {
                     if let v = double(o["offset_x"]) { m.offsetX = v.clamped(to: -2...2) }
                     if let v = double(o["offset_y"]) { m.offsetY = v.clamped(to: -2...2) }
                     if let b = o["follows_track"] as? Bool { m.followsTrack = b }
-                    // El camino se rehace desde la forma y sus medidas.
-                    m.regenerate()
+                    // MOGA: trazado libre con vértices Bézier (Pen Tool por MCP).
+                    if let verts = o["vertices"] as? [[String: Any]], !verts.isEmpty {
+                        var parsed: [VectorMaskVertex] = []
+                        for vd in verts {
+                            guard let vx = double(vd["x"]), let vy = double(vd["y"]) else { continue }
+                            parsed.append(VectorMaskVertex(
+                                x: vx, y: vy,
+                                inX: double(vd["in_x"]) ?? 0, inY: double(vd["in_y"]) ?? 0,
+                                outX: double(vd["out_x"]) ?? 0, outY: double(vd["out_y"]) ?? 0
+                            ))
+                        }
+                        m.shape = .freeform
+                        m.path = VectorMaskPath(vertices: parsed, closed: (o["closed"] as? Bool) ?? true)
+                        m.syncBounds()
+                    } else {
+                        // El camino se rehace desde la forma y sus medidas.
+                        m.regenerate()
+                    }
                     if let i = index, i >= 0, i < masks.count { masks[i] = m } else { masks.append(m) }
                 }
             }
@@ -2229,6 +2248,8 @@ extension MCPTools {
             return json(try MCPApp.openProject(args))
         case "save_project_as":
             return json(try MCPApp.saveProjectAs(args, model))
+        case "package_project":
+            return json(try MCPApp.packageProject(args, model))
         case "list_projects":
             return json(MCPApp.projectsJSON(model))
         case "close_project":

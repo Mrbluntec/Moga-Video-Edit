@@ -155,6 +155,76 @@ final class EditorModel: ObservableObject {
     @Published private(set) var isDirty = false
     @Published var showExport = false
     @Published var showAgents = false
+    /// MOGA: herramienta Pen Tool activa sobre el visor para dibujar/editar curvas Bézier, máscaras y formas libres.
+    @Published var penToolActive = false
+    /// Índice de la máscara vectorial actualmente activa en la Pen Tool.
+    @Published var penMaskIndex = 0
+
+    func togglePenTool() {
+        if penToolActive {
+            penToolActive = false
+            return
+        }
+        pause()
+        penToolActive = true
+        if let cid = selection.first, let c = project.clips.first(where: { $0.id == cid }),
+           let list = c.vectorMasks, !list.isEmpty {
+            penMaskIndex = list.count - 1
+        } else {
+            penMaskIndex = 0
+        }
+    }
+
+    /// Crea una nueva máscara de trazado libre (`.freeform`) en el clip indicado (o crea un Shape Layer Solid
+    /// en el cabezal si no hay ningún clip transformable seleccionado) y activa la Pen Tool.
+    @discardableResult
+    func startNewPenMask(on clipID: UUID? = nil, firstVertex: VectorMaskVertex? = nil) -> UUID? {
+        pause()
+        var targetID = clipID ?? selection.first(where: { id in
+            project.clips.first(where: { $0.id == id })?.isTransformable == true
+        })
+        if targetID == nil {
+            let t = playhead
+            if let under = project.clips.last(where: { $0.isTransformable && t >= $0.start && t <= $0.end }) {
+                targetID = under.id
+            }
+        }
+        var mask = VectorMask(shape: .freeform)
+        mask.path = VectorMaskPath(vertices: firstVertex.map { [$0] } ?? [], closed: false)
+        if let id = targetID {
+            var newIndex = 0
+            mutate(action: "Pen Mask") { p in
+                guard let i = p.index(of: id) else { return }
+                var list = p.clips[i].vectorMasks ?? []
+                list.append(mask)
+                newIndex = list.count - 1
+                p.clips[i].vectorMasks = list
+            }
+            selection = [id]
+            penMaskIndex = newIndex
+            penToolActive = true
+            return id
+        } else {
+            // Sin clip en el cabezal: crear un Shape Layer (Solid) con máscara Pen Path, como en After Effects.
+            let t = project.snapFrame(playhead)
+            let dur = 5.0
+            let existingTrack = project.freeTrack(.video, start: t, duration: dur) ?? project.videoTracks.last?.id
+            var solid = Clip(trackID: existingTrack ?? UUID(), kind: .solid, start: t, duration: dur)
+            solid.color = RGBA(r: 0.96, g: 0.96, b: 0.98, a: 1)
+            solid.vectorMasks = [mask]
+            let newID = solid.id
+            mutate(action: "Pen Shape") { p in
+                if existingTrack == nil {
+                    solid.trackID = p.addTrack(.video)
+                }
+                p.clips.append(solid)
+            }
+            selection = [newID]
+            penMaskIndex = 0
+            penToolActive = true
+            return newID
+        }
+    }
     /// Playback starts over from the beginning when it reaches the end.
     @Published var loop = UserDefaults.standard.bool(forKey: "loopPlayback") {
         didSet { UserDefaults.standard.set(loop, forKey: "loopPlayback") }
@@ -2084,6 +2154,10 @@ final class EditorModel: ObservableObject {
             switch a.kind {
             case .image:
                 return [Clip(trackID: videoTrack, kind: .image, assetID: id, start: start, duration: dur)]
+            case .model3D:
+                var c = Clip(trackID: videoTrack, kind: .model3D, assetID: id, start: start, duration: dur)
+                c.layer3D = Layer3D(is3D: true)
+                return [c]
             case .audio:
                 return [Clip(trackID: audioTrack, kind: .audio, assetID: id, start: start, duration: dur)]
             case .video:
@@ -3149,6 +3223,118 @@ final class EditorModel: ObservableObject {
 
     /// MOGA: Save As without its panel, for the agents that know where the file goes. Overwrites what's there.
     func saveAs(to url: URL) { write(to: url); noteRecent(url) }
+
+    /// MOGA: Empaquetar proyecto (Collect Files): guarda en una carpeta el archivo `.room` y únicamente
+    /// los assets usados en la línea de tiempo dentro de `Assets/`, con rutas relativas portables.
+    func packageProject() {
+        let panel = NSSavePanel()
+        panel.title = "Package Project"
+        panel.message = "Creates a portable folder with the project file and only the media used on the timeline."
+        panel.prompt = "Package"
+        panel.nameFieldLabel = "Folder:"
+        panel.nameFieldStringValue = title
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        do {
+            let res = try packageProject(to: folder)
+            let alert = MogaVideoEditAlert()
+            alert.messageText = "Project Packaged"
+            var msg = "Saved “\(res.projectURL.lastPathComponent)” with \(res.copied) used asset\(res.copied == 1 ? "" : "s") in \(folder.lastPathComponent)/Assets."
+            if !res.missing.isEmpty {
+                msg += "\n\nMissing files (\(res.missing.count)): " + res.missing.prefix(5).joined(separator: ", ")
+            }
+            alert.informativeText = msg
+            alert.addButton(withTitle: "Show in Finder")
+            alert.addButton(withTitle: "OK")
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.activateFileViewerSelecting([res.projectURL])
+            }
+        } catch {
+            let alert = MogaVideoEditAlert()
+            alert.messageText = "Couldn't package project"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
+    /// Empaqueta el proyecto y sus assets usados en `folder` (crea `folder/<nombre>.room` y `folder/Assets/`).
+    /// No altera el proyecto ni los archivos abiertos actualmente.
+    @discardableResult
+    func packageProject(to folder: URL) throws -> (projectURL: URL, copied: Int, missing: [String]) {
+        commitLive()
+        let fm = FileManager.default
+        let assetsDir = folder.appendingPathComponent("Assets", isDirectory: true)
+        try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+
+        // Recolectar únicamente los assets referenciados en la línea de tiempo.
+        var usedIDs = Set(project.clips.compactMap(\.assetID))
+        for clip in project.clips {
+            if let rev = clip.reversedFrom { usedIDs.insert(rev.assetID) }
+        }
+
+        var packagedAssets: [MediaAsset] = []
+        var copiedBySource: [String: URL] = [:]
+        var usedNames = Set<String>()
+        var missing: [String] = []
+        var copied = 0
+
+        for orig in project.assets where usedIDs.contains(orig.id) {
+            // Resolver archivo fuente real (original, bookmark o playablePath si el original falta).
+            let sourcePath: String? = {
+                if fm.fileExists(atPath: orig.path) { return orig.path }
+                if let resolved = Bookmark.resolve(orig.bookmark), fm.fileExists(atPath: resolved) { return resolved }
+                if let p = orig.playablePath, fm.fileExists(atPath: p) { return p }
+                return nil
+            }()
+            guard let srcPath = sourcePath else {
+                missing.append(orig.name)
+                packagedAssets.append(orig)
+                continue
+            }
+            let srcURL = URL(fileURLWithPath: srcPath).standardizedFileURL
+            let destURL: URL
+            if let existing = copiedBySource[srcURL.path] {
+                destURL = existing
+            } else {
+                let baseName = srcURL.deletingPathExtension().lastPathComponent
+                let ext = srcURL.pathExtension
+                var candidate = srcURL.lastPathComponent
+                var n = 2
+                while usedNames.contains(candidate.lowercased()) || fm.fileExists(atPath: assetsDir.appendingPathComponent(candidate).path) {
+                    candidate = ext.isEmpty ? "\(baseName) \(n)" : "\(baseName) \(n).\(ext)"
+                    n += 1
+                }
+                usedNames.insert(candidate.lowercased())
+                let dst = assetsDir.appendingPathComponent(candidate)
+                try fm.copyItem(at: srcURL, to: dst)
+                copiedBySource[srcURL.path] = dst
+                destURL = dst
+                copied += 1
+            }
+
+            var copy = orig
+            copy.path = destURL.path
+            copy.relativePath = "Assets/" + destURL.lastPathComponent
+            copy.bookmark = Bookmark.make(destURL.path)
+            copy.playablePath = nil
+            copy.proxyPath = nil
+            packagedAssets.append(copy)
+        }
+
+        var packaged = project
+        packaged.assets = packagedAssets
+        packaged.folders = nil
+        packaged.hiddenMedia = nil
+        packaged.stampRelativePaths(projectDir: folder)
+
+        let projectName = folder.lastPathComponent.isEmpty ? title : folder.lastPathComponent
+        let projectURL = folder.appendingPathComponent(projectName + ".room")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(SavedDocument(project: packaged)).write(to: projectURL, options: .atomic)
+        return (projectURL, copied, missing)
+    }
 
     private func write(to url: URL) {
         commitLive()

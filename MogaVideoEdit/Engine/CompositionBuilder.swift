@@ -219,6 +219,10 @@ enum CompositionBuilder {
                         let hasAlpha = cg.alphaInfo != .none && cg.alphaInfo != .noneSkipFirst && cg.alphaInfo != .noneSkipLast
                         let fills = !hasAlpha && e.height > 0 && canvas.height > 0 && abs((e.width / e.height) / (canvas.width / canvas.height) - 1) < 0.005
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
+                    case .model3D:
+                        guard let url = media.modelURL(clip.assetID) else { continue }
+                        hasher.combine(url.path)
+                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .model3D(url), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
                     case .solid:
                         let c = clip.color
                         // MOGA: un sólido con forma se dibuja como imagen (el relleno es su color).

@@ -415,7 +415,7 @@ private struct AssetActions: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onTapGesture(count: 2) { model.addAtPlayhead(.asset(asset.id)) }
+            .onTapGesture(count: 2) { WorkspaceLayout.shared.openInSourceMonitor(asset.id) }
             .onDrag {
                 model.dragPayload = .asset(asset.id)
                 // Dragging one of several picked items takes them all, in the Media panel's order.
@@ -429,6 +429,7 @@ private struct AssetActions: ViewModifier {
                     Button("Locate…") { model.locate(asset.id) }
                     Divider()
                 }
+                Button("Open in Source Monitor") { WorkspaceLayout.shared.openInSourceMonitor(asset.id) }
                 Button("Add to Timeline") { model.addAtPlayhead(.asset(asset.id)) }
                 if asset.kind == .video {
                     Button("Match Sequence to Clip") { model.matchSequence(to: asset) }
@@ -479,14 +480,16 @@ private struct AssetRow: View {
         case .video: Timecode.short(asset.duration)
         case .audio: Timecode.short(asset.duration) + "  ·  Audio"
         case .image: "Photo"
+        case .model3D: "3D Model"
         }
     }
 
     /// On hover: everything about the file.
     private var details: String {
         var parts = [asset.name]
-        if asset.kind != .image { parts.append(Timecode.short(asset.duration)) }
-        if asset.width > 0 { parts.append("\(asset.width)×\(asset.height)") }
+        if asset.kind != .image && asset.kind != .model3D { parts.append(Timecode.short(asset.duration)) }
+        if asset.kind == .model3D { parts.append("3D Model") }
+        else if asset.width > 0 { parts.append("\(asset.width)×\(asset.height)") }
         if asset.kind == .video, asset.fps > 0 { parts.append(String(format: "%g fps", (asset.fps * 100).rounded() / 100)) }
         if asset.kind == .audio { parts.append("Audio") }
         return parts.joined(separator: " · ")

@@ -119,6 +119,7 @@ struct InspectorView: View {
         case .image: return "photo"
         case .text: return "textformat"
         case .solid: return "square.fill"
+        case .model3D: return "cube.transparent.fill"
         }
     }
 
@@ -359,6 +360,16 @@ struct InspectorView: View {
 
     // MARK: Clips
 
+    @State private var inspectorCategory: InspectorCategory = .all
+
+    private enum InspectorCategory: String, CaseIterable {
+        case all = "All"
+        case motion = "Motion"
+        case color = "Color"
+        case effects = "Effects"
+        case audio = "Audio"
+    }
+
     @ViewBuilder private func clipSections(_ clips: [Clip]) -> some View {
         let ids = Set(clips.map(\.id))
         let visual = clips.filter { $0.kind != .audio }
@@ -367,8 +378,33 @@ struct InspectorView: View {
         let offSpeed = sourced.first.map { abs($0.speed - 1) > 0.001 } ?? false
         let offGain = audio.first.map { abs($0.gainDB) > 0.001 } ?? false
 
+        // Barra de secciones funcionales del Inspector (organizada por función para evitar scroll infinito).
+        HStack(spacing: 3) {
+            ForEach(InspectorCategory.allCases, id: \.self) { cat in
+                let sel = inspectorCategory == cat
+                Button {
+                    inspectorCategory = cat
+                } label: {
+                    Text(cat.rawValue)
+                        .font(.system(size: 10.5, weight: sel ? .semibold : .medium))
+                        .foregroundStyle(sel ? Theme.text : Theme.textDim)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(sel ? Theme.accent.opacity(0.18) : Color.clear))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(sel ? Theme.accent.opacity(0.45) : Color.clear, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.bottom, 4)
+
+        let showMotion = inspectorCategory == .all || inspectorCategory == .motion
+        let showColor = inspectorCategory == .all || inspectorCategory == .color
+        let showEffects = inspectorCategory == .all || inspectorCategory == .effects
+        let showAudio = inspectorCategory == .all || inspectorCategory == .audio
+
         // What a title or a solid is comes first: its words, or its colour.
-        if clips.count == 1, let c = clips.first {
+        if showMotion || showColor, clips.count == 1, let c = clips.first {
             if c.kind == .text { textSection(c) }
             if c.kind == .solid {
                 // Named for the clip, like Text; Fill is its colour, as a row like the others.
@@ -393,7 +429,7 @@ struct InspectorView: View {
             }
         }
 
-        if sourced.first != nil || audio.first != nil {
+        if showAudio || showMotion, sourced.first != nil || audio.first != nil {
             let ramped = sourced.first?.isRamped ?? false
             // Like the other sections: Reset puts the whole section back (speed, ramp and volume).
             InspectorSection("Playback", menu: playbackMenu(sourced: sourced, audio: audio, ids: ids,
@@ -469,26 +505,28 @@ struct InspectorView: View {
 
         let movable = visual.filter(\.isTransformable)
         if !movable.isEmpty {
-            transformSection(movable)
-            if movable.count == 1 { keyframeSection(movable[0]) }
-            if movable.count == 1, movable[0].kind == .video { trackSection(movable[0]) }
-            blendSection(movable)
-            layer3DSection(movable)
-            matteSection(movable)
-        } else if visual.count == 1, visual[0].kind == .text {
+            if showMotion {
+                transformSection(movable)
+                if movable.count == 1 { keyframeSection(movable[0]) }
+                if movable.count == 1, movable[0].kind == .video { trackSection(movable[0]) }
+                layer3DSection(movable)
+            }
+            if showColor || showEffects { blendSection(movable) }
+            if showEffects { matteSection(movable) }
+        } else if showMotion, visual.count == 1, visual[0].kind == .text {
             textTransformSection(visual[0])
             // MOGA: un titulo tambien lleva claves (las escribe el estabilizador).
             keyframeSection(visual[0])
         }
-        if !visual.isEmpty { transitionSection(visual) }
-        if !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
-        if !audio.isEmpty { fadeSection(visual.isEmpty ? "Fade" : "Audio fade", audio) }
+        if showMotion, !visual.isEmpty { transitionSection(visual) }
+        if showMotion, !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
+        if showAudio, !audio.isEmpty { fadeSection(visual.isEmpty ? "Fade" : "Audio fade", audio) }
         // Only footage is graded: a title's or a solid's colour is set directly.
         let graded = visual.filter { ($0.kind == .video || $0.kind == .image) && $0.grade != nil }
-        if !graded.isEmpty { colorSection(graded) }
+        if showColor, !graded.isEmpty { colorSection(graded) }
         // Added effects, then the button to add another: one clip (a video, photo or solid) at a time.
-        if !visual.isEmpty, visual.allSatisfy(\.isTransformable) { effectSections(visual) }
-        if !audio.isEmpty { voiceIsolationSection(audio) }
+        if showEffects, !visual.isEmpty, visual.allSatisfy(\.isTransformable) { effectSections(visual) }
+        if showAudio, !audio.isEmpty { voiceIsolationSection(audio) }
     }
 
     /// Voice Isolation on the picked sound clips that have it: Amount, how much of everything but the voice is taken out
@@ -767,20 +805,32 @@ struct InspectorView: View {
                     ForEach(Array(list.enumerated()), id: \.offset) { i, m in
                         vectorMaskRows(ids, i, m)
                     }
-                    Button {
-                        effect(ids) { clip in
-                            var l = clip.vectorMasks ?? []
-                            l.append(VectorMask())
-                            clip.vectorMasks = l
+                    HStack(spacing: 14) {
+                        Button {
+                            effect(ids) { clip in
+                                var l = clip.vectorMasks ?? []
+                                l.append(VectorMask())
+                                clip.vectorMasks = l
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                                Text("Add mask").font(.system(size: 11.5))
+                            }
+                            .foregroundStyle(Theme.textDim)
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
-                            Text("Add mask").font(.system(size: 11.5))
+                        .buttonStyle(.plain)
+                        Button {
+                            model.startNewPenMask(on: c.id)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "pencil.tip").font(.system(size: 10, weight: .semibold))
+                                Text("Pen Tool").font(.system(size: 11.5))
+                            }
+                            .foregroundStyle(model.penToolActive ? Color(hex: 0x38BDF8) : Theme.textDim)
                         }
-                        .foregroundStyle(Theme.textDim)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }

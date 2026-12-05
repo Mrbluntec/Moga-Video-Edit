@@ -4,6 +4,7 @@ import AppKit
 struct ContentView: View {
     @ObservedObject var model: EditorModel
     @ObservedObject private var layout = PanelLayout.shared
+    @ObservedObject private var ws = WorkspaceLayout.shared
     @State private var dropTargeted = false
     /// While Magic works the editor is locked: nothing under the mouse reacts (hover, scrubbing).
     @ObservedObject private var magic = MagicState.shared
@@ -11,6 +12,28 @@ struct ContentView: View {
     @Environment(\.openSettings) private var openSettings
     /// A new theme rebuilds the editor's views, so every colour is read again.
     @ObservedObject private var themes = ThemeStore.shared
+
+    @ViewBuilder
+    private func panelView(_ kind: WorkspacePanelKind) -> some View {
+        switch kind {
+        case .media:
+            LibraryView(model: model, media: model.media)
+        case .effects:
+            EffectsPanel(model: model, tab: .effects)
+        case .textShape:
+            EffectsPanel(model: model, tab: .textShape)
+        case .color:
+            EffectsPanel(model: model, tab: .color)
+        case .sourceMonitor:
+            SourceMonitorView(model: model, ws: ws)
+        case .programMonitor:
+            PreviewView(model: model)
+        case .inspector:
+            InspectorView(model: model)
+        case .projectInfo:
+            ProjectInfoPanel(model: model)
+        }
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -21,15 +44,10 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     if layout.showLibrary {
-                    VStack(spacing: 0) {
-                        LeftPanelTabs(layout: layout)
-                        switch layout.leftTab {
-                        case .media:
-                            LibraryView(model: model, media: model.media)
-                        case .effects, .textShape, .color:
-                            EffectsPanel(model: model, tab: layout.leftTab)
+                        VStack(spacing: 0) {
+                            DockTabBar(ws: ws, slot: .left, tabs: ws.leftTabs, active: $ws.leftActive)
+                            panelView(ws.leftActive)
                         }
-                    }
                         .frame(width: layout.libraryWidth)
                         // `--library-width N` (testing): the Media panel that wide.
                         .onAppear {
@@ -39,15 +57,37 @@ struct ContentView: View {
                             }
                         }
                         .background(MagicAnchor(key: "library"))
-                    Splitter(vertical: true) { x in
-                        layout.libraryWidth = min(440, max(190, x - frame.minX))
+                        Splitter(vertical: true) { x in
+                            layout.libraryWidth = min(440, max(190, x - frame.minX))
+                        }
                     }
+
+                    // Dock central: Program Monitor, Source Monitor o Dual Monitor lado a lado (estilo Premiere Pro).
+                    VStack(spacing: 0) {
+                        DockTabBar(ws: ws, slot: .center, tabs: ws.centerTabs, active: $ws.centerActive, showDualToggle: true)
+                        if ws.dualMonitor {
+                            HStack(spacing: 0) {
+                                SourceMonitorView(model: model, ws: ws)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                Hairline(vertical: true)
+                                PreviewView(model: model)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        } else {
+                            panelView(ws.centerActive)
+                        }
                     }
-                    PreviewView(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
                     if layout.showInspector {
-                    Hairline(vertical: true)
-                    InspectorView(model: model)
-                        .frame(width: InspectorView.width)
+                        Splitter(vertical: true) { x in
+                            ws.inspectorWidth = min(500, max(250, frame.maxX - x))
+                        }
+                        VStack(spacing: 0) {
+                            DockTabBar(ws: ws, slot: .right, tabs: ws.rightTabs, active: $ws.rightActive)
+                            panelView(ws.rightActive)
+                        }
+                        .frame(width: ws.inspectorWidth)
                         .background(MagicAnchor(key: "inspector"))
                     }
                 }
@@ -124,7 +164,9 @@ struct WindowRoot: View {
                 ToolbarItem(placement: .navigation) {
                     HStack(spacing: 0) {
                         TabStrip(workspace: workspace)
-                            .padding(.trailing, 14)
+                            .padding(.trailing, 10)
+                        WorkspaceSwitcher(ws: WorkspaceLayout.shared)
+                            .padding(.trailing, 10)
                         ExportProgressPill(queue: model.exports)
                         if magicEnabled {
                             MagicButton(model: model)
