@@ -367,7 +367,12 @@ enum MCPHandler {
         case "set_transform": return on("framing", clip())
         case "set_title_style": return "styling the title"
         case "set_sequence": return "setting up the sequence"
-        case "add_track", "set_track": return "arranging tracks"
+        case "add_track", "set_track", "remove_track": return "arranging tracks"
+        case "even_out_levels": return "evening out the levels"
+        case "close_gaps", "ripple_trim": return "closing gaps"
+        case "copy_properties": return "copying settings"
+        case "remove_media", "reload_media", "relink_media": return "tidying the library"
+        case "export_lottie": return "exporting Lottie"
         case "set_marker", "delete_markers": return "marking moments"
         case "set_in_out": return "setting the in and out"
         case "download_media": return on("downloading", quoted("name"))

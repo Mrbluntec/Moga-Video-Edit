@@ -2088,7 +2088,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// Points a linked folder, and everything in it, at where it is now.
-    private func relinkFolder(_ old: String, to new: String) async {
+    func relinkFolder(_ old: String, to new: String) async {
         commitLive()
         let ids = Set(project.assets.filter { MediaFolder.contains(old, $0.path) }.map(\.id))
         project.movePaths(from: old, to: new)
@@ -2198,7 +2198,7 @@ final class EditorModel: ObservableObject {
     /// Takes items out of the project (the files stay where they are), with any clips that use them.
     /// One undo brings them all back. Asks first when that would take clips off the timeline.
     /// `folders`: whole folders in the Media panel going too, with everything in them.
-    func removeAssets(_ picked: Set<UUID>, folders: Set<String> = []) {
+    func removeAssets(_ picked: Set<UUID>, folders: Set<String> = [], ask: Bool = true) {
         let tree = MediaTree(project)
         let inFolders = Set(folders.flatMap { tree.assets(under: $0, of: project.assets).map(\.id) })
         // Items picked on their own (not in a folder that's going).
@@ -2217,7 +2217,7 @@ final class EditorModel: ObservableObject {
         let used = project.clips.filter { $0.assetID.map(ids.contains) == true }
         // A video and its linked sound count as one clip, as they look on the timeline.
         let clipCount = Set(used.map { $0.linkID ?? $0.id }).count
-        if !used.isEmpty {
+        if ask, !used.isEmpty {
             let names = project.assets.filter { loose.contains($0.id) }.map(\.name) + folders.map { tree.name($0) }
             let alert = MogaVideoEditAlert()
             alert.messageText = names.count == 1

@@ -1,0 +1,213 @@
+import AppKit
+
+/// MOGA: las opciones de la ventana y los menús que faltaban en el MCP.
+@MainActor
+extension MCPTools {
+    static var extraDefinitions: [[String: Any]] {
+        func t(_ name: String, _ title: String, _ d: String, _ props: [String: Any] = [:], required: [String] = [], readOnly: Bool = false) -> [String: Any] {
+            ["name": name, "title": title, "description": d,
+             "inputSchema": ["type": "object", "properties": props, "required": required] as [String: Any],
+             "annotations": ["readOnlyHint": readOnly, "destructiveHint": false, "openWorldHint": false]]
+        }
+        func s(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
+        func n(_ d: String) -> [String: Any] { ["type": "number", "description": d] }
+        func b(_ d: String) -> [String: Any] { ["type": "boolean", "description": d] }
+        func a(_ d: String) -> [String: Any] { ["type": "array", "items": ["type": "string"], "description": d] }
+        return [
+            t("remove_track", "Remove track", "Removes a track and the clips on it (undo brings them back). The last video or audio track stays.",
+              ["track": s("V1, V2… or A1, A2…")], required: ["track"]),
+            t("even_out_levels", "Even out audio levels", "Sets each audio clip's gain so they all play at the same typical level (-20 dB), measured from the waveform.",
+              ["clip_ids": a("Audio clips; empty or left out: every audio clip."), "match_output": b("Meet at the middle of where they play now, counting track gain.")]),
+            t("close_gaps", "Close gaps", "Closes the empty stretches on tracks. With `at`, only the gap at that time on one track.",
+              ["tracks": a("V1, A1…; left out: all tracks."), "at": n("A time inside the gap, in seconds (needs exactly one track).")]),
+            t("ripple_trim", "Ripple trim to time", "Cuts away the start or end of the clips under a time (default: the playhead) up to that time, and closes the hole.",
+              ["side": ["type": "string", "enum": ["start", "end"]], "time": n("Seconds.")], required: ["side"]),
+            t("copy_properties", "Copy properties", "Copies one clip's settings onto others (Paste Properties): transform, mask, fades, grade, level… `grade` copies only the colour.",
+              ["from_clip_id": s("The clip to copy."), "to_clip_ids": a("The clips to change."), "only": ["type": "string", "enum": ["all", "grade"]]],
+              required: ["from_clip_id", "to_clip_ids"]),
+            t("remove_media", "Remove media", "Takes items or folders out of the library (files stay on disk). If clips use them, remove_clips must be true.",
+              ["asset_ids": a("Library item ids."), "folders": a("Linked folder paths."), "remove_clips": b("Delete the timeline clips that use them too.")]),
+            t("reload_media", "Reload media", "Reads files again from disk after they changed.", ["asset_ids": a("Library item ids."), "folders": a("Linked folder paths.")]),
+            t("relink_media", "Relink media", "Points a missing library item, or a moved linked folder, at where it is now.",
+              ["asset_id": s("The library item."), "folder": s("Or: the linked folder's old path."), "path": s("The new file or folder (absolute).")], required: ["path"]),
+            t("export_lottie", "Export Lottie", "Writes the composition as a Lottie .json. Reports what Lottie couldn't express. Never overwrites.",
+              ["path": s("Absolute .json path (default: ~/Movies/<name>.json).")]),
+            t("list_shortcuts", "List shortcuts", "Every action that can have a keyboard shortcut, with its current one.", readOnly: true),
+            t("set_shortcut", "Set shortcut", "Changes a keyboard shortcut. Give action and key (plus modifiers), or reset/clear it; reset_all restores every default.",
+              ["action": s("An id from list_shortcuts."), "key": s("A character, or space, delete, forwardDelete, left, right, up, down, home, end, return, tab, pageUp, pageDown."),
+               "command": b("⌘"), "shift": b("⇧"), "option": b("⌥"), "control": b("⌃"),
+               "reset": b("Back to the default."), "clear": b("No shortcut."), "reset_all": b("Restore every default.")]),
+        ]
+    }
+
+    static func callExtra(_ name: String, _ args: [String: Any], model: EditorModel, draft: MCPDraft?) async throws -> [[String: Any]]? {
+        func json(_ v: Any) -> [[String: Any]] {
+            let d = (try? JSONSerialization.data(withJSONObject: v, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+            return [["type": "text", "text": String(data: d, encoding: .utf8) ?? "{}"]]
+        }
+        guard extraDefinitions.contains(where: { $0["name"] as? String == name }) else { return nil }
+        if draft != nil { throw MCPToolError("\(name) isn't available while making a Magic edit.") }
+        let p = model.project
+
+        func track(_ n: String) throws -> Track {
+            let u = n.uppercased().trimmingCharacters(in: .whitespaces)
+            let list = u.hasPrefix("V") ? p.videoTracks : u.hasPrefix("A") ? p.audioTracks : []
+            guard let i = Int(u.dropFirst()), i >= 1, i <= list.count else { throw MCPToolError("There's no \(n).") }
+            return list[i - 1]
+        }
+        func ids(_ key: String) throws -> Set<UUID> {
+            Set(try (args[key] as? [String] ?? []).map { s in
+                guard let id = UUID(uuidString: s) else { throw MCPToolError("\(s) isn't an id.") }
+                return id
+            })
+        }
+        func clips(_ set: Set<UUID>) throws {
+            for id in set {
+                guard let c = p.clip(id) else { throw MCPToolError("No clip with id \(id.uuidString).") }
+                guard !p.isLocked(c.trackID) else { throw MCPToolError("A clip is on a locked track.") }
+            }
+        }
+        func assets() throws -> (Set<UUID>, Set<String>) {
+            let a = try ids("asset_ids"), f = Set(args["folders"] as? [String] ?? [])
+            for id in a where !p.assets.contains(where: { $0.id == id }) { throw MCPToolError("No library item with id \(id.uuidString).") }
+            for path in f where p.folders?.contains(where: { $0.path == path }) != true && !p.assets.contains(where: { MediaFolder.contains(path, $0.path) }) {
+                throw MCPToolError("No folder \(path) in the library.")
+            }
+            guard !a.isEmpty || !f.isEmpty else { throw MCPToolError("Give asset_ids or folders.") }
+            return (a, f)
+        }
+
+        model.commitLive()
+        switch name {
+        case "remove_track":
+            let t = try track(args["track"] as? String ?? "")
+            guard !t.locked else { throw MCPToolError("That track is locked.") }
+            let isVideo = p.videoTracks.contains { $0.id == t.id }
+            guard (isVideo ? p.videoTracks.count : p.audioTracks.count) > 1 else { throw MCPToolError("The last track of its kind can't be removed.") }
+            let n = p.clips.filter { $0.trackID == t.id }.count
+            model.removeTrack(t.id)
+            return json(["removed_clips": n, "video_tracks": model.project.videoTracks.count, "audio_tracks": model.project.audioTracks.count])
+
+        case "even_out_levels":
+            let wanted = try ids("clip_ids")
+            try clips(wanted)
+            let chosen = p.clips.filter { $0.kind == .audio && (wanted.isEmpty || wanted.contains($0.id)) && !p.isLocked($0.trackID) }
+            let gains = model.levelGains(of: chosen, matchOutput: args["match_output"] as? Bool ?? false)
+            guard !gains.isEmpty else { throw MCPToolError("No audio with a measurable level (waveforms may still be loading).") }
+            model.mutate { q in
+                for i in q.clips.indices { if let g = gains[q.clips[i].id] { q.clips[i].gainDB = g } }
+            }
+            return json(["gain_db": Dictionary(uniqueKeysWithValues: gains.map { ($0.key.uuidString, $0.value) })])
+
+        case "close_gaps":
+            let names = args["tracks"] as? [String] ?? []
+            let chosen = names.isEmpty ? (p.videoTracks + p.audioTracks).map(\.id) : try names.map { try track($0).id }
+            let before = p.clips.map { "\($0.id)\($0.start)" }
+            if let at = args["at"] as? Double {
+                guard chosen.count == 1, let gap = p.gap(on: chosen[0], at: at) else { throw MCPToolError("Give one track with a gap at that time.") }
+                model.mutate { q in _ = q.pullLeft(on: chosen[0], from: gap.end, by: gap.end - gap.start) }
+            } else {
+                model.closeAllGaps(on: chosen)
+            }
+            return json(["changed": before != model.project.clips.map { "\($0.id)\($0.start)" }, "duration": model.project.duration])
+
+        case "ripple_trim":
+            guard let side = args["side"] as? String, side == "start" || side == "end" else { throw MCPToolError("side is start or end.") }
+            model.pause()
+            if let t = args["time"] as? Double { model.seek(to: t) }
+            let before = model.project.duration
+            model.rippleTrim(head: side == "start")
+            guard model.project.duration != before else { throw MCPToolError("Nothing to trim there.") }
+            return json(["duration": model.project.duration, "removed_seconds": before - model.project.duration, "playhead": model.playhead])
+
+        case "copy_properties":
+            guard let from = UUID(uuidString: args["from_clip_id"] as? String ?? ""), p.clip(from) != nil else { throw MCPToolError("from_clip_id isn't a clip.") }
+            let to = try ids("to_clip_ids")
+            guard !to.isEmpty else { throw MCPToolError("to_clip_ids is needed.") }
+            try clips(to)
+            let previous = model.selection
+            defer { model.selection = previous }
+            let grade = args["only"] as? String == "grade"
+            model.selection = grade ? [from] : p.linked([from])
+            if grade {
+                guard p.clip(from)?.kind == .video || p.clip(from)?.kind == .image else { throw MCPToolError("Only video and photos have a colour grade.") }
+                model.copyGrade()
+                model.selection = to
+                model.pasteGrade()
+            } else {
+                model.copyProperties()
+                model.selection = p.linked(to)
+                model.pasteProperties()
+            }
+            return json(["pasted_to": to.map(\.uuidString)])
+
+        case "remove_media":
+            let (a, f) = try assets()
+            let tree = MediaTree(p)
+            let all = a.union(f.flatMap { tree.assets(under: $0, of: p.assets).map(\.id) })
+            let used = p.clips.filter { $0.assetID.map(all.contains) == true }
+            guard used.isEmpty || args["remove_clips"] as? Bool == true else {
+                throw MCPToolError("\(used.count) clips use them. Pass remove_clips: true to delete those too.")
+            }
+            model.removeAssets(a, folders: f, ask: false)
+            return json(["removed_items": all.count, "removed_clips": used.count, "items_left": model.project.assets.count])
+
+        case "reload_media":
+            let (a, f) = try assets()
+            for folder in f { await model.reloadFolder(folder) }
+            if !a.isEmpty { await model.reloadMedia(a) }
+            return json(["reloaded": true])
+
+        case "relink_media":
+            guard let path = args["path"] as? String, FileManager.default.fileExists(atPath: path) else { throw MCPToolError("path doesn't exist.") }
+            if let old = args["folder"] as? String {
+                guard p.folders?.contains(where: { $0.path == old }) == true else { throw MCPToolError("No linked folder \(old).") }
+                await model.relinkFolder(old, to: URL(fileURLWithPath: path).standardizedFileURL.path)
+            } else {
+                guard let id = UUID(uuidString: args["asset_id"] as? String ?? "") else { throw MCPToolError("Give asset_id or folder.") }
+                guard await model.relink(id, to: URL(fileURLWithPath: path)) else { throw MCPToolError("That file can't stand in for this item.") }
+            }
+            return json(["relinked": true])
+
+        case "export_lottie":
+            let result = try LottieExporter.export(p)
+            let base = ((p.exportName ?? model.title) as NSString).deletingPathExtension
+            let url = URL(fileURLWithPath: args["path"] as? String
+                ?? FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent(base + ".json").path)
+            guard url.pathExtension.lowercased() == "json" else { throw MCPToolError("path must end in .json.") }
+            guard !FileManager.default.fileExists(atPath: url.path) else { throw MCPToolError("\(url.path) already exists.") }
+            try result.json.write(to: url, options: .atomic)
+            return json(["path": url.path, "layers": result.layers, "warnings": result.warnings])
+
+        case "set_shortcut", "list_shortcuts":
+            let store = ShortcutStore.shared
+            if name == "set_shortcut" {
+                if args["reset_all"] as? Bool == true {
+                    store.resetAll()
+                } else {
+                    guard let a = ShortcutAction(rawValue: args["action"] as? String ?? "") else { throw MCPToolError("action is an id from list_shortcuts.") }
+                    if args["reset"] as? Bool == true {
+                        store.reset(a)
+                    } else if args["clear"] as? Bool == true {
+                        store.clear(a)
+                    } else {
+                        guard let key = args["key"] as? String, !key.isEmpty else { throw MCPToolError("Give key, reset or clear.") }
+                        let named = ["space", "delete", "forwardDelete", "left", "right", "up", "down", "home", "end", "return", "tab", "pageUp", "pageDown"]
+                        guard named.contains(key) || key.count == 1 else { throw MCPToolError("key is one character or: \(named.joined(separator: ", ")).") }
+                        let taken = store.set(a, to: KeyCombo(named.contains(key) ? key : key.lowercased(),
+                                                              command: args["command"] as? Bool ?? false, shift: args["shift"] as? Bool ?? false,
+                                                              option: args["option"] as? Bool ?? false, control: args["control"] as? Bool ?? false))
+                        return json(["action": a.rawValue, "shortcut": store.combos(a).map(\.display), "taken_from": taken?.rawValue ?? ""])
+                    }
+                    return json(["action": a.rawValue, "shortcut": store.combos(a).map(\.display)])
+                }
+            }
+            return json(ShortcutAction.allCases.map {
+                ["action": $0.rawValue, "title": $0.title, "shortcut": store.combos($0).map(\.display), "changed": store.isChanged($0)] as [String: Any]
+            })
+
+        default:
+            return nil
+        }
+    }
+}

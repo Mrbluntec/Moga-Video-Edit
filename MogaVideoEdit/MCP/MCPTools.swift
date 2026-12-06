@@ -112,7 +112,7 @@ enum MCPTools {
                   "highlights_level": num("Brightness of the brights, -100...100: pull them down (negative) or push them up."),
                   "enabled": ["type": "boolean", "description": "false switches the grade off without losing it (not shown or exported); true switches it back on."]], required: ["clip_ids"]),
             tool("list_looks", "List looks", "The built-in looks for set_grade.", readOnly: true),
-            tool("set_audio", "Set level and fades", "A clip's sound level, and its fades: a sound clip's fade its sound, a video, photo, title or solid's fade its picture (in from black, out to black).", ["clip_id": str("A clip's id."), "gain_db": num("Sound level in dB, -60...12."), "fade_in": num("Seconds."), "fade_out": num("Seconds.")], required: ["clip_id"]),
+            tool("set_audio", "Set level and fades", "A clip's sound level, and its fades: a sound clip's fade its sound, a video, photo, title or solid's fade its picture (in from black, out to black).", ["clip_id": str("A clip's id."), "gain_db": num("Sound level in dB, -60...12."), "fade_in": num("Seconds."), "fade_out": num("Seconds."), "fade_in_curve": str("linear, easeIn, easeOut or smooth."), "fade_out_curve": str("linear, easeIn, easeOut or smooth.")], required: ["clip_id"]),
             tool("set_transition", "Set transition", "A transition into a clip from the clip that ends where it starts on the same track. The kind is any of the transitions in list_transitions (the names Deathcore uses work too: diagonal_wipe, cross_zoom, blinds_v…).", ["clip_id": str("The later clip's id."), "kind": ["type": "string", "enum": TransitionKind.allCases.map(\.rawValue) + ["none"]], "duration": num("Seconds (default 0.5).")], required: ["clip_id", "kind"]),
             tool("set_matte", "Set matte", "A clip's matte: another clip, on a track BEHIND this one, whose alpha (or luminance) decides what of this clip is seen. The matte clip is not drawn itself. Pass an empty matte_clip_id to take the matte off.",
                  ["clip_id": str("The masked clip's id."),
@@ -132,7 +132,7 @@ enum MCPTools {
             tool("history", "Undo or redo", "Undoes or redoes the last change (each tool call is one change).", ["action": ["type": "string", "enum": ["undo", "redo"]]], required: ["action"]),
             tool("auto_edit", "Auto edit", "Builds a whole cut from the library on its own: best moments, cut to the beat of a song if there is one, titled. Replaces what's on the timeline (one undo brings it back)."),
             tool("save_project", "Save project", "Saves the project to its file. A project that's never been saved has to be saved by the person."),
-        ] + moreDefinitions
+        ] + moreDefinitions + extraDefinitions
     }
 
     // MARK: Calls
@@ -536,7 +536,20 @@ enum MCPTools {
             if let g = args["gain_db"] as? Double { edits.append(.gain(c.id, from: c.gainDB, to: g.clamped(to: -60...12))) }
             if let f = args["fade_in"] as? Double { edits.append(.fadeIn(c.id, to: max(0, min(f, c.duration)))) }
             if let f = args["fade_out"] as? Double { edits.append(.fadeOut(c.id, to: max(0, min(f, c.duration)))) }
-            guard !edits.isEmpty else { throw MCPToolError("Give gain_db, fade_in or fade_out.") }
+            func curve(_ key: String) throws -> FadeCurve? {
+                guard let s = args[key] as? String else { return nil }
+                guard let v = FadeCurve(rawValue: s) else { throw MCPToolError("\(key) is linear, easeIn, easeOut or smooth.") }
+                return v
+            }
+            let inCurve = try curve("fade_in_curve"), outCurve = try curve("fade_out_curve")
+            if inCurve != nil || outCurve != nil {
+                edits.append(.change(c.id, "Fade curve") { q in
+                    guard let i = q.clips.firstIndex(where: { $0.id == c.id }) else { return }
+                    if let inCurve { q.clips[i].fadeInCurve = inCurve }
+                    if let outCurve { q.clips[i].fadeOutCurve = outCurve }
+                })
+            }
+            guard !edits.isEmpty else { throw MCPToolError("Give gain_db, fade_in, fade_out or a fade curve.") }
             try await perform(edits, model, who, draft)
             return json(clipsJSON([c.id], now()))
 
@@ -696,6 +709,7 @@ enum MCPTools {
             return text("Saved.")
 
         default:
+            if let out = try await callExtra(name, args, model: model, draft: draft) { return out }
             if let out = try await callMore(name, args, model: model, who: who, draft: draft) { return out }
             throw MCPToolError("No tool called \(name).")
         }
@@ -876,6 +890,8 @@ enum MCPTools {
         if let link = c.linkID, let other = p.clips.first(where: { $0.linkID == link && $0.id != c.id }) { d["linked_to"] = other.id.uuidString }
         if c.kind == .audio || c.gainDB != 0 { d["gain_db"] = round3(c.gainDB) }
         if c.fadeIn > 0 { d["fade_in"] = round3(c.fadeIn) }
+        if c.fadeIn > 0, let v = c.fadeInCurve { d["fade_in_curve"] = v.rawValue }
+        if c.fadeOut > 0, let v = c.fadeOutCurve { d["fade_out_curve"] = v.rawValue }
         if c.fadeOut > 0 { d["fade_out"] = round3(c.fadeOut) }
         if let t = c.transitionIn { d["transition_in"] = ["kind": t.kind.rawValue, "duration": t.duration] }
         if c.kind == .text {
@@ -1050,7 +1066,8 @@ enum MCPTools {
         let tracks = p.videoTracks.enumerated().reversed().map { i, t in
             ["name": "V\(i + 1)", "kind": "video", "hidden": t.hidden, "locked": t.locked] as [String: Any]
         } + p.audioTracks.enumerated().map { i, t in
-            ["name": "A\(i + 1)", "kind": "audio", "muted": t.muted, "solo": t.solo, "locked": t.locked, "gain_db": t.gainDB] as [String: Any]
+            ["name": "A\(i + 1)", "kind": "audio", "muted": t.muted, "solo": t.solo, "locked": t.locked, "gain_db": t.gainDB,
+             "duck_under": t.duckUnder.flatMap { u in p.audioTracks.firstIndex { $0.id == u }.map { "A\($0 + 1)" } } ?? "", "duck_db": t.duckDB] as [String: Any]
         }
         let clips = p.clips.sorted {
             (trackName($0.trackID, p), $0.start) < (trackName($1.trackID, p), $1.start)
@@ -1243,7 +1260,7 @@ extension MCPTools {
                  ["clip_id": str("A clip's id."), "start": num("Where the copy starts (default: straight after the clip).")], required: ["clip_id"]),
             tool("set_track", "Set track", "A track's switches and level.",
                  ["track": str("V1, V2… or A1, A2…"), "hidden": ["type": "boolean", "description": "Video tracks."], "muted": ["type": "boolean", "description": "Audio tracks."],
-                  "solo": ["type": "boolean", "description": "Audio tracks."], "locked": ["type": "boolean"], "gain_db": num("Audio tracks, -60...12.")],
+                  "solo": ["type": "boolean", "description": "Audio tracks."], "locked": ["type": "boolean"], "gain_db": num("Audio tracks, -60...12."), "duck_under": str("Audio tracks: turn this one down while that audio track (A1…) has sound; empty stops it."), "duck_db": num("How far down, in dB (negative).")],
                  required: ["track"]),
             tool("add_solid", "Add solid", "Adds a solid color (a background, a flash, a color card).",
                  ["color": str("Hex, like #000000 (default black)."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there)."),
@@ -1307,6 +1324,12 @@ extension MCPTools {
             tool("get_ui", "Get the window", "What the window shows: panels, workspace preset, safe margins/guides, 3D viewport view, Pen Tool state, theme, selection, playhead, tabs and Magic status. preview_cache says which stretches of the timeline are already rendered for real-time playback (the green bar, in memory; disk_ranges is the blue bar, on disk).", readOnly: true),
             tool("set_ui", "Set the window", "Changes window state: left tab, workspace preset, safe margins/guides, 3D viewport camera view, Pen Tool, selection and time style. Doesn't touch the project.",
                  ["tab": str("The panel on the left: media, effects, textShape or color."),
+                  "timeline_zoom": num("Timeline zoom in pixels per second, 0.05...2400."),
+                  "zoom_to_fit": ["type": "boolean", "description": "Fit the whole sequence in the timeline."],
+                  "thumbnails": ["type": "boolean", "description": "Filmstrips in video and photo clips."],
+                  "snapping": ["type": "boolean"], "sticky_edges": ["type": "boolean"], "skimming": ["type": "boolean"],
+                  "audio_scrubbing": ["type": "boolean", "description": "Hear sound while dragging the playhead."],
+                  "viewer_fullscreen": ["type": "boolean", "description": "The viewer fills the screen."],
                   "show_library": ["type": "boolean", "description": "Whether the media library is open."],
                   "show_inspector": ["type": "boolean", "description": "Whether the inspector is open."],
                   "workspace_preset": str("Workspace layout preset: Editing, Motion / 3D, Color, Audio or Premiere Dual."),
@@ -1346,6 +1369,12 @@ extension MCPTools {
                  ["theme": str("The theme: auto, moga, dark, grey, amber or light."),
                   "time_style": str("How times are shown: timecode or simple."),
                   "magic_enabled": ["type": "boolean", "description": "Whether Magic is on."],
+                  "autosave": ["type": "boolean", "description": "Save projects automatically."],
+                  "media_layout": str("Media library: thumbnails or list."),
+                  "fcpxml_export": ["type": "boolean", "description": "Offer FCPXML in the export window."],
+                  "play_from_skimmer": ["type": "boolean", "description": "Play starts where the pointer is skimming."],
+                  "magic_show_work": ["type": "boolean", "description": "Show Magic at work."],
+                  "speech_language": str("Language for captions and search, a locale from get_settings; empty is automatic."),
                   "agents_enabled": ["type": "boolean", "description": "Whether the agents' connection is on; false ends this very connection."]]),
             tool("magic", "Magic", "What Magic is doing: status says whether it's running, its stage and what it's up to; stop stops it (whatever it has done so far is put back). For a local automatic edit use auto_edit; Magic with AI asks the person in its window what to do.",
                  ["action": ["type": "string", "enum": ["status", "stop"]]], required: ["action"]),
@@ -2468,8 +2497,18 @@ extension MCPTools {
             let id = p.tracks(kind)[i - 1].id
             let hidden = args["hidden"] as? Bool, muted = args["muted"] as? Bool, solo = args["solo"] as? Bool, locked = args["locked"] as? Bool
             let gain = double(args["gain_db"]).map { $0.clamped(to: -60...12) }
-            guard hidden != nil || muted != nil || solo != nil || locked != nil || gain != nil else {
-                throw MCPToolError("Give hidden, muted, solo, locked or gain_db.")
+            let duckDB = double(args["duck_db"]).map { $0.clamped(to: -60...0) }
+            var duck: UUID??
+            if let u = args["duck_under"] as? String {
+                if u.isEmpty { duck = .some(nil) }
+                else {
+                    guard !isVideo, let n = Int(u.uppercased().dropFirst()), u.uppercased().hasPrefix("A"), n >= 1, n <= p.tracks(.audio).count,
+                          p.tracks(.audio)[n - 1].id != id else { throw MCPToolError("duck_under is another audio track (A1…), on an audio track.") }
+                    duck = .some(p.tracks(.audio)[n - 1].id)
+                }
+            }
+            guard hidden != nil || muted != nil || solo != nil || locked != nil || gain != nil || duck != nil || duckDB != nil else {
+                throw MCPToolError("Give hidden, muted, solo, locked, gain_db, duck_under or duck_db.")
             }
             try await perform([.change(nil, "Track") { q in
                 func edit(_ t: inout Track) {
@@ -2478,6 +2517,8 @@ extension MCPTools {
                     if let solo { t.solo = solo }
                     if let locked { t.locked = locked }
                     if let gain { t.gainDB = gain }
+                    if let duck { t.duckUnder = duck }
+                    if let duckDB { t.duckDB = duckDB }
                 }
                 if let j = q.videoTracks.firstIndex(where: { $0.id == id }) { edit(&q.videoTracks[j]) }
                 if let j = q.audioTracks.firstIndex(where: { $0.id == id }) { edit(&q.audioTracks[j]) }
@@ -2698,10 +2739,14 @@ extension MCPTools {
             return json(try MCPApp.closeTab(args, model))
 
         case "get_settings":
-            return json(MCPApp.settingsJSON())
+            return json(MCPApp.settingsJSON(languages: await Transcripts.supportedLanguages().map(\.identifier).sorted()))
         case "set_settings":
+            let languages = await Transcripts.supportedLanguages().map(\.identifier).sorted()
+            if let l = args["speech_language"] as? String, !l.isEmpty, !languages.contains(l) {
+                throw MCPToolError("This Mac can't transcribe \(l). get_settings lists speech_languages.")
+            }
             try MCPApp.applySettings(args)
-            return json(MCPApp.settingsJSON())
+            return json(MCPApp.settingsJSON(languages: languages))
 
         case "magic":
             if (args["action"] as? String) == "stop" { return json(MCPApp.stopMagic()) }

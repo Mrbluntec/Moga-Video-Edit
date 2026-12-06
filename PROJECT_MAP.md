@@ -7,7 +7,7 @@
 ```mermaid
 graph TD
     App[App/ MogaVideoEditApp, Shortcuts<br/>menús, ' Safe Margins, G Pen, Sparkle off] --> UI
-    App --> MCP[MCP/ 84 herramientas :47920<br/>MCPTools, MCPCatalog, MCPApp, AgentConnect]
+    App --> MCP[MCP/ 95 herramientas :47920<br/>MCPTools, MCPCatalog, MCPApp, AgentConnect]
     UI[UI/ Theme, WorkspaceLayout, PreviewView,<br/>SourceMonitor, Inspector, EffectsPanel, Timeline] --> Model
     MCP --> Model[Model/ Project, EditorModel, Keyframes,<br/>Transform3D, ParentChain, VectorMask, FX, Shape]
     Model --> Engine[Engine/ CompositionBuilder, TimelineCompositor,<br/>Exporter, MediaStore, Lottie, FCPXML]
@@ -42,7 +42,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 | `Model/Shape.swift`, `TextAnim.swift`, `Particles.swift`, `Keyframes.swift`, `ClipAnimation.swift` | Formas vectoriales, texto animado, partículas sin estado, keyframes universales (`x/y/posZ/scale/rotX/rotY/rotation/opacity/color/máscara/FX/camera/light`) | jarvis-code | comprobado por píxel en app |
 | `Engine/MediaStore.swift`, `Exporter.swift`, `LottieExporter.swift`, `FCPXMLExporter.swift` | Alpha en entrada/salida (ProRes 4444/XQ, HEVC Alpha, DNxHR HQX/HQ/SQ, QT Animation RLE, CineForm HD, Ut Video, FFV1 Lossless, WebM/MKV VP9/AV1, GIF, APNG, PNG/OpenEXR seq), códecs pro (`FFmpeg.fullBinary`), proxies `.mov`, Lottie 5.7, Package Project | jarvis-code | smoke-tested en FFmpeg y compilado |
 | `Model/MotionBlur.swift`, `Engine/TimelineCompositor.swift` | **Motion blur estilo AE**: interruptor por capa (`Clip.motionBlur`, columna del timeline e Inspector), maestro `MB` y Shutter Angle/Phase/Samples por composición; MCP `set_transform motion_blur` y `set_sequence motion_blur|shutter_angle|shutter_phase|motion_blur_samples` | jarvis-code | verificado por píxel en exportación y visor (2026-12-06), `4b987fa` en `origin/moga` |
-| `MCP/` (`MCPTools.swift`, `MCPCatalog.swift`, `MCPApp.swift`) + `Magic/` | **84 herramientas MCP** en `:47920` (incluye Pre-compose/Composiciones, capas 3D cámara/luz/null, alineación/distribución, keyframes universales, formatos/códecs export, Safe Margins, Viewport 3D y Pen Tool AE Stroke); Magic con Antigravity (`agy`), Claude, Codex y Local | jarvis-code | servidor vivo verificado |
+| `MCP/` (`MCPTools.swift`, `MCPCatalog.swift`, `MCPApp.swift`) + `Magic/` | **95 herramientas MCP** en `:47920` (incluye Pre-compose/Composiciones, capas 3D cámara/luz/null, alineación/distribución, keyframes universales, formatos/códecs export, Safe Margins, Viewport 3D y Pen Tool AE Stroke); Magic con Antigravity (`agy`), Claude, Codex y Local | jarvis-code | servidor vivo verificado |
 | `scripts/` (`install-app.sh`, `transitions-bank.sh`, `effects-bank.sh`, `selftest.sh`) | Compilación/limpieza `._*`/firma en disco interno/instalación + bancos de comprobación + el arnés de la app | jarvis-code | funcionando en cada build; el arnés (`--selftest`) necesita margen para el solver (abajo) |
 
 ## Decisiones y trampas
@@ -51,6 +51,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 - **Preview con motion blur (lógica AE):** en el visor (`build(preview: true)`) las muestras siguen el recorrido en píxeles del lienzo (una cada 2 px, tope el de la composición; grupo 3D tope 5); la exportación usa todas. Medido en copia de `modificaicon` a 640 px: 177→16 ms/cuadro sin blur y 187→46 con blur, sobre todo por no recalcular la caja del modelo 3D ni consultar su archivo en cada cuadro. 
 - **RAM + Disk Cache (`Engine/FrameCache.swift`):** lo que sale de la RAM pasa a `~/Library/Caches/com.moga.VideoEdit/FrameCache` (máx. 20 GB, deja ≥ 10 GB libres, barra azul, `get_ui.preview_cache.disk_ranges`); se borra al cambiar el montaje y, tras cerrar la app, en el siguiente arranque. Para probar el paso a disco: `defaults write com.moga.VideoEdit frameCacheRAMBytes -int 50000000` (borrar después). RAM: el visor guarda los cuadros compuestos (≤ 1/4 de la RAM, máx. 8 GB), rellena en reposo desde el cabezal y pinta barra verde en la regla; MCP `get_ui.preview_cache`. Cualquier cambio visible estrena caché vacía; no se usa en vistas 3D de inspección ni al exportar. `videoFingerprint` incluye ahora motion blur, cámara y luz (sin eso el visor no se refrescaba al tocar el maestro). Medido: 120 cuadros llenos en 3 s y 0 composición al reproducir.
 - **Pruebas MCP de parámetros nuevos:** el cliente MCP de una sesión ya abierta descarta argumentos que no estaban en su esquema; probar por HTTP directo a `127.0.0.1:47920/mcp` o en sesión nueva. `export` nunca sobrescribe: usar nombres nuevos o se mide un archivo viejo.
+- **Paridad MCP con menús y Ajustes (`MCP/MCPExtras.swift`, 2026-12-06, `origin/moga`):** `remove_track`, `even_out_levels`, `close_gaps`, `ripple_trim`, `copy_properties`, `remove_media`, `reload_media`, `relink_media`, `export_lottie`, `list_shortcuts`, `set_shortcut`; `set_track` (ducking), `set_audio` (curvas de fundido), `set_ui` (zoom, miniaturas, snapping, sticky, skimming, scrubbing, visor a pantalla completa) y `set_settings` (autosave, vista de medios, FCPXML, skimmer, Magic a la vista, idioma de voz). Fuera a propósito: conexiones de apps de IA y actualizaciones. Las 11 nuevas no funcionan dentro de una edición Magic.
 - **Identidad fija para conectores:** el ejecutable/módulo sigue siendo `MogaVideoEdit` y el servidor MCP `mogavideoedit`; **Sparkle desactivado** (reaplicar si se hace rebase de `upstream`).
 - **Regla MCP 100% (mandato del Señor Ordóñez):** toda mejora, control UI o función nueva agregada a la app DEBE quedar expuesta y verificada en el servidor MCP (`MCPTools.swift` / `MCPCatalog.swift` / `MCPApp.swift`), comprobando tras cada cambio que tanto las herramientas existentes como las nuevas respondan en vivo sin regresiones.
 - **Volumen externo (`exFAT`):** macOS crea `._*` AppleDouble que rompen `codesign` y flippea permisos. Usar siempre `./scripts/install-app.sh` (limpia y firma en temp interno) y `git -c core.fileMode=false add <rutas>` (nunca `git add .` ni `-A`). Limpiar `.git/objects/pack/._*` si aparecen.
@@ -68,7 +69,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint ejecutivo
 
-**Estado a 2026-12-06 (`origin/moga`)** — Compilado, limpiado, auditado, instalado en `/Applications/Moga Video Edit.app` y en ejecución con MCP vivo (`84` herramientas en `:47920`).
+**Estado a 2026-12-06 (`origin/moga`)** — Compilado, limpiado, auditado, instalado en `/Applications/Moga Video Edit.app` y en ejecución con MCP vivo (`95` herramientas en `:47920`).
 
 - **Completado en los últimos hitos (`7401d54` → actual):**
   1. **Safe Margins & Guides + UI Polish:** Action Safe 90%, Title Safe 80%, Social Safe (9:16), rejilla 3×3, retícula central, badge de aspecto, atajo `'`, paleta `moga` refinada (`#0C0A12` / `#13101C` / `#A3E635`).

@@ -27,6 +27,13 @@ enum MCPApp {
         ]
         return [
             "preview_cache": previewCache,
+            "timeline_zoom": Double(model.view.pps),
+            "thumbnails": model.thumbnails,
+            "snapping": model.snapping,
+            "sticky_edges": model.sticky,
+            "skimming": model.skimming,
+            "audio_scrubbing": model.audioScrub,
+            "viewer_fullscreen": model.viewerOnly,
             "left_tab": layout.leftTab.rawValue,
             "show_library": layout.showLibrary,
             "show_inspector": layout.showInspector,
@@ -65,6 +72,14 @@ enum MCPApp {
     /// Changes what the window shows. Only what comes in is changed.
     static func applyUI(_ args: [String: Any], _ model: EditorModel) throws {
         let layout = PanelLayout.shared
+        if let z = (args["timeline_zoom"] as? NSNumber)?.doubleValue { model.setZoom(CGFloat(z)) }
+        if args["zoom_to_fit"] as? Bool == true { model.zoomToFit() }
+        if let b = args["thumbnails"] as? Bool { model.thumbnails = b }
+        if let b = args["snapping"] as? Bool { model.snapping = b }
+        if let b = args["sticky_edges"] as? Bool { model.sticky = b }
+        if let b = args["skimming"] as? Bool { model.skimming = b }
+        if let b = args["audio_scrubbing"] as? Bool { model.audioScrub = b }
+        if let b = args["viewer_fullscreen"] as? Bool, b != model.viewerOnly { model.toggleViewerFullScreen() }
         if let t = args["tab"] as? String {
             guard let tab = PanelLayout.LeftTab(rawValue: t) else {
                 throw MCPToolError("tab is one of: media, effects, textShape, color.")
@@ -267,8 +282,17 @@ enum MCPApp {
     // MARK: Settings
 
     /// The app's settings.
-    static func settingsJSON() -> Any {
-        ["theme": ThemeStore.shared.theme.rawValue,
+    static func settingsJSON(languages: [String] = []) -> Any {
+        let d = UserDefaults.standard
+        func flag(_ key: String, _ fallback: Bool) -> Bool { d.object(forKey: key) as? Bool ?? fallback }
+        return ["autosave": EditorModel.autosaves,
+         "media_layout": d.string(forKey: MediaLayout.key) ?? MediaLayout.thumbnails.rawValue,
+         "fcpxml_export": flag(FCPXMLExporter.enabledKey, false),
+         "play_from_skimmer": flag(EditorModel.playFromSkimmerKey, true),
+         "magic_show_work": flag("magicShowWork", true),
+         "speech_language": Transcripts.chosenLanguage,
+         "speech_languages": languages,
+         "theme": ThemeStore.shared.theme.rawValue,
          "themes": AppTheme.allCases.map(\.rawValue),
          "time_style": ThemeStore.shared.timeStyle.rawValue,
          "time_styles": TimeStyle.allCases.map(\.rawValue),
@@ -289,6 +313,19 @@ enum MCPApp {
                 throw MCPToolError("time_style is one of: \(TimeStyle.allCases.map(\.rawValue).joined(separator: ", ")).")
             }
             ThemeStore.shared.timeStyle = ts
+        }
+        let d = UserDefaults.standard
+        if let l = args["media_layout"] as? String {
+            guard MediaLayout(rawValue: l) != nil else { throw MCPToolError("media_layout is thumbnails or list.") }
+            d.set(l, forKey: MediaLayout.key)
+        }
+        if let b = args["autosave"] as? Bool { d.set(b, forKey: EditorModel.autosaveKey) }
+        if let b = args["fcpxml_export"] as? Bool { d.set(b, forKey: FCPXMLExporter.enabledKey) }
+        if let b = args["play_from_skimmer"] as? Bool { d.set(b, forKey: EditorModel.playFromSkimmerKey) }
+        if let b = args["magic_show_work"] as? Bool { d.set(b, forKey: "magicShowWork") }
+        if let l = args["speech_language"] as? String, l != Transcripts.chosenLanguage {
+            d.set(l, forKey: Transcripts.languageKey)
+            Transcripts.shared.languageChanged()
         }
         if let b = args["magic_enabled"] as? Bool { UserDefaults.standard.set(b, forKey: "magicEnabled") }
         if let b = args["agents_enabled"] as? Bool { MCPServer.shared.enabled = b }
