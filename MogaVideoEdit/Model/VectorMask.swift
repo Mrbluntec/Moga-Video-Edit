@@ -98,10 +98,18 @@ struct VectorMask: Codable, Hashable {
     var offsetY = 0.0
     /// MOGA: que la máscara persiga al punto que se está siguiendo (la rotoscopia): el camino se mueve con él.
     var followsTrack = false
+    /// MOGA: grosor del trazo/línea (en puntos de un cuadro de 1080 de alto; 0 = sin trazo).
+    /// Permite dibujar líneas/curvas abiertas con el Pen Tool o contornos en figuras cerradas.
+    var strokeWidth = 0.0
+    /// MOGA: si se rellena el interior cuando el trazado está cerrado (desactivar para figuras solo contorno).
+    var fillEnabled = true
+    /// MOGA: remate de las puntas del trazo: "round", "butt" o "square".
+    var strokeCap = "round"
     init(shape: Shape = .rectangle, x: Double = 0.5, y: Double = 0.5, width: Double = 0.5, height: Double = 0.5,
          corner: Double = 0, points: Int = 5, inner: Double = 0.45, mode: Mode = .add,
          feather: Double = 0, expansion: Double = 0, opacity: Double = 1, inverted: Bool = false,
-         offsetX: Double = 0, offsetY: Double = 0, followsTrack: Bool = false) {
+         offsetX: Double = 0, offsetY: Double = 0, followsTrack: Bool = false,
+         strokeWidth: Double = 0, fillEnabled: Bool = true, strokeCap: String = "round") {
         self.shape = shape
         self.x = x
         self.y = y
@@ -118,6 +126,9 @@ struct VectorMask: Codable, Hashable {
         self.offsetX = offsetX
         self.offsetY = offsetY
         self.followsTrack = followsTrack
+        self.strokeWidth = strokeWidth
+        self.fillEnabled = fillEnabled
+        self.strokeCap = strokeCap
         path = VectorMaskPath.generated(shape: shape, x: x, y: y, width: width, height: height,
                                         corner: corner, points: points, inner: inner)
     }
@@ -384,6 +395,7 @@ extension VectorMask {
     enum CodingKeys: String, CodingKey {
         case shape, path, x, y, width, height, corner, points, inner
         case mode, feather, expansion, opacity, inverted, offsetX, offsetY, followsTrack
+        case strokeWidth, fillEnabled, strokeCap
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -405,5 +417,8 @@ extension VectorMask {
         offsetX = try c.value(.offsetX, d.offsetX)
         offsetY = try c.value(.offsetY, d.offsetY)
         followsTrack = try c.value(.followsTrack, d.followsTrack)
+        strokeWidth = try c.value(.strokeWidth, d.strokeWidth)
+        fillEnabled = try c.value(.fillEnabled, d.fillEnabled)
+        strokeCap = try c.value(.strokeCap, d.strokeCap)
     }
 }

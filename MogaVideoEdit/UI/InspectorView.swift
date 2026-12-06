@@ -1285,6 +1285,32 @@ struct InspectorView: View {
                      },
                      trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).offsetY", currentValue: vmOy) },
                      labelWidth: 66)
+            titleRow("Path", icon: "point.topleft.down.to.point.bottomright.curvepath") {
+                Segments(options: ["Open", "Closed"], selected: m.path.closed ? 1 : 0) { i in
+                    vectorMaskEdit(ids, index, live: false) { $0.path.closed = i == 1 }
+                }
+                .frame(width: 120)
+            }
+            titleRow("Fill", icon: "drop.fill") {
+                Segments(options: ["Off", "On"], selected: m.fillEnabled ? 1 : 0) { i in
+                    vectorMaskEdit(ids, index, live: false) { $0.fillEnabled = i == 1 }
+                }
+                .frame(width: 120)
+            }
+            ParamRow(icon: .symbol("scribble.variable"), label: "Stroke", value: m.strokeWidth, range: 0...120, step: 1,
+                     format: { $0 < 0.5 ? "Off" : "\(Int($0.rounded())) px" }, onEditing: done,
+                     onChange: { v in vectorMaskEdit(ids, index) { $0.strokeWidth = v.clamped(to: 0...200) } },
+                     labelWidth: 66)
+            if m.strokeWidth > 0 {
+                let capIdx = m.strokeCap == "butt" ? 1 : (m.strokeCap == "square" ? 2 : 0)
+                titleRow("Cap", icon: "line.diagonal") {
+                    Segments(options: ["Round", "Flat", "Square"], selected: capIdx) { i in
+                        let cap = i == 1 ? "butt" : (i == 2 ? "square" : "round")
+                        vectorMaskEdit(ids, index, live: false) { $0.strokeCap = cap }
+                    }
+                    .frame(width: 150)
+                }
+            }
             titleRow("Follows the tracker", icon: "viewfinder") {
                 Segments(options: ["Off", "On"], selected: m.followsTrack ? 1 : 0) { i in
                     vectorMaskEdit(ids, index, live: false) { $0.followsTrack = i == 1 }

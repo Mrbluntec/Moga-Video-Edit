@@ -477,6 +477,36 @@ private struct VectorMaskHandles: View {
                 .foregroundStyle(Color.white.opacity(0.72))
                 .lineLimit(1)
             Spacer(minLength: 4)
+            if let idx = activeMaskIdx, idx < masks.count {
+                let m = masks[idx]
+                Button(m.strokeWidth > 0 ? "Stroke \(Int(m.strokeWidth.rounded()))px" : "Stroke Off") {
+                    model.mutate(action: "Toggle Path Stroke") { p in
+                        guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, idx < list.count else { return }
+                        list[idx].strokeWidth = list[idx].strokeWidth > 0 ? 0 : 8
+                        p.clips[i].vectorMasks = list
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(m.strokeWidth > 0 ? Color.black : Color.white.opacity(0.85))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(m.strokeWidth > 0 ? Theme.accent : Color.white.opacity(0.14)))
+                .help("Toggle vector line/stroke width (adjust exact px in Inspector)")
+
+                Button(m.fillEnabled ? "Fill On" : "Fill Off") {
+                    model.mutate(action: "Toggle Path Fill") { p in
+                        guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, idx < list.count else { return }
+                        list[idx].fillEnabled.toggle()
+                        p.clips[i].vectorMasks = list
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(m.fillEnabled ? Color.white : Color.white.opacity(0.55))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Color.white.opacity(m.fillEnabled ? 0.22 : 0.1)))
+                .help("Toggle interior fill for closed shapes")
+            }
             if let idx = activeMaskIdx, !masks[idx].path.closed, masks[idx].path.vertices.count >= 3 {
                 Button("Close Path") { closeMask(idx) }
                     .buttonStyle(.plain)

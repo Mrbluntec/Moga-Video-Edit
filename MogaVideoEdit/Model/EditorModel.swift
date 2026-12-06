@@ -232,7 +232,9 @@ final class EditorModel: ObservableObject {
             penToolActive = true
             return id
         } else {
-            // Sin clip en el cabezal: crear un Shape Layer (Solid) con máscara Pen Path, como en After Effects.
+            // Sin clip en el cabezal: crear un Shape Layer (Solid) con trazo activo (8 px) para ver líneas/curvas al instante.
+            mask.strokeWidth = 8.0
+            mask.fillEnabled = true
             let t = project.snapFrame(playhead)
             let dur = 5.0
             let existingTrack = project.freeTrack(.video, start: t, duration: dur) ?? project.videoTracks.last?.id

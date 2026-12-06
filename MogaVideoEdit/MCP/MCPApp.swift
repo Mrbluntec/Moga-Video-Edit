@@ -27,6 +27,11 @@ enum MCPApp {
             "show_center_crosshair": model.showCenterCrosshair,
             "viewport_3d_view": model.viewport3DView.rawValue,
             "pen_tool": model.penToolActive,
+            "show_home": Workspace.shared.showHome,
+            "expanded_tracks": model.view.expandedTracks.compactMap { id -> String? in
+                guard let idx = p.videoTracks.firstIndex(where: { $0.id == id }) else { return nil }
+                return "V\(idx + 1)"
+            }.sorted(),
             "theme": ThemeStore.shared.theme.rawValue,
             "time_style": ThemeStore.shared.timeStyle.rawValue,
             "selection": selection,
@@ -76,6 +81,22 @@ enum MCPApp {
         if let b = args["show_thirds_grid"] as? Bool { model.showThirdsGrid = b }
         if let b = args["show_center_crosshair"] as? Bool { model.showCenterCrosshair = b }
         if let b = args["pen_tool"] as? Bool { model.penToolActive = b }
+        if let b = args["show_home"] as? Bool { Workspace.shared.showHome = b }
+        if let list = args["expanded_tracks"] as? [String] {
+            var next: Set<UUID> = []
+            for label in list {
+                let s = label.trimmingCharacters(in: .whitespaces).uppercased()
+                if s.hasPrefix("V"), let n = Int(s.dropFirst()), n >= 1, n <= model.project.videoTracks.count {
+                    next.insert(model.project.videoTracks[n - 1].id)
+                } else if let id = UUID(uuidString: label), model.project.videoTracks.contains(where: { $0.id == id }) {
+                    next.insert(id)
+                } else {
+                    throw MCPToolError("Unknown video track '\(label)'. Use V1, V2, …")
+                }
+            }
+            model.view.expandedTracks = next
+            model.clampView()
+        }
         if let v = args["viewport_3d_view"] as? String {
             let key = v.lowercased().replacingOccurrences(of: " ", with: "")
             let match: Viewport3DView? = switch key {
@@ -107,10 +128,25 @@ enum MCPApp {
 
     // MARK: Projects
 
-    /// A new, empty project in a new tab.
-    static func newProject(_ model: EditorModel) -> [String: Any] {
-        model.newProject()
-        return ["tab": Workspace.shared.active.title]
+    /// A new, empty project in a new tab (optionally with width, height and fps preset).
+    static func newProject(_ args: [String: Any], _ model: EditorModel) -> [String: Any] {
+        let w = (args["width"] as? Int) ?? (args["width"] as? Double).map(Int.init)
+        let h = (args["height"] as? Int) ?? (args["height"] as? Double).map(Int.init)
+        let fps = (args["fps"] as? Double) ?? (args["fps"] as? Int).map(Double.init)
+        if let w, let h {
+            Workspace.shared.createProject(width: max(64, w), height: max(64, h), fps: fps ?? 30)
+        } else {
+            model.newProject()
+            if let fps {
+                let active = Workspace.shared.active
+                active.mutate { $0.fps = max(1, min(120, fps)) }
+            }
+        }
+        let active = Workspace.shared.active
+        return ["tab": active.title,
+                "width": active.project.width,
+                "height": active.project.height,
+                "fps": active.project.fps]
     }
 
     /// Opens a project file: in front if it's already open, else in the tab in front when that's

@@ -912,6 +912,10 @@ enum MCPTools {
                  "feather": round3(m.feather), "expansion": round3(m.expansion), "opacity": round3(m.opacity * 100),
                  "inverted": m.inverted, "offset_x": round3(m.offsetX), "offset_y": round3(m.offsetY),
                  "follows_track": m.followsTrack,
+                 "closed": m.path.closed,
+                 "stroke_width": round3(m.strokeWidth),
+                 "fill_enabled": m.fillEnabled,
+                 "stroke_cap": m.strokeCap,
                  "nodes": m.path.vertices.count] as [String: Any]
             }
         }
@@ -1054,7 +1058,7 @@ extension MCPTools {
                   "hue_saturation": ["type": "object", "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."],
                   "levels": ["type": "object", "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white), midtones (on the same 0...255 scale, between black and white: halfway leaves the midtones, nearer black brightens them, nearer white darkens them; it keeps them in proportion if black or white move after). Give black and white first when changing them too."],
                   "mask": ["type": "object", "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."],
-                  "vector_masks": ["type": "array", "items": ["type": "object"], "description": "Vector masks (a drawn shape cut out of the clip's picture, like After Effects' masks). A list: an entry without index adds a mask; an entry with index (0...n-1) changes that one; {index: 0, remove: true} takes it off. Fields: shape (rectangle, ellipse, star or polygon), mode (add, subtract, intersect or difference — how it combines with the masks before it; the first one starts from nothing), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corner (rectangle, 0...100), points (star points or polygon sides, 3...12), inner (star, 10...90), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), expansion (grow or shrink the edge, the same points, -100...100), opacity (0...100), inverted (boolean), offset_x and offset_y (move the mask, 0...1 of the frame)."],
+                  "vector_masks": ["type": "array", "items": ["type": "object"], "description": "Vector masks & Pen Tool shapes/lines (Bézier paths like After Effects). An entry without index adds one; with index (0...n-1) edits it; {index: 0, remove: true} removes it. Fields: shape (rectangle, ellipse, star, polygon or freeform), mode (add, subtract, intersect, difference), x, y, width, height, corner (0...100), points (3...12), inner (10...90), feather (0...200), expansion (-100...100), opacity (0...100), inverted (bool), offset_x, offset_y, closed (bool: false for open Pen Tool lines/curves), stroke_width (0...200 px for open lines or shape outlines), fill_enabled (bool: false for outline-only shapes), stroke_cap (round, butt, square), vertices ([{x, y, in_x, in_y, out_x, out_y}] in 0...1 frame coords for freeform Pen paths)."],
                   "green_screen": ["type": "object", "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."],
                   "fx": ["type": "object", "description": "Catalogue effects, one entry per kind: {\"glow\": {\"intensity\": 80}, \"invert\": {\"remove\": true}}. Each takes remove (true), on (boolean), amount (0...100, how much of the effect shows; default 100) and its own controls. Kinds and controls (each 0...100 unless noted): \(FXLibrary.all.map { d in d.kind + " (" + (d.params.map { $0.key + ($0.range.lowerBound < 0 || $0.range.upperBound > 100 ? " \(Int($0.range.lowerBound))...\(Int($0.range.upperBound))" : "") }.joined(separator: ", ")) + ")" }.joined(separator: "; "))."],
                   "particles": ["type": "object", "description": "For a solid: make it a particle emitter, or change it ({remove: true} to make it a plain card). Fields: sprite (soft, dot, spark, square), rate (per second), life (seconds), speed (0-150), angle (degrees, 0 is up), spread (degrees), gravity (-150...150), size (percent of the short side), size_end (percent), x, y (percent from the top-left), width (percent), end_color (hex), fade_color (bool), prewarm (bool), seed. The solid's colour is the birth colour. Or preset: sparks, snow, embers, fireflies, stars, confetti."],
@@ -1254,9 +1258,14 @@ extension MCPTools {
                   "viewport_3d_view": str("3D viewport view: active, customOrbit, front, top, left or right."),
                   "reset_3d_viewport": ["type": "boolean", "description": "Reset custom 3D orbit camera."],
                   "pen_tool": ["type": "boolean", "description": "Toggle interactive Bézier Pen Tool (G)."],
+                  "show_home": ["type": "boolean", "description": "Show or hide the Project Home start screen (⌘⇧H)."],
+                  "expanded_tracks": ["type": "array", "items": ["type": "string"], "description": "Video tracks whose After Effects Transform & Keyframes sub-rows are expanded (e.g. [\"V1\", \"V2\"]); pass [] to collapse all."],
                   "select": ["type": "array", "items": ["type": "string"], "description": "The ids of the clips to select (from get_project); an empty list selects nothing."],
                   "time_style": str("How times are shown: timecode or simple.")]),
-            tool("new_project", "New project", "Starts an empty project in a new tab, next to the one in front. Not an undo step."),
+            tool("new_project", "New project", "Starts an empty project in a new tab (optionally with custom width, height and fps preset). Not an undo step.",
+                 ["width": ["type": "integer", "description": "Optional sequence width in pixels (e.g. 1920, 3840, 1080)."],
+                  "height": ["type": "integer", "description": "Optional sequence height in pixels (e.g. 1080, 2160, 1920)."],
+                  "fps": ["type": "number", "description": "Optional frame rate (e.g. 24, 30, 60)."]]),
             tool("open_project", "Open project", "Opens a project file (.mogaproj or legacy .room): in front if it's already open, else in the tab in front when that one is empty, else in a new tab.",
                  ["path": str("The full path of the project file to open.")], required: ["path"]),
             tool("save_project_as", "Save project as", "Saves the project to the given path (recommended extension: .mogaproj), overwriting the file if one is already there. The project then opens from that file.",
@@ -1668,7 +1677,13 @@ extension MCPTools {
                     if let v = double(o["offset_x"]) { m.offsetX = v.clamped(to: -2...2) }
                     if let v = double(o["offset_y"]) { m.offsetY = v.clamped(to: -2...2) }
                     if let b = o["follows_track"] as? Bool { m.followsTrack = b }
-                    // MOGA: trazado libre con vértices Bézier (Pen Tool por MCP).
+                    if let v = double(o["stroke_width"]) { m.strokeWidth = v.clamped(to: 0...200) }
+                    if let b = o["fill_enabled"] as? Bool { m.fillEnabled = b }
+                    if let s = o["stroke_cap"] as? String {
+                        let low = s.lowercased()
+                        m.strokeCap = (low == "butt" || low == "flat") ? "butt" : (low == "square" ? "square" : "round")
+                    }
+                    // MOGA: trazado libre con vértices Bézier (Pen Tool por MCP: líneas abiertas o figuras cerradas).
                     if let verts = o["vertices"] as? [[String: Any]], !verts.isEmpty {
                         var parsed: [VectorMaskVertex] = []
                         for vd in verts {
@@ -1682,9 +1697,12 @@ extension MCPTools {
                         m.shape = .freeform
                         m.path = VectorMaskPath(vertices: parsed, closed: (o["closed"] as? Bool) ?? true)
                         m.syncBounds()
+                    } else if m.shape == .freeform, !m.path.vertices.isEmpty {
+                        if let b = o["closed"] as? Bool { m.path.closed = b }
                     } else {
                         // El camino se rehace desde la forma y sus medidas.
                         m.regenerate()
+                        if let b = o["closed"] as? Bool { m.path.closed = b }
                     }
                     if let i = index, i >= 0, i < masks.count { masks[i] = m } else { masks.append(m) }
                 }
@@ -2554,7 +2572,7 @@ extension MCPTools {
             return json(MCPApp.uiJSON(model))
 
         case "new_project":
-            return json(MCPApp.newProject(model))
+            return json(MCPApp.newProject(args, model))
         case "open_project":
             return json(try MCPApp.openProject(args))
         case "save_project_as":

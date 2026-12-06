@@ -26,8 +26,12 @@ enum VectorMaskRenderer {
     /// `track` es el desplazamiento del punto seguido (en fracciones del cuadro): las máscaras con `followsTrack`
     /// se mueven con él (la rotoscopia).
     static func apply(_ image: CIImage, _ masks: [VectorMask], canvas: CGSize, track: CGPoint = .zero) -> CIImage {
-        // MOGA: las máscaras de trazado libre aún abiertas (dibujándose con el Pen Tool) no recortan hasta cerrarse.
-        let active = masks.filter { !($0.shape == .freeform && (!$0.path.closed || $0.path.vertices.count < 3)) }
+        // MOGA: trazados abiertos sin trazo no recortan hasta cerrarse; si tienen strokeWidth > 0 (líneas/curvas),
+        // se renderizan desde 2 vértices igual que un Shape Layer de After Effects.
+        let active = masks.filter { m in
+            if m.strokeWidth > 0 && m.path.vertices.count >= 2 { return true }
+            return !(m.shape == .freeform && (!m.path.closed || m.path.vertices.count < 3))
+        }
         guard !active.isEmpty else { return image }
         guard let cg = coverage(active, canvas: canvas, track: track) else { return image }
         return image.applyingFilter("CIBlendWithAlphaMask", parameters: [
@@ -141,9 +145,24 @@ enum VectorMaskRenderer {
                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             return [UInt8](repeating: 0, count: w * h)
         }
-        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-        ctx.addPath(cg)
-        ctx.fillPath()
+        if mask.fillEnabled && path.closed && vs.count >= 3 {
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.addPath(cg)
+            ctx.fillPath()
+        }
+        if mask.strokeWidth > 0 && vs.count >= 2 {
+            let lineW = CGFloat(mask.strokeWidth * Double(h) / 1080.0)
+            ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.setLineWidth(max(1, lineW))
+            switch mask.strokeCap.lowercased() {
+            case "butt", "flat": ctx.setLineCap(.butt)
+            case "square": ctx.setLineCap(.square)
+            default: ctx.setLineCap(.round)
+            }
+            ctx.setLineJoin(.round)
+            ctx.addPath(cg)
+            ctx.strokePath()
+        }
         var cover = [UInt8](repeating: 0, count: w * h)
         for i in 0..<(w * h) { cover[i] = buffer[i * 4 + 3] }
         return cover
