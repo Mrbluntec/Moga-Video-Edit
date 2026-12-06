@@ -248,6 +248,9 @@ struct MogaVideoEditApp: App {
                 // MOGA: sin "Check for Updates…": el actualizador de Sparkle está desactivado en esta compilación.
             }
             CommandGroup(replacing: .newItem) {
+                Button("Project Home") { workspace.showHome.toggle() }
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
+                Divider()
                 Button("New") { model.newProject() }.keyboardShortcut(keys.menu(.new))
                 Button("Open…") { model.openProject() }.keyboardShortcut(keys.menu(.open))
                 Menu("Open Recent") {

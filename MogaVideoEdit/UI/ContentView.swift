@@ -153,16 +153,35 @@ struct WindowRoot: View {
 
     var body: some View {
         let model = workspace.active
-        ContentView(model: model)
-            .id(ObjectIdentifier(model))
+        Group {
+            if workspace.showHome {
+                HomeView(workspace: workspace)
+            } else {
+                ContentView(model: model)
+                    .id(ObjectIdentifier(model))
+            }
+        }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             // The title bar in the panel black, not macOS's lighter default.
             .toolbarBackground(Theme.panel, for: .windowToolbar)
             .toolbarBackground(.visible, for: .windowToolbar)
             .toolbar {
-                // One item across the title bar from the traffic lights: the tabs, then Magic and Export.
+                // One item across the title bar from the traffic lights: Home, tabs, workspace switcher, Magic and Export.
                 ToolbarItem(placement: .navigation) {
                     HStack(spacing: 0) {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) { workspace.showHome.toggle() }
+                        } label: {
+                            Image(systemName: workspace.showHome ? "house.fill" : "house")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(workspace.showHome ? Color(hex: 0x0C0A12) : Theme.textDim)
+                                .frame(width: 28, height: 24)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(workspace.showHome ? Theme.accent : Theme.ink.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Project Home (⌘⇧H)")
+                        .padding(.trailing, 8)
                         TabStrip(workspace: workspace)
                             .padding(.trailing, 10)
                         WorkspaceSwitcher(ws: WorkspaceLayout.shared)

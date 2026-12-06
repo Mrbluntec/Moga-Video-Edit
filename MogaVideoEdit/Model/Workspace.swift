@@ -10,6 +10,8 @@ final class Workspace: ObservableObject {
 
     @Published private(set) var tabs: [EditorModel]
     @Published private(set) var active: EditorModel
+    /// MOGA: Pantalla de inicio profesional (proyectos recientes + nueva composición .mogaproj).
+    @Published var showHome: Bool = false
     /// The tab in front's changes are passed on, so the menus (which read it) stay current.
     private var activeWatch: AnyCancellable?
 
@@ -27,6 +29,8 @@ final class Workspace: ObservableObject {
         let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front) }
         tabs = models
         active = models[front]
+        // Mostrar la pantalla de inicio al abrir si no se pasó --open/--selftest y no hay proyecto cargado.
+        showHome = persists && models.count == 1 && models[front].isBlank && models[front].openPath == nil
         watchActive()
     }
 
@@ -46,6 +50,7 @@ final class Workspace: ObservableObject {
     // MARK: Switching
 
     func select(_ model: EditorModel) {
+        if showHome { showHome = false }
         guard model !== active, tabs.contains(where: { $0 === model }), !locked else { return }
         if NSApp.keyWindow?.firstResponder is NSText { NSApp.keyWindow?.makeFirstResponder(nil) }
         active.suspend()
@@ -69,16 +74,30 @@ final class Workspace: ObservableObject {
     /// A new, empty tab, just after the one in front.
     func newTab() {
         guard !locked else { return }
+        showHome = false
         let model = EditorModel(slot: String(UUID().uuidString.prefix(8)), background: true)
         let at = (tabs.firstIndex { $0 === active } ?? tabs.count - 1) + 1
         tabs.insert(model, at: at)
         select(model)
     }
 
+    /// MOGA: Crea un nuevo proyecto con la resolución y FPS del preset elegido desde la Pantalla de Inicio.
+    func createProject(width: Int, height: Int, fps: Double) {
+        guard !locked else { return }
+        if !active.isBlank { newTab() }
+        var p = Project()
+        p.width = width
+        p.height = height
+        p.fps = fps
+        p.settingsLocked = true
+        active.load(p, url: nil)
+        showHome = false
+    }
+
     /// Opens a project: in front if it's already open, else in the tab in front when that's empty, else in a new tab.
     func open(_ url: URL) {
         let path = url.standardizedFileURL.path
-        if let open = tabs.first(where: { $0.openPath == path }) { select(open); return }
+        if let open = tabs.first(where: { $0.openPath == path }) { select(open); showHome = false; return }
         guard FileManager.default.fileExists(atPath: path) else {
             active.importError = "“\(url.lastPathComponent)” can't be found. It may have been moved or deleted."
             return
@@ -86,6 +105,7 @@ final class Workspace: ObservableObject {
         guard !locked else { return }
         if !active.isBlank { newTab() }
         active.open(url: url)
+        showHome = false
     }
 
     /// Files opened from Finder or dropped on the Dock icon. Projects open in tabs; media goes into the tab in

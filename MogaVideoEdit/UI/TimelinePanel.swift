@@ -36,17 +36,50 @@ struct TimelineToolbar: View {
     @ObservedObject var model: EditorModel
 
     var body: some View {
-        // Left: tools and the edits they go with. Right: editing modes and zoom.
-        HStack(spacing: 8) {
+        // Left: editing tools + After Effects quick layer creators. Right: timeline modes and zoom.
+        HStack(spacing: 7) {
             HStack(spacing: 2) {
-                ToolKey(symbol: "cursorarrow", on: model.tool == .move, help: "Select (V or A)") { model.tool = .move }
-                ToolKey(symbol: "scissors", on: model.tool == .cut, help: "Cut (C)") { model.tool = .cut }
+                ToolKey(symbol: "cursorarrow", on: model.tool == .move && !model.penToolActive, help: "Select (V or A)") {
+                    model.penToolActive = false
+                    model.tool = .move
+                }
+                ToolKey(symbol: "scissors", on: model.tool == .cut && !model.penToolActive, help: "Cut (C)") {
+                    model.penToolActive = false
+                    model.tool = .cut
+                }
+                ToolKey(symbol: "pencil.tip", on: model.penToolActive, help: "Pen Tool — Bézier Masks & Shapes (G)") {
+                    model.togglePenTool()
+                }
             }
             .padding(3)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.bg))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.bg))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.ink.opacity(0.08), lineWidth: 1))
+
             TextAction(title: "Split", help: "Split at Playhead (⌘K)") { model.splitAtPlayhead() }
             TextAction(title: "Delete", help: "Delete (⌫)") { model.deleteSelected() }
                 .disabled(model.selection.isEmpty && model.mediaSelection.isEmpty && model.folderSelection.isEmpty)
+
+            Rectangle().fill(Theme.ink.opacity(0.10)).frame(width: 1, height: 16).padding(.horizontal, 2)
+
+            // MOGA: Creación rápida de capas estilo After Effects (Text, Solid, Camera, Light, Null 3D)
+            HStack(spacing: 3) {
+                LayerCreateChip(symbol: "textformat", label: "Text", tint: Color(hex: 0xF472B6), help: "Add Text Layer") {
+                    model.addAtPlayhead(.text)
+                }
+                LayerCreateChip(symbol: "square.fill", label: "Solid", tint: Color(hex: 0xA3E635), help: "Add Solid / Shape Layer") {
+                    model.addAtPlayhead(.solid)
+                }
+                LayerCreateChip(symbol: "video.fill", label: "Cam", tint: Color(hex: 0x22D3EE), help: "Add 3D Camera Layer (After Effects)") {
+                    _ = model.addCameraLayer()
+                }
+                LayerCreateChip(symbol: "light.max", label: "Light", tint: Color(hex: 0xFBBF24), help: "Add 3D Light Layer (After Effects)") {
+                    _ = model.addLightLayer()
+                }
+                LayerCreateChip(symbol: "viewfinder", label: "Null", tint: Color(hex: 0xC4B5FD), help: "Add 3D Null Object (Parent Controller)") {
+                    _ = model.addNullObject3D()
+                }
+            }
+
             if model.project.inPoint != nil || model.project.outPoint != nil {
                 RangeReadout(model: model).padding(.leading, 4)
             }
@@ -62,6 +95,36 @@ struct TimelineToolbar: View {
         .padding(.horizontal, 12)
         .frame(height: 44)
         .background(Theme.panel).panelTopLight()
+    }
+}
+
+private struct LayerCreateChip: View {
+    let symbol: String
+    let label: String
+    let tint: Color
+    let help: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(tint.opacity(hover ? 1 : 0.85))
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(hover ? Theme.text : Theme.textDim)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hover ? Theme.raised : Theme.ink.opacity(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(hover ? tint.opacity(0.45) : Theme.ink.opacity(0.07), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+        .help(help)
     }
 }
 
@@ -472,10 +535,26 @@ struct TrackHeaders: View {
                     .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
                     .offset(y: ruler + layout.audioZoneY - view.scrollY)
 
-                // Corner above the headers, level with the ruler.
-                Theme.panel
-                    .frame(width: TimelineLayout.headerWidth, height: ruler)
-                    .overlay(Hairline(), alignment: .bottom)
+                // MOGA: Cabecera de columnas estilo After Effects alineada con el ruler.
+                HStack(spacing: 0) {
+                    Text("LAYER")
+                        .frame(width: 58, alignment: .leading)
+                    Text("SW")
+                        .frame(width: 48, alignment: .center)
+                    Text("3D")
+                        .frame(width: 26, alignment: .center)
+                    Text("MODE")
+                        .frame(width: 62, alignment: .leading)
+                    Text("PARENT")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(Theme.textFaint)
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .frame(width: TimelineLayout.headerWidth, height: ruler)
+                .background(Theme.panel)
+                .overlay(Hairline(), alignment: .bottom)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
@@ -556,34 +635,197 @@ struct TrackHeader: View {
         model.mutate { $0.updateTrack(track.id, body) }
     }
 
+    /// Clip representativo de esta pista (el seleccionado en esta pista, o bajo el cabezal, o el primero de la pista).
+    private var representativeClip: Clip? {
+        let onTrack = model.project.clips.filter { $0.trackID == track.id }
+        if let sel = onTrack.first(where: { model.selection.contains($0.id) }) { return sel }
+        let t = model.playhead
+        if let atPlay = onTrack.first(where: { t >= $0.start && t <= $0.end }) { return atPlay }
+        return onTrack.first
+    }
+
+    /// Etiqueta de color estilo After Effects según el tipo predominante de capa en la pista.
+    private var labelSwatchColor: Color {
+        if track.kind == .audio { return Color(hex: 0x4ADE80) }
+        guard let c = representativeClip else { return Theme.ink.opacity(0.22) }
+        switch c.kind {
+        case .camera: return Color(hex: 0x22D3EE)
+        case .light: return Color(hex: 0xFBBF24)
+        case .model3D: return Color(hex: 0x60A5FA)
+        case .text: return Color(hex: 0xF472B6)
+        case .solid: return Color(hex: 0xA3E635)
+        case .video, .image: return Color(hex: 0xA855F7)
+        case .audio: return Color(hex: 0x4ADE80)
+        }
+    }
+
+    private func shortBlend(_ mode: BlendMode?) -> String {
+        guard let m = mode, m != .normal else { return "Normal" }
+        let s = m.label
+        return s.count > 7 ? String(s.prefix(7)) : s
+    }
+
     var body: some View {
         let off = track.locked || (track.kind == .video ? track.hidden : !model.project.isAudible(track))
-        HStack(spacing: 3) {
-            HStack(spacing: 1) {
-                Text(label)
-                    .font(Theme.mono(11.5, .semibold))
-                    .foregroundStyle(off ? Theme.textFaint : Theme.text)
-                if track.duckUnder != nil {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 7, weight: .heavy))
-                        .foregroundStyle(Theme.accent)
-                        .help("Ducks under another track")
+        let rep = representativeClip
+        let trackClips = model.project.clips.filter { $0.trackID == track.id }
+        let is3D = rep.map { $0.kind == .model3D || $0.kind == .camera || $0.kind == .light || $0.layer3D?.is3D == true } ?? false
+
+        HStack(spacing: 4) {
+            // AE Layer Label color swatch
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(off ? labelSwatchColor.opacity(0.28) : labelSwatchColor)
+                .frame(width: 3.5)
+                .padding(.vertical, 6)
+
+            // Track badge (V1, V2, A1…) — clic selecciona los clips de la pista
+            Button {
+                let ids = Set(trackClips.map(\.id))
+                if !ids.isEmpty { model.selection = ids }
+            } label: {
+                HStack(spacing: 2) {
+                    Text(label)
+                        .font(Theme.mono(11, .bold))
+                        .foregroundStyle(off ? Theme.textFaint : Theme.text)
+                    if track.duckUnder != nil {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 7, weight: .heavy))
+                            .foregroundStyle(Theme.accent)
+                            .help("Ducks under another track")
+                    }
                 }
+                .frame(width: 26, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(width: 24, alignment: .leading)
+            .buttonStyle(.plain)
+            .help("Click to select all clips on \(label)")
+
+            // Switches (Eye/Mute/Solo + Lock)
             if track.kind == .audio {
-                LetterToggle(letter: "M", on: track.muted, color: Theme.text, help: "Mute") { update { $0.muted.toggle() } }
-                LetterToggle(letter: "S", on: track.solo, color: Theme.text, help: "Solo") { update { $0.solo.toggle() } }
+                LetterToggle(letter: "M", on: track.muted, color: Color(hex: 0xF87171), help: "Mute") { update { $0.muted.toggle() } }
+                LetterToggle(letter: "S", on: track.solo, color: Theme.accent, help: "Solo") { update { $0.solo.toggle() } }
             } else {
-                MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "Show" : "Hide") {
+                MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "Show Layer" : "Hide Layer") {
                     update { $0.hidden.toggle() }
                 }
             }
-            MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "Unlock" : "Lock") {
+            MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "Unlock Layer" : "Lock Layer") {
                 update { $0.locked.toggle() }
             }
-            Spacer(minLength: 0)
-            if track.kind == .audio {
+
+            if track.kind == .video {
+                // AE 3D Layer Switch (Cubo 3D)
+                Button {
+                    guard let c = rep, c.kind != .camera, c.kind != .light, c.kind != .model3D else { return }
+                    let targetIDs = model.selection.intersection(Set(trackClips.map(\.id)))
+                    let ids = targetIDs.isEmpty ? Set(trackClips.map(\.id)) : targetIDs
+                    let next3D = !is3D
+                    model.mutate { p in
+                        for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                            var l = p.clips[i].layer3D ?? Layer3D()
+                            l.is3D = next3D
+                            p.clips[i].layer3D = l
+                        }
+                    }
+                } label: {
+                    Image(systemName: is3D ? "cube.fill" : "cube")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(is3D ? Color(hex: 0x22D3EE) : (rep == nil ? Theme.textFaint.opacity(0.35) : Theme.textDim))
+                        .frame(width: 22, height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(is3D ? Color(hex: 0x22D3EE).opacity(0.16) : Theme.field))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(is3D ? Color(hex: 0x22D3EE).opacity(0.45) : .clear, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(rep == nil || rep?.kind == .camera || rep?.kind == .light || rep?.kind == .model3D)
+                .help(is3D ? "3D Layer ON (click to toggle)" : "Enable 3D Layer (After Effects)")
+
+                // AE Blend Mode dropdown inline
+                if let c = rep, c.isTransformable {
+                    Menu {
+                        ForEach(BlendMode.allCases, id: \.self) { m in
+                            Button((c.blend ?? .normal) == m ? "✓ \(m.label)" : m.label) {
+                                model.mutate { p in
+                                    if let i = p.index(of: c.id) { p.clips[i].blend = m == .normal ? nil : m }
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(shortBlend(c.blend))
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle((c.blend ?? .normal) == .normal ? Theme.textDim : Theme.accent)
+                            .lineLimit(1)
+                            .frame(width: 54, height: 20, alignment: .leading)
+                            .padding(.horizontal, 5)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 60)
+                    .help("Blend Mode")
+                } else {
+                    Text(rep?.kind == .camera ? "Camera" : rep?.kind == .light ? "Light" : "—")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(Theme.textFaint.opacity(0.65))
+                        .frame(width: 60, alignment: .leading)
+                }
+
+                // AE Parent & Link column (Pick-Whip)
+                if let c = rep {
+                    let parentID = c.kind == .camera ? c.camera3D?.parentID : (c.kind == .light ? c.light3D?.parentID : c.layer3D?.parentID)
+                    let parentName = parentID.flatMap { pid in model.project.clip(pid).map { model.project.name(of: $0) } }
+                    let myTrackIdx = model.project.videoTracks.firstIndex(where: { $0.id == track.id }) ?? 0
+                    let candidates = model.project.clips.filter { other in
+                        other.id != c.id && other.kind != .audio && other.kind != .camera && other.kind != .light &&
+                        (c.kind == .camera || c.kind == .light || (model.project.videoTracks.firstIndex(where: { $0.id == other.trackID }) ?? 0) < myTrackIdx)
+                    }
+                    Menu {
+                        Button(parentID == nil ? "✓ None" : "None") {
+                            model.mutate { p in
+                                guard let i = p.index(of: c.id) else { return }
+                                if p.clips[i].kind == .camera { p.clips[i].camera3D?.parentID = nil }
+                                else if p.clips[i].kind == .light { p.clips[i].light3D?.parentID = nil }
+                                else { p.clips[i].layer3D?.parentID = nil }
+                            }
+                        }
+                        if !candidates.isEmpty { Divider() }
+                        ForEach(candidates, id: \.id) { cand in
+                            Button((parentID == cand.id ? "✓ " : "") + model.project.name(of: cand)) {
+                                model.mutate { p in
+                                    guard let i = p.index(of: c.id) else { return }
+                                    if p.clips[i].kind == .camera { p.clips[i].camera3D?.parentID = cand.id }
+                                    else if p.clips[i].kind == .light { p.clips[i].light3D?.parentID = cand.id }
+                                    else {
+                                        var l = p.clips[i].layer3D ?? Layer3D(is3D: true)
+                                        l.parentID = cand.id
+                                        p.clips[i].layer3D = l
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "link")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text(parentName ?? "None")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(parentID != nil ? Theme.accent : Theme.textFaint)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 20)
+                        .padding(.horizontal, 5)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .help("Parent & Link (After Effects Pick-Whip)")
+                } else {
+                    Spacer(minLength: 0)
+                }
+            } else {
+                Spacer(minLength: 0)
                 GainPill(db: track.gainDB) { value in
                     model.live(autoCommit: false) { $0.updateTrack(track.id) { $0.gainDB = value } }
                 } onEnd: {
@@ -595,7 +837,7 @@ struct TrackHeader: View {
                     .padding(.leading, 3)
             }
         }
-        .padding(.leading, 12)
+        .padding(.leading, 6)
         .padding(.trailing, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.panel)

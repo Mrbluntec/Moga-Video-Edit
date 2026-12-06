@@ -8,7 +8,7 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>MogaVideoEdit Project</string>
+			<string>Moga Video Edit Project</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
@@ -52,13 +52,13 @@
 				<string>public.content</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>MogaVideoEdit Project</string>
+			<string>Moga Video Edit Project</string>
 			<key>UTTypeIcons</key>
 			<dict>
 				<key>UTTypeIconBadgeName</key>
 				<string>AppIcon</string>
 				<key>UTTypeIconText</key>
-				<string>ROOM</string>
+				<string>MOGA</string>
 			</dict>
 			<key>UTTypeIdentifier</key>
 			<string>com.moga.videoedit.project</string>
@@ -66,6 +66,7 @@
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
+					<string>mogaproj</string>
 					<string>room</string>
 					<string>cutplay</string>
 				</array>

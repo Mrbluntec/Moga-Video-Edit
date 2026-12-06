@@ -773,8 +773,13 @@ final class EditorModel: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Test launches (`--open`, `--selftest`) keep theirs apart, so they never touch a real tab's.
         let args = CommandLine.arguments
-        if args.contains("--open") || args.contains("--selftest") { return dir.appendingPathComponent("Untitled (test).room") }
-        return dir.appendingPathComponent(slot.isEmpty ? "Untitled.room" : "Untitled \(slot).room")
+        if args.contains("--open") || args.contains("--selftest") { return dir.appendingPathComponent("Untitled (test).mogaproj") }
+        let newURL = dir.appendingPathComponent(slot.isEmpty ? "Untitled.mogaproj" : "Untitled \(slot).mogaproj")
+        let legacyURL = dir.appendingPathComponent(slot.isEmpty ? "Untitled.room" : "Untitled \(slot).room")
+        if !FileManager.default.fileExists(atPath: newURL.path), FileManager.default.fileExists(atPath: legacyURL.path) {
+            return legacyURL
+        }
+        return newURL
     }
 
     /// This tab's own name for a setting it keeps between launches.
@@ -3159,8 +3164,9 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    /// Projects are saved as `.room`; `.cutplay` is the name from before the app was called MogaVideoEdit.
-    static let projectExtensions = ["room", "cutplay"]
+    /// Projects are saved as `.mogaproj`; `.room` and `.cutplay` are accepted for backward compatibility.
+    static let projectExtension = "mogaproj"
+    static let projectExtensions = ["mogaproj", "room", "cutplay"]
     static func isProjectFile(_ url: URL) -> Bool { projectExtensions.contains(url.pathExtension.lowercased()) }
 
     /// Files handed to the app from outside: a project opens, anything else is imported.
@@ -3236,8 +3242,8 @@ final class EditorModel: ObservableObject {
 
     func saveAs() {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "room") ?? .json]
-        panel.nameFieldStringValue = title + ".room"
+        panel.allowedContentTypes = [UTType(filenameExtension: Self.projectExtension) ?? .json]
+        panel.nameFieldStringValue = title + "." + Self.projectExtension
         guard panel.runModal() == .OK, let url = panel.url else { return }
         write(to: url)
         noteRecent(url)
@@ -3354,7 +3360,7 @@ final class EditorModel: ObservableObject {
         packaged.stampRelativePaths(projectDir: folder)
 
         let projectName = folder.lastPathComponent.isEmpty ? title : folder.lastPathComponent
-        let projectURL = folder.appendingPathComponent(projectName + ".room")
+        let projectURL = folder.appendingPathComponent(projectName + "." + Self.projectExtension)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(SavedDocument(project: packaged)).write(to: projectURL, options: .atomic)
