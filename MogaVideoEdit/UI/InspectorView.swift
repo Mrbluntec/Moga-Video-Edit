@@ -118,7 +118,13 @@ struct InspectorView: View {
         case .audio: return "waveform"
         case .image: return "photo"
         case .text: return "textformat"
-        case .solid: return "square.fill"
+        case .solid:
+            if c.isPrecomp { return "square.stack.3d.up.fill" }
+            if c.particles != nil { return "sparkles" }
+            if let sh = c.shape { return sh.kind.symbol }
+            if c.vectorMasks?.isEmpty == false { return "point.topleft.down.to.point.bottomright.curvepath" }
+            if c.color.a < 0.01 { return "viewfinder" }
+            return "square.fill"
         case .model3D: return "cube.transparent.fill"
         case .camera: return "video.fill"
         case .light: return "sun.max.fill"
@@ -416,53 +422,94 @@ struct InspectorView: View {
         let offSpeed = sourced.first.map { abs($0.speed - 1) > 0.001 } ?? false
         let offGain = audio.first.map { abs($0.gainDB) > 0.001 } ?? false
 
-        // Barra de secciones funcionales del Inspector (organizada por función para evitar scroll infinito).
-        HStack(spacing: 3) {
-            ForEach(InspectorCategory.allCases, id: \.self) { cat in
-                let sel = inspectorCategory == cat
-                Button {
-                    inspectorCategory = cat
-                } label: {
-                    Text(cat.rawValue)
-                        .font(.system(size: 10.5, weight: sel ? .semibold : .medium))
-                        .foregroundStyle(sel ? Theme.text : Theme.textDim)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(sel ? Theme.accent.opacity(0.18) : Color.clear))
-                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(sel ? Theme.accent.opacity(0.45) : Color.clear, lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
+        // Barra de secciones funcionales del Inspector filtrada según el tipo real de capa seleccionada.
+        let hasVisual = !visual.isEmpty
+        let hasAudio = !audio.isEmpty
+        let hasTransformable = !visual.filter(\.isTransformable).isEmpty
+        let hasColorable = visual.contains { $0.kind == .video || $0.kind == .image || ($0.kind == .solid && !$0.isPrecomp) || $0.kind == .text }
+        let visibleCats: [InspectorCategory] = InspectorCategory.allCases.filter { cat in
+            switch cat {
+            case .all: return true
+            case .motion: return hasVisual
+            case .color: return hasColorable
+            case .effects: return hasTransformable
+            case .audio: return hasAudio
             }
         }
-        .padding(.bottom, 4)
+        let activeCat = visibleCats.contains(inspectorCategory) ? inspectorCategory : .all
+        if visibleCats.count > 2 {
+            HStack(spacing: 3) {
+                ForEach(visibleCats, id: \.self) { cat in
+                    let sel = activeCat == cat
+                    Button {
+                        inspectorCategory = cat
+                    } label: {
+                        Text(cat.rawValue)
+                            .font(.system(size: 10.5, weight: sel ? .semibold : .medium))
+                            .foregroundStyle(sel ? Theme.text : Theme.textDim)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(sel ? Theme.accent.opacity(0.18) : Color.clear))
+                            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(sel ? Theme.accent.opacity(0.45) : Color.clear, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 4)
+        }
 
-        let showMotion = inspectorCategory == .all || inspectorCategory == .motion
-        let showColor = inspectorCategory == .all || inspectorCategory == .color
-        let showEffects = inspectorCategory == .all || inspectorCategory == .effects
-        let showAudio = inspectorCategory == .all || inspectorCategory == .audio
+        let showMotion = activeCat == .all || activeCat == .motion
+        let showColor = activeCat == .all || activeCat == .color
+        let showEffects = activeCat == .all || activeCat == .effects
+        let showAudio = activeCat == .all || activeCat == .audio
 
-        // What a title or a solid is comes first: its words, or its colour.
+        // Cabecera específica por tipo de capa/objeto: Pre-comp, Text, Null 3D, Particles, Shape, Pen Shape Layer o Solid.
         if showMotion || showColor, clips.count == 1, let c = clips.first {
             if c.kind == .text { textSection(c) }
             if c.kind == .solid {
-                // Named for the clip, like Text; Fill is its colour, as a row like the others.
-                InspectorSection("Solid", menu: sectionMenu("Solid", source: c, targets: [c], apply: { $0.color = $1.color })) {
-                    HStack(spacing: 8) {
-                        RowIconView(icon: .symbol("paintbrush"))
-                            .foregroundStyle(Theme.textDim)
-                            .frame(width: 18)
-                        Text("Fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.text)
-                        Spacer()
-                        ColorField(color: c.color) { color in
-                            model.live { p in
-                                if let i = p.index(of: c.id) { p.clips[i].color = color }
-                            }
+                if let pid = c.precompID, let comp = model.project.composition(pid) {
+                    InspectorSection("Pre-composition") {
+                        HStack {
+                            Label("\(comp.clips.count) layers · \(String(format: "%.1fs", comp.duration))", systemImage: "square.stack.3d.up.fill")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Theme.textDim)
+                            Spacer()
+                            Button("Open Pre-comp") { model.openComposition(pid) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Theme.onText)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(Capsule().fill(Theme.accent))
                         }
                     }
-                    if let sh = c.shape { shapeRows(c, sh) }
-                    if let sp = c.particles { particleRows(c, sp) }
+                } else if c.color.a < 0.01 && c.shape == nil && c.particles == nil && (c.vectorMasks ?? []).isEmpty {
+                    InspectorSection("Null Object (3D Controller)") {
+                        Text("Invisible parent controller. Link other layers to this Null in the Timeline Parent column.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.textFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    let sectionTitle = c.particles != nil ? "Particles"
+                        : (c.shape != nil ? "Shape" : ((c.vectorMasks ?? []).isEmpty ? "Solid" : "Shape Layer"))
+                    InspectorSection(sectionTitle, menu: sectionMenu(sectionTitle, source: c, targets: [c], apply: { $0.color = $1.color })) {
+                        HStack(spacing: 8) {
+                            RowIconView(icon: .symbol("paintbrush"))
+                                .foregroundStyle(Theme.textDim)
+                                .frame(width: 18)
+                            Text("Fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            ColorField(color: c.color) { color in
+                                model.live { p in
+                                    if let i = p.index(of: c.id) { p.clips[i].color = color }
+                                }
+                            }
+                        }
+                        if let sh = c.shape { shapeRows(c, sh) }
+                        if let sp = c.particles { particleRows(c, sp) }
+                    }
                 }
             }
         }

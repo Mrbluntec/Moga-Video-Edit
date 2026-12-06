@@ -784,7 +784,10 @@ struct TrackHeader: View {
         case .light: return Color(hex: 0xFBBF24)
         case .model3D: return Color(hex: 0x60A5FA)
         case .text: return Color(hex: 0xF472B6)
-        case .solid: return Color(hex: 0xA3E635)
+        case .solid:
+            if c.isPrecomp { return Color(hex: 0xF59E0B) }
+            if c.color.a < 0.01 && c.shape == nil && c.particles == nil && (c.vectorMasks ?? []).isEmpty { return Color(hex: 0xC4B5FD) }
+            return Color(hex: 0xA3E635)
         case .video, .image: return Color(hex: 0xA855F7)
         case .audio: return Color(hex: 0x4ADE80)
         }
