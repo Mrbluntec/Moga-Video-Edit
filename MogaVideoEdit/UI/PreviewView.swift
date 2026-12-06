@@ -1200,7 +1200,7 @@ private struct Axis3DGizmoOverlay: View {
 
         let pO = Transform3D.multiplyPoint(world, 0, 0, 0)
         let pX = Transform3D.multiplyPoint(world, axisWorldLen, 0, 0)
-        let pY = Transform3D.multiplyPoint(world, 0, -axisWorldLen, 0)
+        let pY = Transform3D.multiplyPoint(world, 0, axisWorldLen, 0)
         let pZ = Transform3D.multiplyPoint(world, 0, 0, axisWorldLen)
 
         if let nO = Transform3D.projectWorldPoint(pO, halfW: halfW, halfH: halfH, cam: cam) {
@@ -1326,7 +1326,7 @@ private struct Axis3DGizmoOverlay: View {
                 case .z: dragStartVal = luz.posZ
                 }
             }
-            let nv = ((dragStartVal ?? 0) + (axis == .y ? -deltaSeq : deltaSeq)).rounded()
+            let nv = ((dragStartVal ?? 0) + deltaSeq).rounded()
             liveReadout = "\(axis.rawValue): \(Int(nv)) px"
             model.live(autoCommit: false) { p in
                 guard let i = p.index(of: id) else { return }
@@ -1350,7 +1350,7 @@ private struct Axis3DGizmoOverlay: View {
                 case .z: dragStartVal = cam.posZ
                 }
             }
-            let nv = ((dragStartVal ?? 0) + (axis == .y ? -deltaSeq : deltaSeq)).rounded()
+            let nv = ((dragStartVal ?? 0) + deltaSeq).rounded()
             liveReadout = "\(axis.rawValue): \(Int(nv)) px"
             model.live(autoCommit: false) { p in
                 guard let i = p.index(of: id) else { return }

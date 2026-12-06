@@ -819,7 +819,7 @@ enum Transform3D {
         let xCam = vx * rRight.0 + vy * rRight.1 + vz * rRight.2
         let yCam = vx * rUp.0 + vy * rUp.1 + vz * rUp.2
         let nx = 0.5 + (xCam * d / zCam) / (2 * hw)
-        let ny = 0.5 - (yCam * d / zCam) / (2 * hh)
+        let ny = 0.5 + (yCam * d / zCam) / (2 * hh)
         return CGPoint(x: nx, y: ny)
     }
 
