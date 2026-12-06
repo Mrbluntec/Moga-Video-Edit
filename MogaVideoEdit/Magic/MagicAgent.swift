@@ -567,6 +567,11 @@ final class MagicAgent: ObservableObject {
     private static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "")
+        let noProxy = env["NO_PROXY"] ?? env["no_proxy"] ?? ""
+        let localBypass = "127.0.0.1,localhost"
+        let merged = noProxy.isEmpty ? localBypass : "\(noProxy),\(localBypass)"
+        env["NO_PROXY"] = merged
+        env["no_proxy"] = merged
         return env
     }
 
@@ -615,12 +620,12 @@ final class MagicAgent: ObservableObject {
             // Apunta el servidor MCP `mogavideoedit` en `agy` al borrador de esta sesión de Magic.
             AgentConnect.runSync(cli, ["mcp", "add", "--type", "http", "mogavideoedit", url])
             p.arguments = [
-                "-p", brief,
                 "--output-format", "stream-json",
                 "--dangerously-skip-permissions",
                 "--disable-slash-commands",
             ]
             if !model(for: kind).isEmpty { p.arguments! += ["--model", model(for: kind)] }
+            p.arguments! += ["-p=\(brief)"]
         }
         p.environment = Self.environment
         let input = Pipe(), output = Pipe(), errors = Pipe()
