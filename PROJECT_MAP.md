@@ -12,7 +12,7 @@ graph TD
     MCP --> Model[Model/ Project, EditorModel, Keyframes,<br/>Transform3D, ParentChain, VectorMask, FX, Shape]
     Model --> Engine[Engine/ CompositionBuilder, TimelineCompositor,<br/>Exporter, MediaStore, Lottie, FCPXML]
     Engine --> R3D[Engine/ Model3DRenderer + ProjectiveWarp<br/>Unified AE 3D: Metal + SceneKit + GLB/OBJ/USDZ]
-    Engine --> FX[Engine/ FXLibrary + FXLibraryDeathcore<br/>58 FX GPU + Transitions 41 + VectorMaskRenderer]
+    Engine --> FX[Engine/ FXLibrary + FXLibraryDeathcore<br/>58 FX GPU + Transitions 42 + VectorMaskRenderer]
     Magic[Magic/ Claude, Codex, Antigravity agy, Local] --> Model
     Vendor[Vendor/ffmpeg + Homebrew fullBinary] --> Engine
 ```
