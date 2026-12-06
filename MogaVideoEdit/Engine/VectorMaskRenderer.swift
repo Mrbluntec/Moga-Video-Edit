@@ -509,29 +509,24 @@ enum VectorMaskRenderer {
             return res
         }
 
-        if closed {
-            var s0 = lo + off
-            var s1 = hi + off
-            if s1 - s0 >= 0.999 { return [pts] }
-            s0 = s0.truncatingRemainder(dividingBy: 1.0); if s0 < 0 { s0 += 1 }
-            s1 = s1.truncatingRemainder(dividingBy: 1.0); if s1 < 0 { s1 += 1 }
-            if s0 < s1 {
-                let p = slice(s0, s1)
-                return p.count >= 2 ? [p] : []
-            } else {
-                // Envuelve alrededor del origen (0/1) en trazados cerrados.
-                let p1 = slice(s0, 1.0)
-                let p2 = slice(0.0, s1)
-                var out: [[SamplePoint]] = []
-                if p1.count >= 2 { out.append(p1) }
-                if p2.count >= 2 { out.append(p2) }
-                return out
-            }
-        } else {
-            let s0 = min(max(lo + off, 0), 1)
-            let s1 = min(max(hi + off, 0), 1)
+        // En After Effects, Trim Paths › Offset envuelve suavemente módulo 360° tanto en trazados cerrados
+        // como abiertos: nunca produce un salto al cruzar 0° ni ±360°.
+        if hi - lo >= 0.999 { return [pts] }
+        var s0 = (lo + off).truncatingRemainder(dividingBy: 1.0)
+        if s0 < 0 { s0 += 1 }
+        var s1 = (hi + off).truncatingRemainder(dividingBy: 1.0)
+        if s1 < 0 { s1 += 1 }
+        if s0 < s1 {
             let p = slice(s0, s1)
             return p.count >= 2 ? [p] : []
+        } else {
+            // Envuelve alrededor del origen (0/1) sin saltos.
+            let p1 = slice(s0, 1.0)
+            let p2 = slice(0.0, s1)
+            var out: [[SamplePoint]] = []
+            if p1.count >= 2 { out.append(p1) }
+            if p2.count >= 2 { out.append(p2) }
+            return out
         }
     }
     /// Un desenfoque de caja separable sobre la cobertura (el de `mask_render.cpp` de Deathcore).
