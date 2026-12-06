@@ -3580,8 +3580,9 @@ enum SelfTest {
         let persisted = reloaded.combos(.snapping) == [KeyCombo("p")]
         reloaded.resetAll()
         let resetOK = ShortcutStore().combos(.snapping) == ShortcutAction.snapping.defaults
-        // Menus never get plain Delete (it would delete clips from Settings or a sheet).
-        let menuOK = reloaded.menu(.delete) == nil && reloaded.menu(.save) != nil
+        // Delete shows its ⌫ in the menu (typed in a field or a sheet it goes there, not to the clips);
+        // other plain named keys, like Space, stay with the editor window.
+        let menuOK = reloaded.menu(.delete) != nil && reloaded.menu(.playPause) == nil && reloaded.menu(.save) != nil
         let good = findOK && moved && stealOK && persisted && resetOK && menuOK
         log("SHORTCUTS \(good ? "OK" : "FAIL") find=\(findOK) move=\(moved) steal=\(stealOK) saved=\(persisted) reset=\(resetOK) menu=\(menuOK)")
         selfTest.ok = selfTest.ok && good

@@ -133,8 +133,19 @@ enum MCPTools {
 
     // MARK: Calls
 
+    /// El nombre del primer argumento, a cualquier profundidad, con un número fuera de ±1e9.
+    static func hugeNumber(in value: Any, key: String = "arguments") -> String? {
+        if let d = value as? [String: Any] { return d.lazy.compactMap { hugeNumber(in: $0.value, key: $0.key) }.first }
+        if let a = value as? [Any] { return a.lazy.compactMap { hugeNumber(in: $0, key: key) }.first }
+        if let n = value as? NSNumber, !(abs(n.doubleValue) <= 1e9) { return key }
+        return nil
+    }
+
     static func call(_ name: String, _ args: [String: Any], model: EditorModel, client: MCPServer.Client?,
                      draft: MCPDraft? = nil) async throws -> [[String: Any]] {
+        // MOGA: un número descomunal (p. ej. 1e30) hace que `Int(_:)` aborte el proceso. Se
+        // rechaza aquí, una vez, para todas las herramientas.
+        if let key = hugeNumber(in: args) { throw MCPToolError("\(key) is out of range.") }
         let who = client?.name ?? "Agent"
         draft?.called(name)
         /// The project as it is now: the Magic draft's while there is one.
@@ -578,7 +589,7 @@ enum MCPTools {
             if let arr = args["asset_ids"] as? [String] {
                 ids = Set(arr.compactMap { UUID(uuidString: $0) })
             }
-            let width = Int((args["width"] as? Double) ?? 640)
+            let width = Int(((args["width"] as? Double) ?? 640).clamped(to: 16...7680))
             let n = await model.makeProxies(ids: ids, width: width)
             return text("Made \(n) prox\(n == 1 ? "y" : "ies").")
 

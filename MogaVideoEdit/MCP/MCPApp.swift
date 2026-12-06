@@ -145,7 +145,7 @@ enum MCPApp {
         let h = (args["height"] as? Int) ?? (args["height"] as? Double).map(Int.init)
         let fps = (args["fps"] as? Double) ?? (args["fps"] as? Int).map(Double.init)
         if let w, let h {
-            Workspace.shared.createProject(width: max(64, w), height: max(64, h), fps: fps ?? 30)
+            Workspace.shared.createProject(width: w.clamped(to: 64...8192), height: h.clamped(to: 64...8192), fps: fps ?? 30)
         } else {
             model.newProject()
             if let fps {
