@@ -804,25 +804,34 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.mask != nil }), let m = c.mask {
             let have = clips.filter { $0.mask != nil }
             let ids = Set(have.map(\.id))
+            let t = model.playhead
+            let mCorners = have.count == 1 ? c.animValue("mask.corners", base: m.corners, at: t) : m.corners
+            let mFeather = have.count == 1 ? c.animValue("mask.feather", base: m.feather, at: t) : m.feather
+            let mShadow = have.count == 1 ? c.animValue("mask.shadow", base: m.shadow ?? 0, at: t) : (m.shadow ?? 0)
+            let mRot = have.count == 1 ? c.animValue("mask.rotation", base: m.rotation, at: t) : m.rotation
             InspectorSection("Mask", menu: sectionMenu("Mask", source: have.count == 1 ? c : nil, targets: have, apply: { $0.mask = $1.mask },
                                                         resettable: true,
                                                         reset: m == ClipMask(on: m.on) ? nil : { effect(ids) { $0.mask = ClipMask(on: m.on) } },
                                                         remove: { effect(ids) { $0.mask = nil } }),
                              accessory: AnyView(CaptionEye(on: m.on) { effect(ids) { $0.mask?.on.toggle() } })) {
                 Group {
-                    ParamRow(icon: .symbol("square.dashed"), label: "Corners", value: m.corners, range: 0...100,
+                    ParamRow(icon: .symbol("square.dashed"), label: "Corners", value: mCorners, range: 0...100,
                              format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.mask?.corners = v.rounded() } })
-                    ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: m.feather, range: 0...200,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.mask?.corners = r; syncAnimKey(&$0, key: "mask.corners", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "mask.corners", currentValue: mCorners))
+                    ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: mFeather, range: 0...200,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.mask?.feather = v.rounded() } })
-                    ParamRow(icon: .symbol("shadow"), label: "Shadow", value: m.shadow ?? 0, range: 0...100,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.mask?.feather = r; syncAnimKey(&$0, key: "mask.feather", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "mask.feather", currentValue: mFeather))
+                    ParamRow(icon: .symbol("shadow"), label: "Shadow", value: mShadow, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.mask?.shadow = v.rounded() } })
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.mask?.shadow = r; syncAnimKey(&$0, key: "mask.shadow", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "mask.shadow", currentValue: mShadow))
                     // MOGA: el motor ya sabia girar la mascara y dejar solo lo de fuera; faltaban los mandos.
-                    ParamRow(icon: .symbol("rotate.right"), label: "Rotation", value: m.rotation, range: -180...180,
+                    ParamRow(icon: .symbol("rotate.right"), label: "Rotation", value: mRot, range: -180...180,
                              format: { "\(Int($0.rounded()))°" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.mask?.rotation = v.rounded() } })
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.mask?.rotation = r; syncAnimKey(&$0, key: "mask.rotation", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "mask.rotation", currentValue: mRot))
                     titleRow("Keep outside", icon: "square.dashed") {
                         Segments(options: ["Off", "On"], selected: m.keepOutside ? 1 : 0) { i in
                             effect(ids) { $0.mask?.keepOutside = i == 1 }
@@ -844,7 +853,7 @@ struct InspectorView: View {
                                                                remove: { effect(ids) { $0.vectorMasks = nil } })) {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(list.enumerated()), id: \.offset) { i, m in
-                        vectorMaskRows(ids, i, m)
+                        vectorMaskRows(ids, i, m, singleClip: have.count == 1 ? c : nil)
                     }
                     HStack(spacing: 14) {
                         Button {
@@ -878,6 +887,9 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.greenScreen != nil }), let k = c.greenScreen {
             let have = clips.filter { $0.greenScreen != nil }
             let ids = Set(have.map(\.id))
+            let t = model.playhead
+            let kThr = have.count == 1 ? c.animValue("key.threshold", base: k.threshold, at: t) : k.threshold
+            let kFth = have.count == 1 ? c.animValue("key.feather", base: k.feather, at: t) : k.feather
             InspectorSection("Green Screen", menu: sectionMenu("Green Screen", source: have.count == 1 ? c : nil, targets: have, apply: { $0.greenScreen = $1.greenScreen },
                                                                 resettable: true,
                                                                 reset: k == ChromaKey(on: k.on) ? nil : { effect(ids) { $0.greenScreen = ChromaKey(on: k.on) } },
@@ -888,12 +900,14 @@ struct InspectorView: View {
                         Segments(options: ["Green", "Blue"], selected: k.blue ? 1 : 0) { i in effect(ids) { $0.greenScreen?.blue = i == 1 } }
                             .frame(width: 150)
                     }
-                    ParamRow(icon: .symbol("slider.horizontal.3"), label: "Amount", value: k.threshold, range: 0...100,
+                    ParamRow(icon: .symbol("slider.horizontal.3"), label: "Amount", value: kThr, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.greenScreen?.threshold = v.rounded() } })
-                    ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: k.feather, range: 0...100,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.greenScreen?.threshold = r; syncAnimKey(&$0, key: "key.threshold", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "key.threshold", currentValue: kThr))
+                    ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: kFth, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.greenScreen?.feather = v.rounded() } })
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.greenScreen?.feather = r; syncAnimKey(&$0, key: "key.feather", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "key.feather", currentValue: kFth))
                 }
                 .opacity(k.on ? 1 : 0.5)
             }
@@ -902,6 +916,12 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.stylize != nil }), let fx = c.stylize {
             let have = clips.filter { $0.stylize != nil }
             let ids = Set(have.map(\.id))
+            let t = model.playhead
+            let sVig = have.count == 1 ? c.animValue("stylize.vignette", base: fx.vignette, at: t) : fx.vignette
+            let sGrn = have.count == 1 ? c.animValue("stylize.grain", base: fx.grain, at: t) : fx.grain
+            let sAbr = have.count == 1 ? c.animValue("stylize.aberration", base: fx.aberration, at: t) : fx.aberration
+            let sPix = have.count == 1 ? c.animValue("stylize.pixelate", base: fx.pixelate, at: t) : fx.pixelate
+            let sGlt = have.count == 1 ? c.animValue("stylize.glitch", base: fx.glitch, at: t) : fx.glitch
             InspectorSection("Stylize", menu: sectionMenu("Stylize", source: have.count == 1 ? c : nil, targets: have, apply: { $0.stylize = $1.stylize },
                                                            resettable: true,
                                                            reset: fx.isNeutral ? nil : { effect(ids) { $0.stylize = Stylize() } },
@@ -916,21 +936,26 @@ struct InspectorView: View {
                         }
                         .frame(width: 150)
                     }
-                    ParamRow(icon: .symbol("circle.dashed"), label: "Vignette", value: fx.vignette, range: 0...100,
+                    ParamRow(icon: .symbol("circle.dashed"), label: "Vignette", value: sVig, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.stylize?.vignette = v.rounded() } })
-                    ParamRow(icon: .symbol("circle.grid.3x3"), label: "Film grain", value: fx.grain, range: 0...100,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.stylize?.vignette = r; syncAnimKey(&$0, key: "stylize.vignette", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "stylize.vignette", currentValue: sVig))
+                    ParamRow(icon: .symbol("circle.grid.3x3"), label: "Film grain", value: sGrn, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.stylize?.grain = v.rounded() } })
-                    ParamRow(icon: .symbol("camera.filters"), label: "Chroma", value: fx.aberration, range: 0...100,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.stylize?.grain = r; syncAnimKey(&$0, key: "stylize.grain", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "stylize.grain", currentValue: sGrn))
+                    ParamRow(icon: .symbol("camera.filters"), label: "Chroma", value: sAbr, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.stylize?.aberration = v.rounded() } })
-                    ParamRow(icon: .symbol("square.grid.3x3"), label: "Pixelate", value: fx.pixelate, range: 0...100,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.stylize?.aberration = r; syncAnimKey(&$0, key: "stylize.aberration", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "stylize.aberration", currentValue: sAbr))
+                    ParamRow(icon: .symbol("square.grid.3x3"), label: "Pixelate", value: sPix, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.stylize?.pixelate = v.rounded() } })
-                    ParamRow(icon: .symbol("waveform.path"), label: "Glitch", value: fx.glitch, range: 0...100,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.stylize?.pixelate = r; syncAnimKey(&$0, key: "stylize.pixelate", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "stylize.pixelate", currentValue: sPix))
+                    ParamRow(icon: .symbol("waveform.path"), label: "Glitch", value: sGlt, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.stylize?.glitch = v.rounded() } })
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.stylize?.glitch = r; syncAnimKey(&$0, key: "stylize.glitch", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "stylize.glitch", currentValue: sGlt))
                     titleRow("Mirror", icon: "rectangle.split.2x1") {
                         MenuField(label: fx.mirror.label) {
                             ForEach(Stylize.Mirror.allCases, id: \.self) { m in
@@ -960,20 +985,27 @@ struct InspectorView: View {
         if let c = clips.first(where: { $0.dropShadow != nil }), let sh = c.dropShadow {
             let have = clips.filter { $0.dropShadow != nil }
             let ids = Set(have.map(\.id))
+            let t = model.playhead
+            let shOp = have.count == 1 ? c.animValue("shadow.opacity", base: sh.opacity, at: t) : sh.opacity
+            let shBl = have.count == 1 ? c.animValue("shadow.blur", base: sh.blur, at: t) : sh.blur
+            let shDs = have.count == 1 ? c.animValue("shadow.distance", base: sh.distance, at: t) : sh.distance
             InspectorSection("Drop Shadow", menu: sectionMenu("Drop Shadow", source: have.count == 1 ? c : nil, targets: have, apply: { $0.dropShadow = $1.dropShadow },
                                                                remove: { effect(ids) { $0.dropShadow = nil } }),
                              accessory: AnyView(CaptionEye(on: sh.on) { effect(ids) { $0.dropShadow?.on.toggle() } })) {
                 Group {
                     titleColorRow("Color", icon: "paintpalette", color: sh.color, dim: !sh.on) { col in liveEffect(ids) { $0.dropShadow?.color = col } }
-                    ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: sh.opacity * 100, range: 0...100,
+                    ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: shOp * 100, range: 0...100,
                              format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.dropShadow?.opacity = v.rounded() / 100 } })
-                    ParamRow(icon: .symbol("aqi.medium"), label: "Blur", value: sh.blur, range: 0...120,
+                             onChange: { v in let r = v.rounded() / 100; liveEffect(ids) { $0.dropShadow?.opacity = r; syncAnimKey(&$0, key: "shadow.opacity", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "shadow.opacity", currentValue: shOp))
+                    ParamRow(icon: .symbol("aqi.medium"), label: "Blur", value: shBl, range: 0...120,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.dropShadow?.blur = v.rounded() } })
-                    ParamRow(icon: .symbol("arrow.down"), label: "Distance", value: sh.distance, range: 0...120,
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.dropShadow?.blur = r; syncAnimKey(&$0, key: "shadow.blur", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "shadow.blur", currentValue: shBl))
+                    ParamRow(icon: .symbol("arrow.down"), label: "Distance", value: shDs, range: 0...120,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.dropShadow?.distance = v.rounded() } })
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.dropShadow?.distance = r; syncAnimKey(&$0, key: "shadow.distance", value: r) } },
+                             trailing: animDiamondOrNil(for: have, key: "shadow.distance", currentValue: shDs))
                     // A shadow shows on what's under the clip: full frame, there's nothing.
                     if c.mask == nil, c.transform.map({ $0.scale >= 0.999 && $0.zoom == nil }) ?? true {
                         Text("Shows once the clip is smaller than the frame (Transform) or masked.")
@@ -1134,8 +1166,14 @@ struct InspectorView: View {
         if live { liveEffect(ids, body) } else { effect(ids, body) }
     }
     /// MOGA: las filas de una máscara vectorial: su forma, cómo se combina con las anteriores y sus medidas.
-    @ViewBuilder private func vectorMaskRows(_ ids: Set<UUID>, _ index: Int, _ m: VectorMask) -> some View {
+    @ViewBuilder private func vectorMaskRows(_ ids: Set<UUID>, _ index: Int, _ m: VectorMask, singleClip: Clip? = nil) -> some View {
         let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let t = model.playhead
+        let vmFth = singleClip?.animValue("vmask.\(index).feather", base: m.feather, at: t) ?? m.feather
+        let vmExp = singleClip?.animValue("vmask.\(index).expansion", base: m.expansion, at: t) ?? m.expansion
+        let vmOp  = singleClip?.animValue("vmask.\(index).opacity", base: m.opacity, at: t) ?? m.opacity
+        let vmOx  = singleClip?.animValue("vmask.\(index).offsetX", base: m.offsetX, at: t) ?? m.offsetX
+        let vmOy  = singleClip?.animValue("vmask.\(index).offsetY", base: m.offsetY, at: t) ?? m.offsetY
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 MenuField(label: m.shape.label) {
@@ -1192,21 +1230,61 @@ struct InspectorView: View {
                          onChange: { v in vectorMaskEdit(ids, index) { $0.inner = (v / 100).clamped(to: 0...1); $0.regenerate() } },
                          labelWidth: 66)
             }
-            ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: m.feather, range: 0...200, step: 1,
+            ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: vmFth, range: 0...200, step: 1,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.feather = v.rounded() } }, labelWidth: 66)
-            ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Expansion", value: m.expansion, range: -100...100, step: 1,
+                     onChange: { v in
+                         let r = v.rounded()
+                         vectorMaskEdit(ids, index) { $0.feather = r }
+                         if let sc = singleClip, sc.hasTrack("vmask.\(index).feather") {
+                             model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).feather", r, at: t) } }
+                         }
+                     },
+                     trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).feather", currentValue: vmFth) },
+                     labelWidth: 66)
+            ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Expansion", value: vmExp, range: -100...100, step: 1,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.expansion = v.rounded() } }, labelWidth: 66)
-            ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: m.opacity * 100, range: 0...100, step: 1,
+                     onChange: { v in
+                         let r = v.rounded()
+                         vectorMaskEdit(ids, index) { $0.expansion = r }
+                         if let sc = singleClip, sc.hasTrack("vmask.\(index).expansion") {
+                             model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).expansion", r, at: t) } }
+                         }
+                     },
+                     trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).expansion", currentValue: vmExp) },
+                     labelWidth: 66)
+            ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: vmOp * 100, range: 0...100, step: 1,
                      format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.opacity = (v / 100).clamped(to: 0...1) } }, labelWidth: 66)
-            ParamRow(icon: .symbol("arrow.left.and.right"), label: "Offset X", value: m.offsetX * 100, range: -100...100, step: 1,
+                     onChange: { v in
+                         let r = (v / 100).clamped(to: 0...1)
+                         vectorMaskEdit(ids, index) { $0.opacity = r }
+                         if let sc = singleClip, sc.hasTrack("vmask.\(index).opacity") {
+                             model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).opacity", r, at: t) } }
+                         }
+                     },
+                     trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).opacity", currentValue: vmOp) },
+                     labelWidth: 66)
+            ParamRow(icon: .symbol("arrow.left.and.right"), label: "Offset X", value: vmOx * 100, range: -100...100, step: 1,
                      format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.offsetX = (v / 100).clamped(to: -2...2) } }, labelWidth: 66)
-            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Offset Y", value: m.offsetY * 100, range: -100...100, step: 1,
+                     onChange: { v in
+                         let r = (v / 100).clamped(to: -2...2)
+                         vectorMaskEdit(ids, index) { $0.offsetX = r }
+                         if let sc = singleClip, sc.hasTrack("vmask.\(index).offsetX") {
+                             model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).offsetX", r, at: t) } }
+                         }
+                     },
+                     trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).offsetX", currentValue: vmOx) },
+                     labelWidth: 66)
+            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Offset Y", value: vmOy * 100, range: -100...100, step: 1,
                      format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.offsetY = (v / 100).clamped(to: -2...2) } }, labelWidth: 66)
+                     onChange: { v in
+                         let r = (v / 100).clamped(to: -2...2)
+                         vectorMaskEdit(ids, index) { $0.offsetY = r }
+                         if let sc = singleClip, sc.hasTrack("vmask.\(index).offsetY") {
+                             model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).offsetY", r, at: t) } }
+                         }
+                     },
+                     trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).offsetY", currentValue: vmOy) },
+                     labelWidth: 66)
             titleRow("Follows the tracker", icon: "viewfinder") {
                 Segments(options: ["Off", "On"], selected: m.followsTrack ? 1 : 0) { i in
                     vectorMaskEdit(ids, index, live: false) { $0.followsTrack = i == 1 }
@@ -1328,23 +1406,37 @@ struct InspectorView: View {
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
             if l3.is3D {
-                ParamRow(icon: .symbol("arrow.up.and.down.backward"), label: "Depth", value: l3.posZ,
+                let t = model.playhead
+                let single = clips.count == 1 ? clips[0] : nil
+                let vPosZ = single?.animValue(AnimProp.posZ.rawValue, base: l3.posZ, at: t) ?? l3.posZ
+                let vRotX = single?.animValue(AnimProp.rotX.rawValue, base: l3.rotX, at: t) ?? l3.rotX
+                let vRotY = single?.animValue(AnimProp.rotY.rawValue, base: l3.rotY, at: t) ?? l3.rotY
+                let vExt  = single?.animValue("3d.extrusion", base: l3.effectiveExtrusionDepth, at: t) ?? l3.effectiveExtrusionDepth
+                let vAmb  = single?.animValue("3d.ambient", base: l3.effectiveMatAmbient, at: t) ?? l3.effectiveMatAmbient
+                let vDiff = single?.animValue("3d.diffuse", base: l3.effectiveMatDiffuse, at: t) ?? l3.effectiveMatDiffuse
+                let vSpec = single?.animValue("3d.specular", base: l3.effectiveMatSpecular, at: t) ?? l3.effectiveMatSpecular
+                let vShin = single?.animValue("3d.shininess", base: l3.effectiveMatShininess, at: t) ?? l3.effectiveMatShininess
+                ParamRow(icon: .symbol("arrow.up.and.down.backward"), label: "Depth", value: vPosZ,
                          range: -4000...4000, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
-                         onChange: { v in liveEffect(ids) { $0.layer3D?.posZ = v.rounded() } }, labelWidth: 66)
-                ParamRow(icon: .symbol("arrow.trianglehead.clockwise.rotate.90"), label: "Tilt", value: l3.rotX,
+                         onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.layer3D?.posZ = r; syncAnimKey(&$0, key: AnimProp.posZ.rawValue, value: r) } },
+                         trailing: animDiamondOrNil(for: clips, key: AnimProp.posZ.rawValue, currentValue: vPosZ), labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.trianglehead.clockwise.rotate.90"), label: "Tilt", value: vRotX,
                          range: -180...180, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
-                         onChange: { v in liveEffect(ids) { $0.layer3D?.rotX = v.rounded() } }, labelWidth: 66)
-                ParamRow(icon: .symbol("arrow.trianglehead.counterclockwise.rotate.90"), label: "Turn", value: l3.rotY,
+                         onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.layer3D?.rotX = r; syncAnimKey(&$0, key: AnimProp.rotX.rawValue, value: r) } },
+                         trailing: animDiamondOrNil(for: clips, key: AnimProp.rotX.rawValue, currentValue: vRotX), labelWidth: 66)
+                ParamRow(icon: .symbol("arrow.trianglehead.counterclockwise.rotate.90"), label: "Turn", value: vRotY,
                          range: -180...180, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
-                         onChange: { v in liveEffect(ids) { $0.layer3D?.rotY = v.rounded() } }, labelWidth: 66)
+                         onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.layer3D?.rotY = r; syncAnimKey(&$0, key: AnimProp.rotY.rawValue, value: r) } },
+                         trailing: animDiamondOrNil(for: clips, key: AnimProp.rotY.rawValue, currentValue: vRotY), labelWidth: 66)
                 // MOGA: el padre de la capa. Sólo tiene sentido en una capa.
                 if clips.count == 1, let c = clips.first { parentRow(c) }
                 // MOGA: Material Options (After Effects)
                 Divider().opacity(0.25).padding(.vertical, 2)
                 if clips.count == 1, clips[0].kind == .text {
-                    ParamRow(icon: .symbol("cube.fill"), label: "3D Extrude", value: l3.effectiveExtrusionDepth,
+                    ParamRow(icon: .symbol("cube.fill"), label: "3D Extrude", value: vExt,
                              range: 0...160, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.layer3D?.extrusionDepth = v.rounded() } }, labelWidth: 66)
+                             onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.layer3D?.extrusionDepth = r; syncAnimKey(&$0, key: "3d.extrusion", value: r) } },
+                             trailing: animDiamondOrNil(for: clips, key: "3d.extrusion", currentValue: vExt), labelWidth: 66)
                 }
                 titleRow("Casts Shadows", icon: "shadow") {
                     Toggle("", isOn: Binding(get: { l3.effectiveCastsShadows }, set: { on in
@@ -1367,18 +1459,22 @@ struct InspectorView: View {
                     .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 }
                 if l3.effectiveAcceptsLights {
-                    ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Ambient", value: l3.effectiveMatAmbient * 100,
+                    ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Ambient", value: vAmb * 100,
                              range: 0...200, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.layer3D?.matAmbient = v / 100 } }, labelWidth: 66)
-                    ParamRow(icon: .symbol("light.max"), label: "Diffuse", value: l3.effectiveMatDiffuse * 100,
+                             onChange: { v in let r = v / 100; liveEffect(ids) { $0.layer3D?.matAmbient = r; syncAnimKey(&$0, key: "3d.ambient", value: r) } },
+                             trailing: animDiamondOrNil(for: clips, key: "3d.ambient", currentValue: vAmb), labelWidth: 66)
+                    ParamRow(icon: .symbol("light.max"), label: "Diffuse", value: vDiff * 100,
                              range: 0...200, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.layer3D?.matDiffuse = v / 100 } }, labelWidth: 66)
-                    ParamRow(icon: .symbol("star"), label: "Specular", value: l3.effectiveMatSpecular * 100,
+                             onChange: { v in let r = v / 100; liveEffect(ids) { $0.layer3D?.matDiffuse = r; syncAnimKey(&$0, key: "3d.diffuse", value: r) } },
+                             trailing: animDiamondOrNil(for: clips, key: "3d.diffuse", currentValue: vDiff), labelWidth: 66)
+                    ParamRow(icon: .symbol("star"), label: "Specular", value: vSpec * 100,
                              range: 0...200, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.layer3D?.matSpecular = v / 100 } }, labelWidth: 66)
-                    ParamRow(icon: .symbol("sparkles"), label: "Shininess", value: l3.effectiveMatShininess * 100,
+                             onChange: { v in let r = v / 100; liveEffect(ids) { $0.layer3D?.matSpecular = r; syncAnimKey(&$0, key: "3d.specular", value: r) } },
+                             trailing: animDiamondOrNil(for: clips, key: "3d.specular", currentValue: vSpec), labelWidth: 66)
+                    ParamRow(icon: .symbol("sparkles"), label: "Shininess", value: vShin * 100,
                              range: 10...300, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.layer3D?.matShininess = v / 100 } }, labelWidth: 66)
+                             onChange: { v in let r = v / 100; liveEffect(ids) { $0.layer3D?.matShininess = r; syncAnimKey(&$0, key: "3d.shininess", value: r) } },
+                             trailing: animDiamondOrNil(for: clips, key: "3d.shininess", currentValue: vShin), labelWidth: 66)
                 }
                 if !camOn {
                     Text("Turn the camera on in the sequence settings to see it in perspective.")
@@ -1567,7 +1663,10 @@ struct InspectorView: View {
             }
         }), collapsedByDefault: false, marked: !tf.isIdentity) {
             alignBar(for: clips.map(\.id))
-            ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Scale", value: tf.scale * 100,
+            let tPlay = model.playhead
+            let singleTf = clips.count == 1 ? clips[0] : nil
+            let curScale = singleTf?.animValue(AnimProp.scale.rawValue, base: tf.scale, at: tPlay) ?? tf.scale
+            ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Scale", value: curScale * 100,
                      // Whole numbers, so it fits beside the zoom button (a typed 128.4 is kept, shown as 128%).
                      range: 5...1000, logarithmic: true, step: 1, format: { "\(Int($0.rounded()))%" },
                      onEditing: { began in
@@ -1575,10 +1674,19 @@ struct InspectorView: View {
                          if began, clips.count == 1 { model.showZoomed(clips[0].id) }
                          done(began)
                      },
-                     onChange: { v in live { t in
-                         t.scale = ((v * 10).rounded() / 1000).clamped(to: ClipTransform.scaleRange)
-                         t.clampOffsets()
-                     } },
+                     onChange: { v in
+                         let sc = ((v * 10).rounded() / 1000).clamped(to: ClipTransform.scaleRange)
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var t = p.clips[i].transform ?? ClipTransform()
+                                 t.scale = sc
+                                 t.clampOffsets()
+                                 p.clips[i].transform = t.isIdentity ? nil : t
+                                 syncAnimKey(&p.clips[i], key: AnimProp.scale.rawValue, value: sc)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: AnimProp.scale.rawValue, currentValue: curScale),
                      inside: AnyView(RampButton(on: clips.allSatisfy { $0.transform?.zoom != nil },
                                                 help: clips.allSatisfy({ $0.transform?.zoom != nil }) ? "Remove the zoom"
                                                     : "Zoom: move between the full frame and this scale over the clip") {
@@ -1623,16 +1731,26 @@ struct InspectorView: View {
             let sign: Double = tf.fills ? -1 : 1
             let reach = tf.axisReach
             let at = tf.zoomedOffset
-            ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: sign * at.x * w,
+            let curX = singleTf?.animValue(AnimProp.x.rawValue, base: at.x, at: tPlay) ?? at.x
+            ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: sign * curX * w,
                      range: -reach * w...max(reach * w, 0.001), step: 1, format: { "\(Int($0.rounded()))" },
                      onEditing: { began in
                          if began, clips.count == 1 { model.showAxisTarget(clips[0].id, axis: .x) }
                          done(began)
                      },
-                     onChange: { v in live { t in
+                     onChange: { v in
                          let raw = sign * (v.rounded() / w)
-                         t.x = t.clampedAxis(raw)
-                     } },
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var t = p.clips[i].transform ?? ClipTransform()
+                                 let clamped = t.clampedAxis(raw)
+                                 t.x = clamped
+                                 p.clips[i].transform = t.isIdentity ? nil : t
+                                 syncAnimKey(&p.clips[i], key: AnimProp.x.rawValue, value: raw)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: AnimProp.x.rawValue, currentValue: curX),
                      inside: AnyView(RampButton(on: xOn,
                                                 help: xOn ? "Remove the X animation"
                                                     : "Animate X: pan across the frame over the clip") {
@@ -1674,16 +1792,26 @@ struct InspectorView: View {
                 .id("\(c.id)-x")
                 .transition(.opacity)
             }
-            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Y", value: sign * at.y * h,
+            let curY = singleTf?.animValue(AnimProp.y.rawValue, base: at.y, at: tPlay) ?? at.y
+            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Y", value: sign * curY * h,
                      range: -reach * h...max(reach * h, 0.001), step: 1, format: { "\(Int($0.rounded()))" },
                      onEditing: { began in
                          if began, clips.count == 1 { model.showAxisTarget(clips[0].id, axis: .y) }
                          done(began)
                      },
-                     onChange: { v in live { t in
+                     onChange: { v in
                          let raw = sign * (v.rounded() / h)
-                         t.y = t.clampedAxis(raw)
-                     } },
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var t = p.clips[i].transform ?? ClipTransform()
+                                 let clamped = t.clampedAxis(raw)
+                                 t.y = clamped
+                                 p.clips[i].transform = t.isIdentity ? nil : t
+                                 syncAnimKey(&p.clips[i], key: AnimProp.y.rawValue, value: raw)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: AnimProp.y.rawValue, currentValue: curY),
                      inside: AnyView(RampButton(on: yOn,
                                                 help: yOn ? "Remove the Y animation"
                                                     : "Animate Y: tilt across the frame over the clip") {
@@ -1724,6 +1852,14 @@ struct InspectorView: View {
                           })
                 .id("\(c.id)-y")
                 .transition(.opacity)
+            }
+            if clips.count == 1 {
+                AnimatedParamRow(model: model, clipID: clips[0].id, key: AnimProp.rotation.rawValue, icon: "rotate.right",
+                                 label: "Rotation", k: 1, suffix: "°", range: -720...720, labelWidth: 52,
+                                 base: { $0.baseValue(.rotation, at: tPlay) }, staticChange: nil)
+                AnimatedParamRow(model: model, clipID: clips[0].id, key: AnimProp.opacity.rawValue, icon: "circle.lefthalf.striped.horizontal",
+                                 label: "Opacity", k: 100, suffix: "%", range: 0...1, labelWidth: 52,
+                                 base: { $0.baseValue(.opacity, at: tPlay) }, staticChange: nil)
             }
         }
     }
@@ -1928,21 +2064,73 @@ struct InspectorView: View {
                            onChange: { pt in live { $0.highlights = pt } }, onLevel: { v in live { $0.highlightsLevel = v } }, onEnd: { model.commitLive() })
             }
             .padding(.vertical, 4)
-            ParamRow(icon: .symbol("sun.max"), label: "Exposure", value: grade.exposure, range: -2...2,
+            let tCol = model.playhead
+            let singleCol = clips.count == 1 ? clips[0] : nil
+            let cExp = singleCol?.animValue(AnimProp.exposure.rawValue, base: grade.exposure, at: tCol) ?? grade.exposure
+            let cCon = (singleCol?.animValue(AnimProp.contrast.rawValue, base: grade.contrast / 50, at: tCol) ?? (grade.contrast / 50)) * 50
+            let cSat = (singleCol?.animValue(AnimProp.saturation.rawValue, base: grade.saturation / 100, at: tCol) ?? (grade.saturation / 100)) * 100
+            let cTmp = singleCol?.animValue("color.temp", base: grade.temperature, at: tCol) ?? grade.temperature
+            let cTnt = singleCol?.animValue("color.tint", base: grade.tint, at: tCol) ?? grade.tint
+            ParamRow(icon: .symbol("sun.max"), label: "Exposure", value: cExp, range: -2...2,
                      format: { String(format: "%+.2f", $0) }, onEditing: done,
-                     onChange: { v in live { $0.exposure = (v * 100).rounded() / 100 } })
-            ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Contrast", value: grade.contrast, range: -50...50,
+                     onChange: { v in
+                         let r = (v * 100).rounded() / 100
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var g = p.clips[i].grade ?? ColorGrade(); g.off = false; g.exposure = r; p.clips[i].grade = g
+                                 syncAnimKey(&p.clips[i], key: AnimProp.exposure.rawValue, value: r)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: AnimProp.exposure.rawValue, currentValue: cExp))
+            ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Contrast", value: cCon, range: -50...50,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in live { $0.contrast = v.rounded() } })
-            ParamRow(icon: .symbol("drop"), label: "Saturate", value: grade.saturation, range: -100...100,
+                     onChange: { v in
+                         let r = v.rounded()
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var g = p.clips[i].grade ?? ColorGrade(); g.off = false; g.contrast = r; p.clips[i].grade = g
+                                 syncAnimKey(&p.clips[i], key: AnimProp.contrast.rawValue, value: r / 50)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: AnimProp.contrast.rawValue, currentValue: cCon / 50))
+            ParamRow(icon: .symbol("drop"), label: "Saturate", value: cSat, range: -100...100,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in live { $0.saturation = v.rounded() } })
-            ParamRow(icon: .symbol("thermometer.medium"), label: "Temp", value: grade.temperature, range: -50...50,
+                     onChange: { v in
+                         let r = v.rounded()
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var g = p.clips[i].grade ?? ColorGrade(); g.off = false; g.saturation = r; p.clips[i].grade = g
+                                 syncAnimKey(&p.clips[i], key: AnimProp.saturation.rawValue, value: r / 100)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: AnimProp.saturation.rawValue, currentValue: cSat / 100))
+            ParamRow(icon: .symbol("thermometer.medium"), label: "Temp", value: cTmp, range: -50...50,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in live { $0.temperature = v.rounded() } })
-            ParamRow(icon: .symbol("eyedropper"), label: "Tint", value: grade.tint, range: -50...50,
+                     onChange: { v in
+                         let r = v.rounded()
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var g = p.clips[i].grade ?? ColorGrade(); g.off = false; g.temperature = r; p.clips[i].grade = g
+                                 syncAnimKey(&p.clips[i], key: "color.temp", value: r)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: "color.temp", currentValue: cTmp))
+            ParamRow(icon: .symbol("eyedropper"), label: "Tint", value: cTnt, range: -50...50,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in live { $0.tint = v.rounded() } })
+                     onChange: { v in
+                         let r = v.rounded()
+                         model.live(autoCommit: false) { p in
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                 var g = p.clips[i].grade ?? ColorGrade(); g.off = false; g.tint = r; p.clips[i].grade = g
+                                 syncAnimKey(&p.clips[i], key: "color.tint", value: r)
+                             }
+                         }
+                     },
+                     trailing: animDiamondOrNil(for: clips, key: "color.tint", currentValue: cTnt))
             HStack(spacing: 8) {
                 Image(systemName: "camera.filters").font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Theme.textDim)
@@ -2236,12 +2424,39 @@ struct InspectorView: View {
             }
         }), collapsedByDefault: false, marked: !centred) {
             alignBar(for: [c.id])
-            ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: (c.text.x - 0.5) * w, range: -w / 2...w / 2,
+            let tTxt = model.playhead
+            let tx = c.animValue(AnimProp.x.rawValue, base: c.text.x - 0.5, at: tTxt)
+            let ty = c.animValue(AnimProp.y.rawValue, base: c.text.y - 0.5, at: tTxt)
+            ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: tx * w, range: -w / 2...w / 2,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in update { $0.x = 0.5 + v.rounded() / w } })
-            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Y", value: (c.text.y - 0.5) * h, range: -h / 2...h / 2,
+                     onChange: { v in
+                         let rel = v.rounded() / w
+                         model.live(autoCommit: false) { p in
+                             if let i = p.index(of: c.id) {
+                                 p.clips[i].text.x = 0.5 + rel
+                                 syncAnimKey(&p.clips[i], key: AnimProp.x.rawValue, value: rel)
+                             }
+                         }
+                     },
+                     trailing: animKeyDiamond(for: c, key: AnimProp.x.rawValue, currentValue: tx))
+            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Y", value: ty * h, range: -h / 2...h / 2,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
-                     onChange: { v in update { $0.y = 0.5 + v.rounded() / h } })
+                     onChange: { v in
+                         let rel = v.rounded() / h
+                         model.live(autoCommit: false) { p in
+                             if let i = p.index(of: c.id) {
+                                 p.clips[i].text.y = 0.5 + rel
+                                 syncAnimKey(&p.clips[i], key: AnimProp.y.rawValue, value: rel)
+                             }
+                         }
+                     },
+                     trailing: animKeyDiamond(for: c, key: AnimProp.y.rawValue, currentValue: ty))
+            AnimatedParamRow(model: model, clipID: c.id, key: AnimProp.rotation.rawValue, icon: "rotate.right",
+                             label: "Rotation", k: 1, suffix: "°", range: -720...720, labelWidth: 52,
+                             base: { $0.baseValue(.rotation, at: tTxt) }, staticChange: nil)
+            AnimatedParamRow(model: model, clipID: c.id, key: AnimProp.opacity.rawValue, icon: "circle.lefthalf.striped.horizontal",
+                             label: "Opacity", k: 100, suffix: "%", range: 0...1, labelWidth: 52,
+                             base: { $0.baseValue(.opacity, at: tTxt) }, staticChange: nil)
         }
     }
 
@@ -2335,7 +2550,16 @@ struct InspectorView: View {
         AlignIconButton(symbol: symbol, help: help, action: action)
     }
 
-    // MARK: - After Effects-style Camera & Light Layer Inspectors (MOGA)
+    // MARK: - Universal Keyframe Helpers & After Effects Camera/Light Inspectors (MOGA)
+
+    private func animDiamondOrNil(for clips: [Clip], key: String, currentValue: Double) -> AnyView? {
+        guard clips.count == 1, let c = clips.first else { return nil }
+        return animKeyDiamond(for: c, key: key, currentValue: currentValue)
+    }
+
+    private func syncAnimKey(_ clip: inout Clip, key: String, value: Double) {
+        if clip.hasTrack(key) { clip.setKey(key, value, at: model.playhead) }
+    }
 
     private func animKeyDiamond(for clip: Clip, key: String, currentValue: Double) -> AnyView {
         let t = model.playhead

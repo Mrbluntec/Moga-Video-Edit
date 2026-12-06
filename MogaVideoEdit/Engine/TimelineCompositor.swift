@@ -112,7 +112,8 @@ struct RenderLayer {
         greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
         // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
         dropShadow = effects ? (mask?.dropShadow ?? clip.dropShadow.flatMap { $0.on ? $0 : nil }) : nil
-        stylize = effects ? clip.stylize.flatMap { $0.on && !$0.isNeutral ? $0 : nil } : nil
+        let hasStylizeAnim = clip.anim?.tracks.keys.contains(where: { $0.hasPrefix("stylize.") }) == true
+        stylize = effects ? clip.stylize.flatMap { $0.on && (!$0.isNeutral || hasStylizeAnim) ? $0 : nil } : nil
         fx = effects ? clip.fx.flatMap { $0.contains(where: \.on) ? $0 : nil } : nil
         anim = (effects || clip.kind == .text) ? clip.anim.flatMap { $0.isEmpty ? nil : $0 } : nil
         blend = effects ? clip.blend.flatMap { $0 == .normal ? nil : $0 } : nil
@@ -150,7 +151,7 @@ struct RenderLayer {
     /// Giro en grados (positivo: en el sentido del reloj).
     func rotation(at t: Double) -> Double { layerRotation(anim, at: t - fadeStart) }
 
-    /// MOGA: propiedades 3D en `t` con los keyframes de `posZ`, `rotX`, `rotY` aplicados encima.
+    /// MOGA: propiedades 3D en `t` con keyframes de transformación, extrusión y materiales aplicados encima.
     func layer3DResolved(at t: Double) -> Layer3D? {
         guard var l = layer3D else { return nil }
         if let a = anim {
@@ -158,6 +159,11 @@ struct RenderLayer {
             if let v = a.value(.posZ, at: u) { l.posZ = v }
             if let v = a.value(.rotX, at: u) { l.rotX = v }
             if let v = a.value(.rotY, at: u) { l.rotY = v }
+            if let v = a.value("3d.extrusion", at: u) { l.extrusionDepth = max(0, v) }
+            if let v = a.value("3d.ambient", at: u) { l.matAmbient = max(0, v) }
+            if let v = a.value("3d.diffuse", at: u) { l.matDiffuse = max(0, v) }
+            if let v = a.value("3d.specular", at: u) { l.matSpecular = max(0, v) }
+            if let v = a.value("3d.shininess", at: u) { l.matShininess = max(0.05, v) }
         }
         return l
     }
@@ -177,7 +183,8 @@ struct RenderLayer {
         let u = t - fadeStart
         return list.map { inst in
             var i = inst
-            for key in Set(inst.values.keys).union([FXLibrary.amountKey]) {
+            let defKeys = FXLibrary.def(inst.kind)?.params.map(\.key) ?? []
+            for key in Set(inst.values.keys).union(defKeys).union([FXLibrary.amountKey]) {
                 if let v = a.value(ClipAnim.fxKey(inst.id, key), at: u) { i.values[key] = v }
             }
             return i
@@ -664,29 +671,55 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 image = rendered
             }
             // Green screen, then the mask, on the clip's own picture (before Transform, so the mask goes with it).
-            if let key = layer.greenScreen { image = ClipEffects.key(image, key) }
-            if let mask = layer.mask { image = ClipEffects.mask(image, mask, canvas: size) }
+            if var key = layer.greenScreen {
+                if let a = layer.anim {
+                    let u = t - layer.fadeStart
+                    if let v = a.value("key.threshold", at: u) { key.threshold = min(max(v, 0), 100) }
+                    if let v = a.value("key.feather", at: u) { key.feather = min(max(v, 0), 100) }
+                }
+                image = ClipEffects.key(image, key)
+            }
+            if var mask = layer.mask {
+                if let a = layer.anim {
+                    let u = t - layer.fadeStart
+                    if let v = a.value("mask.corners", at: u) { mask.corners = min(max(v, 0), 100) }
+                    if let v = a.value("mask.feather", at: u) ?? a.value(.maskFeather, at: u) { mask.feather = max(0, v) }
+                    if let v = a.value("mask.shadow", at: u) { mask.shadow = min(max(v, 0), 100) }
+                    if let v = a.value("mask.rotation", at: u) { mask.rotation = v }
+                }
+                image = ClipEffects.mask(image, mask, canvas: size)
+            }
             // MOGA: las máscaras vectoriales, también sobre el dibujo propio del clip (antes de Transform),
-            // evaluando sus parámetros animables (feather, expansion, opacity) si tienen keyframes.
+            // evaluando sus parámetros animables (feather, expansion, opacity, offsetX, offsetY) si tienen keyframes.
             if var masks = layer.vectorMasks {
                 if let a = layer.anim {
                     let u = t - layer.fadeStart
                     let f = a.value(.maskFeather, at: u)
                     let e = a.value(.maskExpansion, at: u)
                     let o = a.value(.maskOpacity, at: u)
-                    if f != nil || e != nil || o != nil {
-                        for idx in masks.indices {
-                            if let f { masks[idx].feather = max(0, f) }
-                            if let e { masks[idx].expansion = e }
-                            if let o { masks[idx].opacity = min(max(o, 0), 1) }
-                        }
+                    for idx in masks.indices {
+                        if let v = a.value("vmask.\(idx).feather", at: u) ?? f { masks[idx].feather = max(0, v) }
+                        if let v = a.value("vmask.\(idx).expansion", at: u) ?? e { masks[idx].expansion = v }
+                        if let v = a.value("vmask.\(idx).opacity", at: u) ?? o { masks[idx].opacity = min(max(v, 0), 1) }
+                        if let v = a.value("vmask.\(idx).offsetX", at: u) { masks[idx].offsetX = v }
+                        if let v = a.value("vmask.\(idx).offsetY", at: u) { masks[idx].offsetY = v }
                     }
                 }
                 // MOGA: la mascara que persigue al punto se mueve con el.
                 image = VectorMaskRenderer.apply(image, masks, canvas: size, track: layer.trackOffset(at: t))
             }
             // MOGA: efectos espaciales sobre la imagen propia del clip, antes de Transform (viajan con él).
-            if let fx = layer.stylize { image = StylizeEffects.apply(image, fx, time: t) }
+            if var fx = layer.stylize {
+                if let a = layer.anim {
+                    let u = t - layer.fadeStart
+                    if let v = a.value("stylize.vignette", at: u) { fx.vignette = min(max(v, 0), 100) }
+                    if let v = a.value("stylize.grain", at: u) { fx.grain = min(max(v, 0), 100) }
+                    if let v = a.value("stylize.aberration", at: u) { fx.aberration = min(max(v, 0), 100) }
+                    if let v = a.value("stylize.pixelate", at: u) { fx.pixelate = min(max(v, 0), 100) }
+                    if let v = a.value("stylize.glitch", at: u) { fx.glitch = min(max(v, 0), 100) }
+                }
+                if !fx.isNeutral { image = StylizeEffects.apply(image, fx, time: t) }
+            }
             if let list = layer.fxList(at: t) { image = FXLibrary.apply(list, to: image, time: t) }
             // MOGA: la transición que trae este clip (el juego de Deathcore): el clip entra por una forma,
             // se mueve o se deforma, por encima del que sale.
@@ -776,7 +809,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 image = image.transformed(by: m)
             }
             // Grade and Hue/Saturation/Levels: in HDR, convert to HLG once around both cubes instead of twice.
-            // MOGA: también evaluamos keyframes animados de Color (exposure, contrast, saturation) en GPU.
+            // MOGA: también evaluamos keyframes animados de Color (exposure, contrast, saturation, temp, tint) en GPU.
             if let a = layer.anim {
                 let u = t - layer.fadeStart
                 if let ev = a.value(.exposure, at: u), abs(ev) > 1e-4 {
@@ -788,6 +821,14 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     image = image.applyingFilter("CIColorControls", parameters: [
                         kCIInputContrastKey: max(0, 1 + (con ?? 0)),
                         kCIInputSaturationKey: max(0, 1 + (sat ?? 0)),
+                    ])
+                }
+                let temp = a.value("color.temp", at: u)
+                let tint = a.value("color.tint", at: u)
+                if temp != nil || tint != nil {
+                    image = image.applyingFilter("CITemperatureAndTint", parameters: [
+                        "inputNeutral": CIVector(x: 6500 + (temp ?? 0) * 40, y: (tint ?? 0) * 2),
+                        "inputTargetNeutral": CIVector(x: 6500, y: 0),
                     ])
                 }
             }
@@ -817,7 +858,15 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 }
             }
             // Its shadow last, under what's showing of it once it's been placed.
-            if let shadow = layer.dropShadow { image = ClipEffects.shadow(image, shadow, canvas: size) }
+            if var shadow = layer.dropShadow {
+                if let a = layer.anim {
+                    let u = t - layer.fadeStart
+                    if let v = a.value("shadow.opacity", at: u) { shadow.opacity = min(max(v, 0), 1) }
+                    if let v = a.value("shadow.blur", at: u) { shadow.blur = max(0, v) }
+                    if let v = a.value("shadow.distance", at: u) { shadow.distance = max(0, v) }
+                }
+                image = ClipEffects.shadow(image, shadow, canvas: size)
+            }
             if opacity < 0.999 {
                 image = image.applyingFilter("CIColorMatrix", parameters: [
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity),
