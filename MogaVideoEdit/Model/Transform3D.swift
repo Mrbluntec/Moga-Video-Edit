@@ -76,6 +76,38 @@ final class Viewport3DState {
         let panX: Double
         let panY: Double
         let showGrid: Bool
+
+        /// MOGA: cámara equivalente en píxeles de secuencia para proyectar gizmos/ejes 3D en vistas de inspección.
+        func inspectionCamera() -> Camera3DData {
+            var cam = Camera3DData(enabled: true)
+            cam.twoNode = true
+            cam.fov = 45
+            let d = max(120, distance)
+            switch view {
+            case .active:
+                return cam
+            case .customOrbit:
+                let yr = yaw * .pi / 180
+                let pr = pitch * .pi / 180
+                cam.poiX = panX; cam.poiY = panY; cam.poiZ = 0
+                cam.posX = panX + d * cos(pr) * sin(yr)
+                cam.posY = panY + d * sin(pr)
+                cam.posZ = -d * cos(pr) * cos(yr)
+            case .front:
+                cam.poiX = panX; cam.poiY = panY; cam.poiZ = 0
+                cam.posX = panX; cam.posY = panY; cam.posZ = -d
+            case .top:
+                cam.poiX = panX; cam.poiY = 0; cam.poiZ = panY
+                cam.posX = panX; cam.posY = d; cam.posZ = panY - 1
+            case .left:
+                cam.poiX = 0; cam.poiY = panY; cam.poiZ = panX
+                cam.posX = -d; cam.posY = panY; cam.posZ = panX
+            case .right:
+                cam.poiX = 0; cam.poiY = panY; cam.poiZ = panX
+                cam.posX = d; cam.posY = panY; cam.posZ = panX
+            }
+            return cam
+        }
     }
 
     func snapshot() -> Snapshot {
@@ -757,6 +789,38 @@ enum Transform3D {
         out[7] = -dot(p, rUp) / hh
         out[8] = dot(p, rFwd) / d
         return out
+    }
+
+    /// MOGA: proyecta un punto 3D del mundo (en píxeles de secuencia) a coordenadas normalizadas [0, 1] del visor
+    /// (x=0 izquierda, y=0 arriba). Devuelve nil si queda detrás de la cámara.
+    static func projectWorldPoint(_ p: (x: Double, y: Double, z: Double), halfW: Double, halfH: Double, cam: Camera3DData) -> CGPoint? {
+        let deg2rad = Double.pi / 180
+        let hw = max(1, halfW)
+        let hh = max(1, halfH)
+        let fovY = min(max(cam.fov, 5), 160)
+        let d = hh / tan(fovY * 0.5 * deg2rad)
+
+        var cx = 0.0, cy = 0.0, cz = -d
+        var rRight = (1.0, 0.0, 0.0)
+        var rUp = (0.0, 1.0, 0.0)
+        var rFwd = (0.0, 0.0, 1.0)
+        if cam.enabled {
+            let c = cam.camera()
+            cx = c.x; cy = c.y; cz = c.z
+            let r = mat4FromQuat(c.rot)
+            rRight = (-r[0, 0], -r[0, 1], -r[0, 2])
+            rUp    = ( r[1, 0],  r[1, 1],  r[1, 2])
+            rFwd   = (-r[2, 0], -r[2, 1], -r[2, 2])
+        }
+
+        let vx = p.x - cx, vy = p.y - cy, vz = p.z - cz
+        let zCam = vx * rFwd.0 + vy * rFwd.1 + vz * rFwd.2
+        guard zCam > 1 else { return nil }
+        let xCam = vx * rRight.0 + vy * rRight.1 + vz * rRight.2
+        let yCam = vx * rUp.0 + vy * rUp.1 + vz * rUp.2
+        let nx = 0.5 + (xCam * d / zCam) / (2 * hw)
+        let ny = 0.5 - (yCam * d / zCam) / (2 * hh)
+        return CGPoint(x: nx, y: ny)
     }
 
     /// MOGA: la profundidad de una capa ya compuesta en el mundo: la distancia de su centro a la

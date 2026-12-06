@@ -188,6 +188,12 @@ struct PreviewView: View {
                     if let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
                         TrackTargetHandle(model: model, clip: c, track: t, w: w, h: h)
                     }
+                    // MOGA: gizmo interactivo de ejes 3D (X rojo, Y verde, Z azul) estilo After Effects en el centro
+                    // de cualquier capa 3D, modelo 3D, luz o cámara seleccionada.
+                    if let c = clip, !model.isPlaying, source.current == nil, !model.penToolActive,
+                       (c.kind == .model3D || c.layer3D?.is3D == true || c.kind == .light || (c.kind == .camera && model.viewport3DView != .active)) {
+                        Axis3DGizmoOverlay(model: model, clip: c, w: w, h: h)
+                    }
                     // MOGA: HUD de cámara de inspección 3D cuando no está en Active Camera.
                     if model.viewport3DView != .active {
                         HStack(spacing: 8) {
@@ -1107,6 +1113,318 @@ private struct SourceFrame: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .allowsHitTesting(false)
+    }
+}
+
+/// MOGA: Gizmo interactivo de ejes 3D (X rojo, Y verde, Z azul) estilo After Effects en el centro del objeto o capa 3D.
+private struct Axis3DGizmoOverlay: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject private var clock: Clock
+    let clip: Clip
+    let w: CGFloat
+    let h: CGFloat
+
+    enum Axis: String, CaseIterable {
+        case x = "X", y = "Y", z = "Z"
+        var color: Color {
+            switch self {
+            case .x: Color(hex: 0xFF453A)
+            case .y: Color(hex: 0x30D158)
+            case .z: Color(hex: 0x0A84FF)
+            }
+        }
+    }
+
+    @State private var activeAxis: Axis?
+    @State private var hoveredAxis: Axis?
+    @State private var dragStartVal: Double?
+    @State private var liveReadout: String?
+
+    init(model: EditorModel, clip: Clip, w: CGFloat, h: CGFloat) {
+        self.model = model
+        self.clip = clip
+        self.w = w
+        self.h = h
+        _clock = ObservedObject(wrappedValue: model.clock)
+    }
+
+    private func activeCamera(at t: Double) -> Camera3DData {
+        if model.viewport3DView != .active {
+            return Viewport3DState.shared.snapshot().inspectionCamera()
+        }
+        if let camClip = model.project.clips.last(where: { $0.kind == .camera && $0.camera3D?.enabled == true && t >= $0.start && t <= $0.end }),
+           let resolved = camClip.resolvedCamera(at: t, unitScale: 1) {
+            return resolved
+        }
+        return model.project.camera3D ?? Camera3DData(enabled: false)
+    }
+
+    private func worldMatrix(for c: Clip, at t: Double, halfW: Double, halfH: Double) -> Transform3D.Mat4 {
+        if c.kind == .light, let luz = c.resolvedLight(at: t, unitScale: 1) {
+            return Transform3D.translation(luz.posX, luz.posY, luz.posZ)
+        }
+        if c.kind == .camera, let cam = c.resolvedCamera(at: t, unitScale: 1) {
+            return Transform3D.translation(cam.posX, cam.posY, cam.posZ)
+        }
+        let u = c.animLocal(t)
+        let tf: ClipTransform = {
+            if c.kind == .text {
+                var t0 = ClipTransform()
+                t0.x = c.animValue(AnimProp.x.rawValue, base: c.text.x - 0.5, at: t)
+                t0.y = c.animValue(AnimProp.y.rawValue, base: c.text.y - 0.5, at: t)
+                t0.scale = c.animValue(AnimProp.scale.rawValue, base: 1, at: t)
+                return t0
+            }
+            return layerFraming(c.transform, c.anim, at: u) ?? ClipTransform()
+        }()
+        var l3 = c.layer3D ?? Layer3D(is3D: true)
+        if let a = c.anim {
+            if let v = a.value(.posZ, at: u) { l3.posZ = v }
+            if let v = a.value(.rotX, at: u) { l3.rotX = v }
+            if let v = a.value(.rotY, at: u) { l3.rotY = v }
+        }
+        let turn = layerRotation(c.anim, at: u)
+        return Transform3D.localMatrix(layer3D: l3, tf: tf, turn: turn, halfW: halfW, halfH: halfH, flat: false)
+    }
+
+    var body: some View {
+        let _ = clock.frame
+        let t = model.playhead
+        let currentClip = model.project.clip(clip.id) ?? clip
+        let seqW = max(1, Double(model.project.width))
+        let seqH = max(1, Double(model.project.height))
+        let halfW = seqW / 2, halfH = seqH / 2
+        let cam = activeCamera(at: t)
+        let world = worldMatrix(for: currentClip, at: t, halfW: halfW, halfH: halfH)
+        let axisWorldLen = max(140.0, min(seqW, seqH) * 0.16)
+
+        let pO = Transform3D.multiplyPoint(world, 0, 0, 0)
+        let pX = Transform3D.multiplyPoint(world, axisWorldLen, 0, 0)
+        let pY = Transform3D.multiplyPoint(world, 0, -axisWorldLen, 0)
+        let pZ = Transform3D.multiplyPoint(world, 0, 0, axisWorldLen)
+
+        if let nO = Transform3D.projectWorldPoint(pO, halfW: halfW, halfH: halfH, cam: cam) {
+            let origin = CGPoint(x: nO.x * w, y: nO.y * h)
+            let rawX = Transform3D.projectWorldPoint(pX, halfW: halfW, halfH: halfH, cam: cam).map { CGPoint(x: $0.x * w, y: $0.y * h) }
+            let rawY = Transform3D.projectWorldPoint(pY, halfW: halfW, halfH: halfH, cam: cam).map { CGPoint(x: $0.x * w, y: $0.y * h) }
+            let rawZ = Transform3D.projectWorldPoint(pZ, halfW: halfW, halfH: halfH, cam: cam).map { CGPoint(x: $0.x * w, y: $0.y * h) }
+
+            let tipX = clampedTip(from: origin, to: rawX ?? CGPoint(x: origin.x + 62, y: origin.y), fallback: CGPoint(x: 62, y: 0))
+            let tipY = clampedTip(from: origin, to: rawY ?? CGPoint(x: origin.x, y: origin.y + 62), fallback: CGPoint(x: 0, y: 62))
+            let tipZ = clampedTip(from: origin, to: rawZ ?? CGPoint(x: origin.x - 36, y: origin.y + 36), fallback: CGPoint(x: -38, y: 38), minLen: 22)
+
+            ZStack(alignment: .topLeading) {
+                Canvas { ctx, _ in
+                    drawAxis(in: &ctx, from: origin, to: tipZ, axis: .z)
+                    drawAxis(in: &ctx, from: origin, to: tipY, axis: .y)
+                    drawAxis(in: &ctx, from: origin, to: tipX, axis: .x)
+
+                    let r: CGFloat = 4.5
+                    let centerRect = CGRect(x: origin.x - r, y: origin.y - r, width: r * 2, height: r * 2)
+                    ctx.fill(Path(ellipseIn: centerRect), with: .color(.black.opacity(0.65)))
+                    ctx.stroke(Path(ellipseIn: centerRect), with: .color(.white.opacity(0.95)), lineWidth: 1.5)
+                }
+                .allowsHitTesting(false)
+
+                axisHandle(axis: .z, origin: origin, tip: tipZ, clip: currentClip, seqW: seqW, seqH: seqH)
+                axisHandle(axis: .y, origin: origin, tip: tipY, clip: currentClip, seqW: seqW, seqH: seqH)
+                axisHandle(axis: .x, origin: origin, tip: tipX, clip: currentClip, seqW: seqW, seqH: seqH)
+
+                if let text = liveReadout, let ax = activeAxis {
+                    Text(text)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(ax.color.opacity(0.92), in: Capsule())
+                        .position(x: min(max(origin.x, 48), w - 48), y: max(18, origin.y - 24))
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(width: w, height: h, alignment: .topLeading)
+        }
+    }
+
+    private func clampedTip(from o: CGPoint, to raw: CGPoint, fallback: CGPoint, minLen: CGFloat = 18) -> CGPoint {
+        let dx = raw.x - o.x, dy = raw.y - o.y
+        let len = hypot(dx, dy)
+        if len < minLen {
+            return CGPoint(x: o.x + fallback.x, y: o.y + fallback.y)
+        }
+        let targetLen = min(max(len, 44), 92)
+        return CGPoint(x: o.x + dx / len * targetLen, y: o.y + dy / len * targetLen)
+    }
+
+    private func drawAxis(in ctx: inout GraphicsContext, from o: CGPoint, to tip: CGPoint, axis: Axis) {
+        let isHot = activeAxis == axis || hoveredAxis == axis
+        let col = activeAxis == axis ? Color(hex: 0xFDE047) : axis.color
+        let lineW: CGFloat = isHot ? 2.6 : 1.9
+
+        var shadow = Path()
+        shadow.move(to: o); shadow.addLine(to: tip)
+        ctx.stroke(shadow, with: .color(.black.opacity(0.55)), lineWidth: lineW + 1.8)
+        ctx.stroke(shadow, with: .color(col), lineWidth: lineW)
+
+        let dx = tip.x - o.x, dy = tip.y - o.y
+        let len = max(1, hypot(dx, dy))
+        let ux = dx / len, uy = dy / len
+        let px = -uy, py = ux
+        let headLen: CGFloat = isHot ? 11 : 9.5
+        let headW: CGFloat = isHot ? 4.8 : 4.0
+        var arrow = Path()
+        arrow.move(to: CGPoint(x: tip.x + ux * 2, y: tip.y + uy * 2))
+        arrow.addLine(to: CGPoint(x: tip.x - ux * headLen + px * headW, y: tip.y - uy * headLen + py * headW))
+        arrow.addLine(to: CGPoint(x: tip.x - ux * headLen - px * headW, y: tip.y - uy * headLen - py * headW))
+        arrow.closeSubpath()
+        ctx.fill(arrow, with: .color(col))
+    }
+
+    @ViewBuilder
+    private func axisHandle(axis: Axis, origin: CGPoint, tip: CGPoint, clip: Clip, seqW: Double, seqH: Double) -> some View {
+        let dx = tip.x - origin.x, dy = tip.y - origin.y
+        let len = max(1, hypot(dx, dy))
+        let ux = Double(dx / len), uy = Double(dy / len)
+        let labelPos = CGPoint(x: tip.x + dx / len * 13, y: tip.y + dy / len * 13)
+        let isHot = activeAxis == axis || hoveredAxis == axis
+        let col = activeAxis == axis ? Color(hex: 0xFDE047) : axis.color
+
+        Text(axis.rawValue)
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(Circle().fill(col.opacity(isHot ? 0.95 : 0.82)))
+            .overlay(Circle().strokeBorder(Color.black.opacity(0.5), lineWidth: 1))
+            .position(labelPos)
+            .onHover { over in hoveredAxis = over ? axis : (hoveredAxis == axis ? nil : hoveredAxis) }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .named("viewer"))
+                    .onChanged { v in
+                        activeAxis = axis
+                        let projPx = Double(v.translation.width) * ux + Double(v.translation.height) * uy
+                        applyAxisDrag(axis: axis, projectedPx: projPx, clip: clip, seqW: seqW, seqH: seqH)
+                    }
+                    .onEnded { _ in
+                        activeAxis = nil
+                        dragStartVal = nil
+                        liveReadout = nil
+                        model.commitLive()
+                    }
+            )
+    }
+
+    private func applyAxisDrag(axis: Axis, projectedPx: Double, clip: Clip, seqW: Double, seqH: Double) {
+        let t = model.playhead
+        let scaleToSeq = seqW / max(1, Double(w))
+        let deltaSeq = projectedPx * scaleToSeq
+        let id = clip.id
+
+        if clip.kind == .light {
+            let luz = clip.resolvedLight(at: t, unitScale: 1) ?? Light3DData()
+            if dragStartVal == nil {
+                switch axis {
+                case .x: dragStartVal = luz.posX
+                case .y: dragStartVal = luz.posY
+                case .z: dragStartVal = luz.posZ
+                }
+            }
+            let nv = ((dragStartVal ?? 0) + (axis == .y ? -deltaSeq : deltaSeq)).rounded()
+            liveReadout = "\(axis.rawValue): \(Int(nv)) px"
+            model.live(autoCommit: false) { p in
+                guard let i = p.index(of: id) else { return }
+                var l = p.clips[i].light3D ?? Light3DData()
+                switch axis {
+                case .x: l.posX = nv; if p.clips[i].hasTrack("light.posX") { p.clips[i].setKey("light.posX", nv, at: t) }
+                case .y: l.posY = nv; if p.clips[i].hasTrack("light.posY") { p.clips[i].setKey("light.posY", nv, at: t) }
+                case .z: l.posZ = nv; if p.clips[i].hasTrack("light.posZ") { p.clips[i].setKey("light.posZ", nv, at: t) }
+                }
+                p.clips[i].light3D = l
+            }
+            return
+        }
+
+        if clip.kind == .camera {
+            let cam = clip.resolvedCamera(at: t, unitScale: 1) ?? Camera3DData()
+            if dragStartVal == nil {
+                switch axis {
+                case .x: dragStartVal = cam.posX
+                case .y: dragStartVal = cam.posY
+                case .z: dragStartVal = cam.posZ
+                }
+            }
+            let nv = ((dragStartVal ?? 0) + (axis == .y ? -deltaSeq : deltaSeq)).rounded()
+            liveReadout = "\(axis.rawValue): \(Int(nv)) px"
+            model.live(autoCommit: false) { p in
+                guard let i = p.index(of: id) else { return }
+                var c = p.clips[i].camera3D ?? Camera3DData()
+                switch axis {
+                case .x: c.posX = nv; if p.clips[i].hasTrack("cam.posX") { p.clips[i].setKey("cam.posX", nv, at: t) }
+                case .y: c.posY = nv; if p.clips[i].hasTrack("cam.posY") { p.clips[i].setKey("cam.posY", nv, at: t) }
+                case .z: c.posZ = nv; if p.clips[i].hasTrack("cam.posZ") { p.clips[i].setKey("cam.posZ", nv, at: t) }
+                }
+                p.clips[i].camera3D = c
+            }
+            return
+        }
+
+        switch axis {
+        case .x:
+            if clip.kind == .text {
+                if dragStartVal == nil { dragStartVal = clip.animValue(AnimProp.x.rawValue, base: clip.text.x - 0.5, at: t) }
+                let nv = (dragStartVal ?? 0) + projectedPx / max(1, Double(w))
+                liveReadout = "X: \(Int((nv * seqW).rounded())) px"
+                model.live(autoCommit: false) { p in
+                    guard let i = p.index(of: id) else { return }
+                    p.clips[i].text.x = 0.5 + nv
+                    if p.clips[i].hasTrack(AnimProp.x.rawValue) { p.clips[i].setKey(AnimProp.x.rawValue, nv, at: t) }
+                }
+            } else {
+                let tf = clip.transform ?? ClipTransform()
+                if dragStartVal == nil { dragStartVal = clip.animValue(AnimProp.x.rawValue, base: tf.x, at: t) }
+                let nv = (dragStartVal ?? 0) + projectedPx / max(1, Double(w))
+                liveReadout = "X: \(Int((nv * seqW).rounded())) px"
+                model.live(autoCommit: false) { p in
+                    guard let i = p.index(of: id) else { return }
+                    var nt = p.clips[i].transform ?? ClipTransform()
+                    nt.x = nt.clampedAxis(nv)
+                    p.clips[i].transform = nt.isIdentity ? nil : nt
+                    if p.clips[i].hasTrack(AnimProp.x.rawValue) { p.clips[i].setKey(AnimProp.x.rawValue, nv, at: t) }
+                }
+            }
+        case .y:
+            if clip.kind == .text {
+                if dragStartVal == nil { dragStartVal = clip.animValue(AnimProp.y.rawValue, base: clip.text.y - 0.5, at: t) }
+                let nv = (dragStartVal ?? 0) + projectedPx / max(1, Double(h))
+                liveReadout = "Y: \(Int((nv * seqH).rounded())) px"
+                model.live(autoCommit: false) { p in
+                    guard let i = p.index(of: id) else { return }
+                    p.clips[i].text.y = 0.5 + nv
+                    if p.clips[i].hasTrack(AnimProp.y.rawValue) { p.clips[i].setKey(AnimProp.y.rawValue, nv, at: t) }
+                }
+            } else {
+                let tf = clip.transform ?? ClipTransform()
+                if dragStartVal == nil { dragStartVal = clip.animValue(AnimProp.y.rawValue, base: tf.y, at: t) }
+                let nv = (dragStartVal ?? 0) + projectedPx / max(1, Double(h))
+                liveReadout = "Y: \(Int((nv * seqH).rounded())) px"
+                model.live(autoCommit: false) { p in
+                    guard let i = p.index(of: id) else { return }
+                    var nt = p.clips[i].transform ?? ClipTransform()
+                    nt.y = nt.clampedAxis(nv)
+                    p.clips[i].transform = nt.isIdentity ? nil : nt
+                    if p.clips[i].hasTrack(AnimProp.y.rawValue) { p.clips[i].setKey(AnimProp.y.rawValue, nv, at: t) }
+                }
+            }
+        case .z:
+            let baseZ = clip.layer3D?.posZ ?? 0
+            if dragStartVal == nil { dragStartVal = clip.animValue(AnimProp.posZ.rawValue, base: baseZ, at: t) }
+            let nv = ((dragStartVal ?? 0) + deltaSeq).clamped(to: -4000...4000).rounded()
+            liveReadout = "Z: \(Int(nv)) px"
+            model.live(autoCommit: false) { p in
+                guard let i = p.index(of: id) else { return }
+                var l = p.clips[i].layer3D ?? Layer3D(is3D: true)
+                l.posZ = nv
+                p.clips[i].layer3D = l
+                if p.clips[i].hasTrack(AnimProp.posZ.rawValue) { p.clips[i].setKey(AnimProp.posZ.rawValue, nv, at: t) }
+            }
+        }
     }
 }
 
