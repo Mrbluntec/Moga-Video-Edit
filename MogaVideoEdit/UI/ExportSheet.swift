@@ -98,7 +98,7 @@ struct ExportSheet: View {
                         .textFieldStyle(.plain)
                         .fixedSize()
                         .focused($nameFocused)
-                    Text(settings.format == .pngSequence ? "/" : "." + settings.fileExtension)
+                    Text(settings.format.isSequence ? "/" : "." + settings.fileExtension)
                         .padding(.leading, -4)
                     Spacer(minLength: 0)
                 }
@@ -126,9 +126,13 @@ struct ExportSheet: View {
                 SheetMenu(label: settings.format.rawValue, symbol: settings.format.symbol, height: h) {
                     Button("MP4 Video") { settings.selectFormat(.mp4) }
                     Button("QuickTime (MOV)") { settings.selectFormat(.mov) }
+                    Button("Matroska (MKV)") { settings.selectFormat(.mkv) }
                     Button("WebM Video") { settings.selectFormat(.webm) }
+                    Divider()
                     Button("Animated GIF") { settings.selectFormat(.gif) }
+                    Button("Animated PNG (APNG)") { settings.selectFormat(.apng) }
                     Button("PNG Sequence") { settings.selectFormat(.pngSequence) }
+                    Button("OpenEXR Sequence") { settings.selectFormat(.exrSequence) }
                     Divider()
                     Button("WAV Audio") { settings.selectFormat(.wav) }
                     Button("M4A Audio") { settings.selectFormat(.m4a) }
@@ -438,7 +442,7 @@ struct ExportSheet: View {
         var clean = name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
         if clean.isEmpty { clean = model.title }
         name = clean
-        let url = settings.format == .pngSequence
+        let url = settings.format.isSequence
             ? folder.appendingPathComponent(clean, isDirectory: true)
             : folder.appendingPathComponent(clean + "." + settings.fileExtension)
         if FileManager.default.fileExists(atPath: url.path) {

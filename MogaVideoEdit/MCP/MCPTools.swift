@@ -1326,15 +1326,18 @@ extension MCPTools {
                 switch fmt {
                 case "video", "mp4": s.selectFormat(.mp4)
                 case "mov", "quicktime": s.selectFormat(.mov)
+                case "mkv", "matroska": s.selectFormat(.mkv)
                 case "webm": s.selectFormat(.webm)
                 case "gif": s.selectFormat(.gif)
+                case "apng": s.selectFormat(.apng)
                 case "png_sequence", "png": s.selectFormat(.pngSequence)
+                case "exr_sequence", "exr": s.selectFormat(.exrSequence)
                 case "audio", "wav": s.selectFormat(.wav)
                 case "m4a": s.selectFormat(.m4a)
                 case "mp3": s.selectFormat(.mp3)
                 case "flac": s.selectFormat(.flac)
                 case "fcpxml": s.selectFormat(.fcpxml)
-                default: throw MCPToolError("format is mp4, mov, webm, gif, png_sequence, wav, m4a, mp3, flac or fcpxml.")
+                default: throw MCPToolError("format is mp4, mov, mkv, webm, gif, apng, png_sequence, exr_sequence, wav, m4a, mp3, flac or fcpxml.")
                 }
             }
             if let shape = args["shape"] as? String {
@@ -1351,10 +1354,18 @@ extension MCPTools {
                 case "hevc", "h265": s.codec = .hevc
                 case "hevc_alpha": s.codec = .hevcAlpha; s.includeAlpha = true
                 case "prores4444", "prores_4444": s.codec = .prores4444
+                case "prores4444xq", "prores_4444_xq": s.codec = .prores4444XQ
                 case "prores422hq", "prores_422_hq": s.codec = .prores422HQ
                 case "prores422", "prores_422": s.codec = .prores422
                 case "prores422lt", "prores_422_lt": s.codec = .prores422LT
                 case "prores422proxy", "prores_422_proxy": s.codec = .prores422Proxy
+                case "dnxhr_hqx", "dnxhrhqx": s.codec = .dnxhrHQX
+                case "dnxhr_hq", "dnxhrhq", "dnxhr": s.codec = .dnxhrHQ
+                case "dnxhr_sq", "dnxhrsq": s.codec = .dnxhrSQ
+                case "qtrle", "animation": s.codec = .qtrle
+                case "cineform", "cfhd": s.codec = .cineform
+                case "utvideo": s.codec = .utvideo
+                case "ffv1": s.codec = .ffv1
                 case "vp9": s.codec = .vp9
                 case "av1": s.codec = .av1
                 default: throw MCPToolError("Unknown codec '\(c)'.")
@@ -1384,7 +1395,7 @@ extension MCPTools {
             var base = ((args["name"] as? String) ?? q.exportName ?? model.title).trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             if base.isEmpty { base = model.title }
-            let extSuffix = s.format == .pngSequence ? "" : "." + s.fileExtension
+            let extSuffix = s.format.isSequence ? "" : "." + s.fileExtension
             var url = folder.appendingPathComponent(base + extSuffix)
             var n = 2
             while fm.fileExists(atPath: url.path) || model.exports.items.contains(where: { $0.url == url }) {

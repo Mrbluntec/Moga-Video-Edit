@@ -9,9 +9,12 @@ struct ExportSettings: Equatable {
     enum Format: String, CaseIterable {
         case mp4 = "MP4 Video"
         case mov = "QuickTime (MOV)"
+        case mkv = "Matroska (MKV)"
         case webm = "WebM Video"
         case gif = "Animated GIF"
+        case apng = "Animated PNG"
         case pngSequence = "PNG Sequence"
+        case exrSequence = "OpenEXR Sequence"
         case wav = "WAV Audio"
         case m4a = "M4A Audio"
         case mp3 = "MP3 Audio"
@@ -20,9 +23,13 @@ struct ExportSettings: Equatable {
 
         var isVideo: Bool {
             switch self {
-            case .mp4, .mov, .webm, .gif, .pngSequence: true
+            case .mp4, .mov, .mkv, .webm, .gif, .apng, .pngSequence, .exrSequence: true
             case .wav, .m4a, .mp3, .flac, .fcpxml: false
             }
+        }
+
+        var isSequence: Bool {
+            self == .pngSequence || self == .exrSequence
         }
 
         var isAudioOnly: Bool {
@@ -34,25 +41,32 @@ struct ExportSettings: Equatable {
 
         var hasAudioOption: Bool {
             switch self {
-            case .mp4, .mov, .webm: true
+            case .mp4, .mov, .mkv, .webm: true
             default: false
             }
         }
 
         var availableCodecs: [Codec] {
             switch self {
-            case .mp4: [.h264, .hevc]
-            case .mov: [.prores4444, .hevcAlpha, .prores422HQ, .prores422, .prores422LT, .prores422Proxy, .h264, .hevc]
+            case .mp4: [.h264, .hevc, .av1]
+            case .mov: [
+                .prores4444, .prores4444XQ, .hevcAlpha,
+                .prores422HQ, .prores422, .prores422LT, .prores422Proxy,
+                .dnxhrHQX, .dnxhrHQ, .dnxhrSQ,
+                .qtrle, .cineform, .utvideo, .ffv1,
+                .h264, .hevc,
+            ]
+            case .mkv: [.h264, .hevc, .av1, .vp9, .ffv1]
             case .webm: [.vp9, .av1]
-            case .gif, .pngSequence, .wav, .m4a, .mp3, .flac, .fcpxml: []
+            case .gif, .apng, .pngSequence, .exrSequence, .wav, .m4a, .mp3, .flac, .fcpxml: []
             }
         }
 
         var symbol: String {
             switch self {
-            case .mp4, .mov, .webm: "film"
-            case .gif: "sparkles.rectangle.stack"
-            case .pngSequence: "photo.stack"
+            case .mp4, .mov, .mkv, .webm: "film"
+            case .gif, .apng: "sparkles.rectangle.stack"
+            case .pngSequence, .exrSequence: "photo.stack"
             case .wav, .m4a, .mp3, .flac: "waveform"
             case .fcpxml: "chevron.left.forwardslash.chevron.right"
             }
@@ -66,28 +80,51 @@ struct ExportSettings: Equatable {
         case hevc = "HEVC (H.265)"
         case hevcAlpha = "HEVC with Alpha"
         case prores4444 = "ProRes 4444"
+        case prores4444XQ = "ProRes 4444 XQ"
         case prores422HQ = "ProRes 422 HQ"
         case prores422 = "ProRes 422"
         case prores422LT = "ProRes 422 LT"
         case prores422Proxy = "ProRes 422 Proxy"
+        case dnxhrHQX = "Avid DNxHR HQX (10-bit)"
+        case dnxhrHQ = "Avid DNxHR HQ"
+        case dnxhrSQ = "Avid DNxHR SQ"
+        case qtrle = "QuickTime Animation (RLE)"
+        case cineform = "GoPro CineForm HD"
+        case utvideo = "Ut Video (Lossless)"
+        case ffv1 = "FFV1 (Lossless)"
         case vp9 = "VP9"
         case av1 = "AV1"
 
         var supportsAlpha: Bool {
             switch self {
-            case .prores4444, .hevcAlpha, .vp9: true
+            case .prores4444, .prores4444XQ, .hevcAlpha, .qtrle, .cineform, .utvideo, .ffv1, .vp9: true
             default: false
             }
         }
 
         var isProRes: Bool {
             switch self {
-            case .prores4444, .prores422HQ, .prores422, .prores422LT, .prores422Proxy: true
+            case .prores4444, .prores4444XQ, .prores422HQ, .prores422, .prores422LT, .prores422Proxy: true
             default: false
             }
         }
 
-        var usesQuality: Bool { !isProRes }
+        var isFixedProfile: Bool {
+            switch self {
+            case .prores4444, .prores4444XQ, .prores422HQ, .prores422, .prores422LT, .prores422Proxy,
+                 .dnxhrHQX, .dnxhrHQ, .dnxhrSQ, .qtrle, .cineform, .utvideo, .ffv1: true
+            default: false
+            }
+        }
+
+        var needsFFmpeg: Bool {
+            switch self {
+            case .prores4444XQ, .dnxhrHQX, .dnxhrHQ, .dnxhrSQ, .qtrle, .cineform, .utvideo, .ffv1, .vp9, .av1: true
+            default: false
+            }
+        }
+
+        var usesQuality: Bool { !isFixedProfile }
     }
 
     var format = Format.mp4
@@ -110,9 +147,9 @@ struct ExportSettings: Equatable {
     /// Whether the current format + codec combination supports exporting an alpha channel.
     var supportsAlpha: Bool {
         switch format {
-        case .mov: codec.supportsAlpha
+        case .mov, .mkv: codec.supportsAlpha
         case .webm: codec == .vp9
-        case .gif, .pngSequence: true
+        case .gif, .apng, .pngSequence, .exrSequence: true
         default: false
         }
     }
@@ -191,9 +228,12 @@ struct ExportSettings: Equatable {
         switch format {
         case .mp4: "mp4"
         case .mov: "mov"
+        case .mkv: "mkv"
         case .webm: "webm"
         case .gif: "gif"
+        case .apng: "apng"
         case .pngSequence: "png"
+        case .exrSequence: "exr"
         case .wav: "wav"
         case .m4a: "m4a"
         case .mp3: "mp3"
@@ -354,9 +394,13 @@ final class Exporter: ObservableObject {
             return
         }
 
-        // Formatos que requieren post-transcodificación con FFmpeg (WebM, GIF, MP3, FLAC):
+        // Formatos y códecs que requieren post-transcodificación con FFmpeg (WebM, MKV, GIF, APNG, OpenEXR,
+        // Avid DNxHR, QuickTime Animation RLE, ProRes 4444 XQ, CineForm, Ut Video, FFV1, AV1, MP3, FLAC):
         // renderizamos primero a un intermedio nativo rapidísimo (ProRes 4444/422 o WAV 24-bit) y luego convertimos.
-        let needsFFmpeg = settings.format == .webm || settings.format == .gif || settings.format == .mp3 || settings.format == .flac
+        let needsFFmpeg = settings.format == .webm || settings.format == .mkv || settings.format == .gif
+            || settings.format == .apng || settings.format == .exrSequence
+            || settings.format == .mp3 || settings.format == .flac
+            || (settings.format.isVideo && settings.codec.needsFFmpeg)
         var renderSettings = settings
         let targetURL: URL
         if needsFFmpeg {
@@ -367,9 +411,9 @@ final class Exporter: ObservableObject {
                 renderSettings.format = .wav
             } else {
                 renderSettings.format = .mov
-                renderSettings.codec = alpha ? .prores4444 : .prores422
+                renderSettings.codec = alpha ? .prores4444 : .prores422HQ
                 renderSettings.includeAlpha = alpha
-                renderSettings.includeAudio = settings.format == .webm && settings.includeAudio
+                renderSettings.includeAudio = settings.format.hasAudioOption && settings.includeAudio
             }
         } else {
             targetURL = url
@@ -397,7 +441,15 @@ final class Exporter: ObservableObject {
                         return
                     }
                     if needsFFmpeg {
-                        let args = ExportJob.ffmpegArgs(from: targetURL, to: url, settings: settings, fps: project.fps)
+                        let finalOutURL: URL
+                        if settings.format == .exrSequence {
+                            let folder = url.pathExtension.lowercased() == "exr" ? url.deletingPathExtension() : url
+                            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            finalOutURL = folder
+                        } else {
+                            finalOutURL = url
+                        }
+                        let args = ExportJob.ffmpegArgs(from: targetURL, to: finalOutURL, settings: settings, fps: project.fps)
                         let (ok, errMsg) = await FFmpeg.runExternal(args)
                         try? FileManager.default.removeItem(at: targetURL)
                         if !ok {
@@ -657,7 +709,8 @@ final class ExportJob {
                 case .prores422: .proRes422
                 case .prores422LT: .proRes422LT
                 case .prores422Proxy: .proRes422Proxy
-                case .vp9, .av1: .proRes4444
+                case .prores4444XQ, .dnxhrHQX, .dnxhrHQ, .dnxhrSQ, .qtrle, .cineform, .utvideo, .ffv1, .vp9, .av1:
+                    settings.exportsAlpha ? .proRes4444 : .proRes422HQ
                 }
             }
 
@@ -753,27 +806,97 @@ final class ExportJob {
         guard !pairs.isEmpty else { throw NSError(domain: "MogaVideoEdit", code: 4, userInfo: [NSLocalizedDescriptionKey: "Nothing to export."]) }
     }
 
-    /// MOGA: construye los argumentos FFmpeg para formatos de post-transcode (WebM VP9/AV1 con o sin Alpha, GIF, MP3, FLAC).
+    /// MOGA: construye los argumentos FFmpeg para códecs y formatos pro (estilo Deathcore Studio + postproducción).
     static func ffmpegArgs(from input: URL, to output: URL, settings: ExportSettings, fps: Double) -> [String] {
+        let hasAudio = settings.format.hasAudioOption && settings.includeAudio
+        let alpha = settings.exportsAlpha
         switch settings.format {
+        case .mp4:
+            let audioArgs = hasAudio ? ["-c:a", "aac", "-b:a", settings.quality == .high ? "192k" : "128k"] : ["-an"]
+            if settings.codec == .av1 {
+                let crf = settings.quality == .high ? "28" : "35"
+                return ["-y", "-i", input.path, "-c:v", "libsvtav1", "-crf", crf, "-preset", "6", "-pix_fmt", "yuv420p", "-movflags", "+faststart"] + audioArgs + [output.path]
+            }
+            return ["-y", "-i", input.path, "-c", "copy", output.path]
+        case .mov:
+            let audioArgs = hasAudio ? ["-c:a", "pcm_s24le"] : ["-an"]
+            switch settings.codec {
+            case .prores4444XQ:
+                let pix = alpha ? "yuva444p10le" : "yuv444p10le"
+                return ["-y", "-i", input.path, "-c:v", "prores_ks", "-profile:v", "5", "-pix_fmt", pix, "-vendor", "apl0"] + audioArgs + [output.path]
+            case .dnxhrHQX:
+                return ["-y", "-i", input.path, "-c:v", "dnxhd", "-profile:v", "dnxhr_hqx", "-pix_fmt", "yuv422p10le"] + audioArgs + [output.path]
+            case .dnxhrHQ:
+                return ["-y", "-i", input.path, "-c:v", "dnxhd", "-profile:v", "dnxhr_hq", "-pix_fmt", "yuv422p"] + audioArgs + [output.path]
+            case .dnxhrSQ:
+                return ["-y", "-i", input.path, "-c:v", "dnxhd", "-profile:v", "dnxhr_sq", "-pix_fmt", "yuv422p"] + audioArgs + [output.path]
+            case .qtrle:
+                let pix = alpha ? "argb" : "rgb24"
+                return ["-y", "-i", input.path, "-c:v", "qtrle", "-pix_fmt", pix] + audioArgs + [output.path]
+            case .cineform:
+                let pix = alpha ? "gbrap12le" : "yuv422p10le"
+                return ["-y", "-i", input.path, "-c:v", "cfhd", "-quality", "film2+", "-pix_fmt", pix] + audioArgs + [output.path]
+            case .utvideo:
+                let pix = alpha ? "rgba" : "yuv422p"
+                return ["-y", "-i", input.path, "-c:v", "utvideo", "-pix_fmt", pix] + audioArgs + [output.path]
+            case .ffv1:
+                let pix = alpha ? "bgra" : "yuv422p10le"
+                return ["-y", "-i", input.path, "-c:v", "ffv1", "-level", "3", "-g", "1", "-pix_fmt", pix] + audioArgs + [output.path]
+            default:
+                return ["-y", "-i", input.path, "-c", "copy", output.path]
+            }
+        case .mkv:
+            let audioArgs: [String] = {
+                guard hasAudio else { return ["-an"] }
+                if settings.codec == .ffv1 { return ["-c:a", "flac"] }
+                if settings.codec == .vp9 || settings.codec == .av1 { return ["-c:a", "libopus", "-b:a", settings.quality == .high ? "192k" : "128k"] }
+                return ["-c:a", "aac", "-b:a", settings.quality == .high ? "192k" : "128k"]
+            }()
+            switch settings.codec {
+            case .h264:
+                let crf = settings.quality == .high ? "18" : "23"
+                return ["-y", "-i", input.path, "-c:v", "libx264", "-crf", crf, "-preset", "medium", "-pix_fmt", "yuv420p"] + audioArgs + [output.path]
+            case .hevc:
+                let crf = settings.quality == .high ? "20" : "26"
+                return ["-y", "-i", input.path, "-c:v", "libx265", "-crf", crf, "-preset", "medium", "-pix_fmt", "yuv420p"] + audioArgs + [output.path]
+            case .av1:
+                let crf = settings.quality == .high ? "28" : "35"
+                return ["-y", "-i", input.path, "-c:v", "libsvtav1", "-crf", crf, "-preset", "6", "-pix_fmt", "yuv420p"] + audioArgs + [output.path]
+            case .vp9:
+                let crf = settings.quality == .high ? "24" : "32"
+                let pixFmt = alpha ? "yuva420p" : "yuv420p"
+                let extra = alpha ? ["-auto-alt-ref", "0"] : []
+                return ["-y", "-i", input.path, "-c:v", "libvpx-vp9", "-crf", crf, "-b:v", "0", "-pix_fmt", pixFmt] + extra + audioArgs + [output.path]
+            case .ffv1:
+                let pix = alpha ? "bgra" : "yuv422p10le"
+                return ["-y", "-i", input.path, "-c:v", "ffv1", "-level", "3", "-g", "1", "-pix_fmt", pix] + audioArgs + [output.path]
+            default:
+                return ["-y", "-i", input.path, "-c", "copy", output.path]
+            }
         case .webm:
-            let hasAudio = settings.includeAudio
             let audioArgs = hasAudio ? ["-c:a", "libopus", "-b:a", settings.quality == .high ? "192k" : "128k"] : ["-an"]
             if settings.codec == .av1 {
                 let crf = settings.quality == .high ? "28" : "35"
                 return ["-y", "-i", input.path, "-c:v", "libsvtav1", "-crf", crf, "-preset", "6", "-pix_fmt", "yuv420p"] + audioArgs + [output.path]
             } else {
                 let crf = settings.quality == .high ? "24" : "32"
-                let pixFmt = settings.exportsAlpha ? "yuva420p" : "yuv420p"
-                let extra = settings.exportsAlpha ? ["-auto-alt-ref", "0"] : []
+                let pixFmt = alpha ? "yuva420p" : "yuv420p"
+                let extra = alpha ? ["-auto-alt-ref", "0"] : []
                 return ["-y", "-i", input.path, "-c:v", "libvpx-vp9", "-crf", crf, "-b:v", "0", "-pix_fmt", pixFmt] + extra + audioArgs + [output.path]
             }
         case .gif:
             let gifFps = min(max(Int(fps.rounded()), 10), 25)
-            let filter = settings.exportsAlpha
+            let filter = alpha
                 ? "fps=\(gifFps),split[s0][s1];[s0]palettegen=reserve_transparent=1:transparency_color=ffffff[p];[s1][p]paletteuse=alpha_threshold=128"
                 : "fps=\(gifFps),split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
             return ["-y", "-i", input.path, "-vf", filter, "-loop", "0", output.path]
+        case .apng:
+            let pix = alpha ? "rgba" : "rgb24"
+            return ["-y", "-i", input.path, "-an", "-c:v", "apng", "-plays", "0", "-pix_fmt", pix, output.path]
+        case .exrSequence:
+            let pattern = output.appendingPathComponent("frame_%05d.exr").path
+            let pix = alpha ? "gbrapf32le" : "gbrpf32le"
+            return ["-y", "-i", input.path, "-an", "-c:v", "exr", "-compression", "zip16", "-pix_fmt", pix, pattern]
         case .mp3:
             let br = settings.quality == .high ? "320k" : "192k"
             return ["-y", "-i", input.path, "-vn", "-c:a", "libmp3lame", "-b:a", br, output.path]

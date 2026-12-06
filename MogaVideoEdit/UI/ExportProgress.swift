@@ -116,8 +116,10 @@ private struct ExportList: View {
         case .flac: "FLAC"
         case .fcpxml: "FCPXML"
         case .gif: "GIF · \(Int(s.renderSize(for: item.project).height))p"
+        case .apng: "APNG · \(Int(s.renderSize(for: item.project).height))p"
         case .pngSequence: "PNG Seq · \(Int(s.renderSize(for: item.project).height))p"
-        case .mp4, .mov, .webm: "\(s.codec.rawValue)\(s.exportsAlpha ? " Alpha" : "") · \(Int(s.renderSize(for: item.project).height))p"
+        case .exrSequence: "EXR Seq · \(Int(s.renderSize(for: item.project).height))p"
+        case .mp4, .mov, .mkv, .webm: "\(s.codec.rawValue)\(s.exportsAlpha ? " Alpha" : "") · \(Int(s.renderSize(for: item.project).height))p"
         }
         switch item.status {
         case .running: return kind + " · \(Int(queue.progress * 100))%"
