@@ -39,20 +39,35 @@ enum FXLibrary {
         return FXInstance(kind: kind, values: v)
     }
 
-    /// Dibuja un efecto sobre la imagen de un clip. Siempre devuelve la extensión de entrada y deja transparente lo que
-    /// ya lo era (las barras de un clip más pequeño que el cuadro).
+    /// Dibuja un efecto sobre la imagen de un clip. Siempre devuelve la extensión de entrada.
+    ///
+    /// MOGA: el efecto conserva SU alfa, como en After Effects: un desenfoque extiende la capa y una
+    /// sombra aparece detrás de ella. Antes el resultado se multiplicaba por el alfa original
+    /// (`CISourceInCompositing`), y eso recortaba justo lo que el efecto hace: la sombra de una capa con
+    /// canal alfa salía invisible (medido: cambio 0,00). Las barras de un clip más pequeño que el cuadro
+    /// no se pierden: están fuera de la extensión de la imagen, así que el recorte la deja intacta.
     static func apply(_ inst: FXInstance, to image: CIImage, time: Double) -> CIImage {
         guard inst.on, let d = def(inst.kind) else { return image }
         let box = image.extent
         guard !box.isInfinite, !box.isEmpty else { return image }
-        var out = d.render(image, FXValues(defs: d.params, stored: inst.values), time, box).cropped(to: box)
+        var out = d.render(image, FXValues(defs: d.params, stored: inst.values), time, box)
+        // MOGA: el efecto puede salirse de la imagen (una sombra va detrás, un desenfoque se
+        // extiende), así que el recorte es el de la unión de las dos, no el de la imagen.
+        out = out.cropped(to: destino(of: out, and: box))
         let amount = (inst.values[amountKey] ?? 100).clamped01x100
         if amount < 99.5 {
             out = image.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: out, kCIInputTimeKey: amount / 100,
-            ]).cropped(to: box)
+            ]).cropped(to: destino(of: out, and: box))
         }
-        return out.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: image])
+        return out
+    }
+
+    /// La caja donde puede quedar el resultado: la imagen y lo que el efecto haya añadido fuera de ella.
+    private static func destino(of out: CIImage, and box: CGRect) -> CGRect {
+        let e = out.extent
+        guard !e.isInfinite, !e.isEmpty, e.width < 1e5, e.height < 1e5 else { return box }
+        return box.union(e)
     }
 
     static func apply(_ list: [FXInstance], to image: CIImage, time: Double) -> CIImage {
@@ -610,7 +625,10 @@ enum FXLibrary {
                   let shadow = blurR > 0.2
                       ? silhouette.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurR])
                       : silhouette
-                  return img.composited(over: shadow).cropped(to: box)
+                  // MOGA: sin recortar: la sombra va DETRÁS de la capa y cae fuera de su cuadro (si se
+                  // recorta aquí, no se ve nunca: medido, cambio 0,00). El recorte final, en `apply`,
+                  // es el de la unión de las dos cajas.
+                  return img.composited(over: shadow)
               }),
 
         FXDef(kind: "chromaticAberration", name: "Chromatic Aberration", category: .distort, symbol: "camera.filters", blurb: "Splits red and blue channels for optical prism fringes.",
@@ -651,20 +669,42 @@ enum FXLibrary {
                        FXParam(key: "size", label: "Size", range: 5...100, def: 40),
                        FXParam(key: "speed", label: "Evolution", range: 0...100, def: 25, symbol: "speedometer")],
               render: { img, v, t, box in
-                  let amt = v["amount"] / 100 * short(box) * 0.08
+                  // MOGA: el empuje, en píxeles (Core Image desplaza (mapa - 0,5) × escala).
+                  let amt = v["amount"] / 100 * short(box) * 0.5
                   guard amt > 0.2, let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return img }
                   let drift = CGFloat(t * v["speed"] * 1.4)
-                  let blurSize = max(4, v["size"] / 100 * short(box) * 0.05)
-                  let field = noise.transformed(by: CGAffineTransform(translationX: drift, y: drift * 0.6))
-                      .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurSize])
+                  // La turbulencia del tamaño pedido: el ruido se genera a baja resolución y se amplía.
+                  // Desenfocar un ruido de resolución completa lo aplana (su recorrido se encoge) y el
+                  // empuje se vuelve un traslado de todo el cuadro en vez de una turbulencia.
+                  let cell = max(4, short(box) * v["size"] / 100 * 0.5)
+                  let lado = max(2, Int(Double(box.width) / Double(cell)))
+                  let gris = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: box)
+                  // El ruido de Core Image sale premultiplicado (su color por su alfa, que es
+                  // aleatorio): sus canales van comprimidos (desviación medida 0,046) y el
+                  // desplazamiento era un traslado, no una turbulencia (medido: 0,07 de cambio, o
+                  // sea nada). Se usa su ALFA, que sí va plana de 0 a 1 y cuya media es 0,5, justo
+                  // lo que el desplazamiento quiere; y se compone sobre un gris medio para que el
+                  // mapa quede con alfa 1 (si no, Core Image lo lee premultiplicado).
+                  var field = noise
+                      .transformed(by: CGAffineTransform(translationX: drift, y: drift * 0.6))
+                      .cropped(to: CGRect(x: 0, y: 0, width: lado, height: lado))
+                      .transformed(by: CGAffineTransform(scaleX: CGFloat(box.width) / CGFloat(lado),
+                                                         y: CGFloat(box.height) / CGFloat(lado)))
+                      .cropped(to: box)
+                      .applyingFilter("CIColorMatrix", parameters: [
+                          "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                          "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                          "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                          "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                      ])
+                      .applyingFilter("CISourceOverCompositing", parameters: [kCIInputBackgroundImageKey: gris])
                       .cropped(to: box)
                   return img.clampedToExtent().applyingFilter("CIDisplacementDistortion", parameters: [
                       "inputDisplacementImage": field,
                       kCIInputScaleKey: amt,
                   ]).cropped(to: box)
-              }),
-
-        FXDef(kind: "mosaic", name: "Mosaic", category: .stylize, symbol: "square.grid.3x3", blurb: "After Effects Mosaic: pixelates the image into sharp blocks.",
+              }),FXDef(kind: "mosaic", name: "Mosaic", category: .stylize, symbol: "square.grid.3x3", blurb: "After Effects Mosaic: pixelates the image into sharp blocks.",
               params: [FXParam(key: "size", label: "Block Size", range: 1...100, def: 20)],
               render: { img, v, _, box in
                   let px = max(2, v["size"] / 100 * short(box) * 0.09)

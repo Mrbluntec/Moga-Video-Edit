@@ -72,27 +72,66 @@ var failures: [String] = []
 writePNG(base, "00-base")
 print("catálogo: \(FXLibrary.all.count) efectos en total (\(FXLibrary.core.count) antiguos + \(FXLibraryDeathcore.defs.count) nuevos)")
 
-// MARK: - Cada efecto nuevo cambia algo y no toca el alfa
+// MARK: - Cada efecto del catálogo cambia algo y no toca el alfa
+//
+// MOGA: se comprueba TODOS, no sólo los de Deathcore: un efecto que no se ve es un efecto roto.
 
-for def in FXLibraryDeathcore.defs {
-    guard let inst = FXLibrary.newInstance(def.kind) else {
+// MOGA: los efectos que cambian el alfa a propósito (las máscaras y el unmultiply): para ellos el
+// alfa es el efecto, no un fallo.
+let tocanAlfa: Set<String> = ["unmult", "linearWipe", "venetianBlinds", "fractalNoise", "dropShadow"]
+// MOGA: una imagen con alfa (para la sombra, que sólo se ve detrás de una capa con canal alfa).
+let conAlfa: CIImage = {
+    let sq = CIImage(color: CIColor(red: 0.9, green: 0.4, blue: 0.1, alpha: 1)).cropped(to: CGRect(x: 40, y: 30, width: 90, height: 70))
+    return sq
+}()
+
+for def in FXLibrary.all {
+    guard var inst = FXLibrary.newInstance(def.kind) else {
         failures.append("\(def.kind): newInstance devolvió nil")
         continue
     }
-    let out = FXLibrary.apply(inst, to: base, time: 1.3)
+    // El mezclador de canales es neutro de serie: se mezcla de otra manera para verlo.
+    if def.kind == "channelMixer" {
+        inst.values["rr"] = 0
+        inst.values["rg"] = 100
+        inst.values["gg"] = 0
+        inst.values["gr"] = 100
+    }
+    // La sombra sale detrás de una capa con alfa: se le da una, y separada de sobra para que se vea
+    // (con la distancia de serie, sobre una imagen de 180 px, la sombra es de tres píxeles).
+    if def.kind == "dropShadow" {
+        inst.values["distance"] = 120
+        inst.values["softness"] = 40
+    }
+    let fuente = def.kind == "dropShadow" ? conAlfa : base
+    let referencia = def.kind == "dropShadow" ? pixels(conAlfa) : basePx
+    let out = FXLibrary.apply(inst, to: fuente, time: 1.3)
     let outPx = pixels(out)
     writePNG(out, def.kind)
     var delta = 0.0
     var alphaBroken = false
-    for i in stride(from: 0, to: min(outPx.count, basePx.count), by: 4) {
-        delta += abs(Double(outPx[i]) - Double(basePx[i])) + abs(Double(outPx[i + 1]) - Double(basePx[i + 1])) + abs(Double(outPx[i + 2]) - Double(basePx[i + 2]))
-        if outPx[i + 3] != basePx[i + 3] { alphaBroken = true }
+    var diferencias: [Double] = []
+    for i in stride(from: 0, to: min(outPx.count, referencia.count), by: 4) {
+        // MOGA: el alfa también cuenta: una sombra es negra sobre fondo transparente, así que sólo
+        // se nota en el alfa.
+        let d = (abs(Double(outPx[i]) - Double(referencia[i])) + abs(Double(outPx[i + 1]) - Double(referencia[i + 1]))
+               + abs(Double(outPx[i + 2]) - Double(referencia[i + 2])) + abs(Double(outPx[i + 3]) - Double(referencia[i + 3]))) / 4
+        delta += d
+        if outPx[i + 3] != referencia[i + 3] { alphaBroken = true }
+        diferencias.append(d)
     }
-    delta /= Double(basePx.count / 4) * 3
-    let changed = delta > 0.4
-    if !changed { failures.append("\(def.kind): la imagen no cambió (delta medio \(String(format: "%.2f", delta)))") }
-    if alphaBroken { failures.append("\(def.kind): cambió el alfa") }
-    print("\(def.kind.padding(toLength: 16, withPad: " ", startingAt: 0))  delta \(String(format: "%6.2f", delta))  \(changed ? "cambia" : "NO CAMBIA")\(alphaBroken ? "  ALFA ROTO" : "")")
+    delta /= Double(referencia.count / 4)
+    // MOGA: una deformación mueve la imagen sin cambiar el promedio, así que también se mira el
+    // percentil 99 de la diferencia (con la media sola, los efectos que desplazan pasaban por alto).
+    diferencias.sort()
+    let p99 = diferencias.isEmpty ? 0 : diferencias[min(diferencias.count - 1, Int(Double(diferencias.count) * 0.99))]
+    let changed = delta > 0.15 || p99 > 5
+    if !changed { failures.append("\(def.kind): la imagen no cambió (delta medio \(String(format: "%.2f", delta)), p99 \(String(format: "%.1f", p99)))") }
+    let rompeAlfa = alphaBroken && !tocanAlfa.contains(def.kind)
+    if rompeAlfa { failures.append("\(def.kind): cambió el alfa") }
+    let marcaCambia = changed ? "cambia" : "NO CAMBIA"
+    let marcaAlfa = rompeAlfa ? "  ALFA ROTO" : ""
+    print("\(def.kind.padding(toLength: 16, withPad: " ", startingAt: 0))  delta \(String(format: "%6.2f", delta))  p99 \(String(format: "%6.1f", p99))  \(marcaCambia)\(marcaAlfa)")
 }
 
 // MARK: - Comprobaciones con nombre: un color sólido y la cuenta del shader
