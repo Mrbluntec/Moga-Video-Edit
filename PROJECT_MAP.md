@@ -1,6 +1,6 @@
 # PROJECT_MAP — Moga Video Edit
 
-**Moga Video Edit** es el fork de la agencia MogaGod sobre **Editroom**, el editor nativo de macOS de Wonder Assembly (MIT, https://github.com/robbietilton/Editroom), fijado en `e921fc7` (v1.2.2 build 23) y con el núcleo renombrado aquí a `MogaVideoEdit`. El remoto `origin` es el repo de la agencia (público, `Mrbluntec/Moga-Video-Edit`) y `upstream` es el del autor: **nunca se le sube nada**. Rama `moga` en `origin` (41 commits por delante / 18 detrás de `upstream/main`, que va por la 1.2.6). Ver historial detallado en [`MOGA-CHANGES.md`](MOGA-CHANGES.md).
+**Moga Video Edit** es el fork de la agencia MogaGod sobre **Editroom**, el editor nativo de macOS de Wonder Assembly (MIT, https://github.com/robbietilton/Editroom), fijado en `e921fc7` (v1.2.2 build 23) y con el núcleo renombrado aquí a `MogaVideoEdit`. El remoto `origin` es el repo de la agencia (público, `Mrbluntec/Moga-Video-Edit`) y `upstream` es el del autor: **nunca se le sube nada**. Rama `moga` en `origin` (53 commits por delante / 18 detrás de `upstream/main`, que va por la 1.2.6). Ver historial detallado en [`MOGA-CHANGES.md`](MOGA-CHANGES.md).
 
 ## Arquitectura
 
@@ -58,12 +58,13 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 - **`Dictionary(uniqueKeysWithValues:)` peta con las claves repetidas, y aquí eso mataba la app.** El 2026-12-05 la app se cayó tres veces seguidas al abrir el panel de efectos: el catálogo por tipo se armaba con esa inicialización y, con un efecto repetido en un estado de trabajo, saltaba el `EXC_BREAKPOINT` (`_NativeDictionary.merge`). Ahora el catálogo se arma a mano (se queda el primero) y el reinicio de los controles de un efecto usa `uniquingKeysWith`. Los demás usos de esa función del repo son sobre identificadores de pista (UUID), que no se repiten.
 - **Core Image / Metal FX:** `FrameGrab.swift` redondea a `1/600s` (evita cuadro anterior). `CIColorCube` exige `inputCubeDimension` y trabaja en sRGB sin conversión lineal. `FXLibrary.swift` aloja la definición única de `deepGlow` (sin duplicar en `FXLibraryDeathcore.swift`). Evitar claves `kCIInputCountKey` no disponibles antes de macOS 26 (usar `"inputCount"`).
 - **MCP y segunda instancia:** el MCP escribe sobre la pestaña activa (verificar `list_projects`/`get_project`); no matar con `kill` una segunda instancia porque `launchd` tumba el servicio compartido.
+- **Convención eje Y en proyección 3D (`Transform3D.projectWorldPoint`):** `Transform3D.localMatrix` coloca `+Y` hacia abajo (`py: -tf.y * 2` → `y = +tf.y * H`), por lo que la proyección a pantalla debe usar `ny = 0.5 + (yCam * d / zCam) / (2 * hh)` y punta `+Y` en `(0, +L, 0)` para que el gizmo y el objeto suban/bajen en la misma dirección que el puntero.
 
 ## Checkpoint ejecutivo
 
-**Estado a 2026-12-05 (noche — commit `85f57ca` en `origin/moga`)** — Compilado, limpiado, auditado, instalado en `/Applications/Moga Video Edit.app` y en ejecución con MCP vivo en `:47920`.
+**Estado a 2026-12-06 (madrugada — commit `bc753cc` en `origin/moga`)** — Compilado, limpiado, auditado, instalado en `/Applications/Moga Video Edit.app` y en ejecución con MCP vivo en `:47920`.
 
-- **Completado en los últimos hitos (`7401d54` → `85f57ca`):**
+- **Completado en los últimos hitos (`7401d54` → `bc753cc`):**
   1. **Safe Margins & Guides + UI Polish:** Action Safe 90%, Title Safe 80%, Social Safe (9:16), rejilla 3×3, retícula central, badge de aspecto, atajo `'`, paleta `moga` refinada (`#0C0A12` / `#13101C` / `#A3E635`).
   2. **Alineación y Distribución:** 7 acciones de alineación (`Left`, `Center H`, `Right`, `Top`, `Center V`, `Bottom`, `Center in Frame`) con selector `Frame` vs `Safe 80%`, `Distribute H/V` para ≥3 clips y creación automática de keyframes cuando X/Y están animados.
   3. **Motor 3D Unificado AE + Cámara & Multi-Luz + Gizmo X/Y/Z:** capas `.camera` (One-Node/Two-Node, presets 36mm `15..135mm`, Auto-Focus POI, DoF, parent), capas `.light` (`point/spot/directional/ambient`, RGB, cono/pluma, caída None/Smooth/InverseSquare, sombras), `Null 3D`, Material Options, texto 3D extruido, binning 3D en `TimelineCompositor`, HUD de cámara/órbita en visor (`Active Camera`, `Custom View`, `Front`, `Top`, `Left`, `Right`; arrastrar/⌥/⌘) y **gizmo 3D interactivo en el centro del objeto** (`Axis3DGizmoOverlay`: ejes `X` rojo, `Y` verde, `Z` azul proyectados en perspectiva con arrastre directo y auto-keyframe).
@@ -74,4 +75,4 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
   1. Verificación visual/export MP4 de extremo a extremo de sombras proyectadas multi-luz, texto 3D extruido, `deepGlow`, Safe Margins y Align/Distribute.
   2. Portar los 10 shaders restantes de Deathcore que requieren kernels Metal/CPU propios (`ascii_art`, `bend_it`, `color_wheels`, `mesh_warp`, `uv_warp`, `ripple`, `time_warp`, `time_difference`, `saber`, `pro_fx`).
   3. ~~**Verificar por píxeles los 23 efectos AE nuevos**~~ — **hecho** el 2026-12-05: el banco `scripts/effects-bank.sh` mide ahora los **58** efectos del catálogo (que cambian la imagen y no rompen el alfa), y encontró dos fallos reales: `turbulentDisplace` no desplazaba nada y la `dropShadow` no podía aparecer detrás de una capa con canal alfa.
-  4. Decidir suite `XCTest` dedicada y eventual rebase frente a `upstream/main` (`41` commits delante / `18` detrás).
+  4. Decidir suite `XCTest` dedicada y eventual rebase frente a `upstream/main` (`53` commits delante / `18` detrás).
