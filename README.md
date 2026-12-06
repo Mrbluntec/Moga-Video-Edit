@@ -25,23 +25,33 @@ con su marca, su tema y las funciones que le faltaban. Vive en
 Lo que añade:
 
 - **Marca y tema:** nombre, identificador, icono y logo propios, con el tema `moga`
-  (morado `#4E2178` y lima `#9AC31C`) como predeterminado.
-- **3D de verdad:** cámara en perspectiva con punto de interés, capas en el espacio con
-  profundidad, giros y pivote, **luces 3D** (difuso de Lambert y brillo de Blinn-Phong),
-  **profundidad de campo** y **emparentado** (la columna "Parent": una capa hereda de su
-  padre la posición, la escala, el giro y la profundidad, en cadena de cualquier largo).
+  (superficies `#0C0A12` / `#13101C`, morado `#4E2178` / `#53337E` y lima `#A3E635`) como predeterminado.
+- **3D Unificado estilo After Effects (Metal + SceneKit):** cámara animable en timeline
+  (One-Node / Two-Node, lentes 36mm `15..135mm`, Auto-Focus POI y profundidad de campo),
+  capas de múltiples luces 3D (`point`, `spot`, `directional`, `ambient` con caída y sombras),
+  `Null 3D`, Material Options, texto 3D extruido, modelos 3D reales (`.obj`, `.glb`, `.gltf`,
+  `.usdz`, `.dae`, `.stl`, `.abc`), emparentado (`Parent`) en cadena y HUD de órbita/vistas
+  (`Active Camera`, `Custom View`, `Front`, `Top`, `Left`, `Right`) en el visor.
+- **Workspace modular AE / Premiere, Márgenes y Alineación:** 3 docks configurables con paneles
+  movibles, **Source Monitor** dual con `Mark In/Out`, **Márgenes de seguridad** (`'` —
+  Action Safe 90%, Title Safe 80%, Social Safe 9:16, rejilla 3×3 y retícula central) y
+  herramientas de **Alineación y Distribución** (7 alineaciones respecto al cuadro o Safe 80% +
+  distribución horizontal/vertical).
+- **Alpha & Códecs Pro + Package Project (`⌘⇧P`):** soporte de transparencia de entrada/salida
+  (`ProRes 4444 Alpha`, `HEVC Alpha`, `WebM VP9 Alpha`, `GIF` y `PNG Sequence` con Alpha),
+  DNxHD/HR, CineForm, HAP, AV1, MXF, proxies `.mov` y empaquetado portable de proyecto + `Assets/`.
 - **Estabilizador planar** con detección de cortes, **rotoscopia** (una máscara que
-  persigue al punto seguido) y el **tracker de un punto** con sus propias herramientas.
-- **Máscaras vectoriales** de Bézier con los modos de After Effects (sumar, restar,
-  intersecar, diferencia), difuminado, engorde y desplazamiento.
-- **Efectos, keyframes, formas, texto animado y partículas**, con un catálogo de 23
-  efectos que se extiende desde una sola entrada.
-- **Línea de tiempo accesible**: cada clip es un elemento del lector de pantalla con su
+  persigue al punto seguido), **mate de seguimiento** (Alfa/Luma) y **tracker de un punto**.
+- **Máscaras vectoriales y Pen Tool (`G`):** trazado Bézier libre en visor (De Casteljau,
+  `⌥` para romper tangentes) con modos sumar, restar, intersecar, diferencia, difuminado y engorde.
+- **Efectos, transiciones y keyframes universales:** catálogo de **58 efectos GPU** (Deep Glow +
+  pack Studio After Effects 2027 + catálogo Deathcore), **41 transiciones**, formas, texto
+  animado, partículas y keyframes para posición 3D, rotación XYZ, color, máscara, cámara, luces y FX.
+- **Línea de tiempo accesible:** cada clip es un elemento del lector de pantalla con su
   nombre, su pista y sus tiempos, y se recorre con Tab.
-- **71 herramientas MCP** para que un agente monte la línea de tiempo, mida fotogramas y
-  exporte sin tocar la interfaz. Además de los catálogos (efectos, formas, animaciones de
-  texto, partículas, transiciones, estilos y modos de fusión), puede ver y manejar la
-  ventana, los proyectos, los ajustes y Magic.
+- **74 herramientas MCP + Antigravity en Magic:** servidor en `127.0.0.1:47920` para que
+  agentes (Claude, Codex, **Antigravity `agy`**, ChatGPT o modelo local) monten la línea de tiempo,
+  ajusten 3D/efectos/cámaras/luces, empaqueten y exporten sin tocar la interfaz.
 
 Documentación: [`PROJECT_MAP.md`](PROJECT_MAP.md) (arquitectura, tokens, módulo por
 módulo y checkpoint) y [`MOGA-CHANGES.md`](MOGA-CHANGES.md) (estado del fork, trampas y
@@ -49,8 +59,7 @@ lo que queda). La licencia MIT del upstream se conserva.
 
 ## Installation
 
-**Moga Video Edit** se compila desde el repo: clónalo, abre `MogaVideoEdit.xcodeproj` en Xcode y
-compila el target `MogaVideoEdit` (o en la terminal:
+**Moga Video Edit** se compila e instala directamente con `./scripts/install-app.sh` (limpia stubs AppleDouble en volúmenes externos, firma en disco interno e instala en `/Applications/Moga Video Edit.app`), o abriendo `MogaVideoEdit.xcodeproj` en Xcode para compilar el target `MogaVideoEdit` (o en terminal:
 
 ```bash
 xcodebuild -project MogaVideoEdit.xcodeproj -target MogaVideoEdit -configuration Debug \

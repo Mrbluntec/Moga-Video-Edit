@@ -10,7 +10,7 @@ Assembly: el mismo programa, con su marca, su tema y las funciones que le faltab
 | Commit fijado | `e921fc7` — *Publish update feed for MogaVideoEdit 1.2.2* (2026-11-30) |
 | Versión | 1.2.2 (build 23) |
 | Licencia | MIT — © 2026 Wonder Assembly LLC |
-| Rama de trabajo | `moga` — 25 commits por delante de `upstream/main`, que está 18 por detrás |
+| Rama de trabajo | `moga` — 40 commits por delante de `upstream/main`, que está 18 por detrás |
 | Nombre de la app | **Moga Video Edit** (id `com.moga.VideoEdit`; el ejecutable y el módulo siguen siendo `MogaVideoEdit`) |
 | Toolchain | Xcode 27.2 (build 27B52) · Swift 5 · SwiftUI + AppKit |
 
@@ -19,17 +19,16 @@ de copyright y la licencia en las copias que se distribuyan.
 
 ---
 
-## Estado real (2026-12-03)
+## Estado real (2026-12-05)
 
 **Compila, corre y responde.** El fork ya no es un plan:
 
-- `xcodebuild` funciona (Xcode 27.2 instalado con licencia aceptada).
-- La app arranca, y su servidor MCP expone **71 herramientas** en `127.0.0.1:47920`.
-  Un agente puede montar la línea de tiempo, medir fotogramas y exportar sin tocar la interfaz.
-  Además de los catálogos (efectos, formas, animaciones de texto, partículas, transiciones,
-  estilos y modos de fusión), maneja la ventana, los proyectos, los ajustes y Magic.
-- Todo lo portado de Deathcore está **verificado por píxeles dentro de la app**, no por
-  compilación. El detalle de cada pieza —qué se vio y qué no— está en `PROJECT_MAP.md`.
+- `xcodebuild` funciona y `./scripts/install-app.sh` compila, limpia AppleDouble (`._*`), firma en disco interno e instala en `/Applications/Moga Video Edit.app`.
+- La app arranca, y su servidor MCP expone **74 herramientas** en `127.0.0.1:47920`.
+  Un agente puede montar la línea de tiempo, configurar cámara/luces 3D, empaquetar proyectos (`package_project`), medir fotogramas y exportar sin tocar la interfaz.
+  Además de los catálogos (58 efectos, formas, animaciones de texto, partículas, transiciones,
+  estilos y modos de fusión), maneja la ventana, los proyectos, los ajustes y Magic (Claude, ChatGPT/Codex, Antigravity `agy` y Apple Intelligence).
+- Todo el núcleo base de Deathcore (transiciones, looks, efectos Deathcore, 3D base, máscaras, GLB/OBJ con Alpha) está **verificado por píxeles dentro de la app**, no sólo por compilación; lo añadido en la última tanda (`85f57ca`) está compilado, limpiado, auditado y listado por MCP en vivo. El detalle de cada pieza está en [`PROJECT_MAP.md`](PROJECT_MAP.md).
 - **En la máquina queda sólo Moga**: la app oficial `MogaVideoEdit.app` (id `com.moga.VideoEdit`)
   se retiró de `/Applications` y en su sitio está `Moga Video Edit.app` (`com.moga.VideoEdit`),
   compilada desde este repo y arrancada desde ahí. El MCP se sirve en el puerto 47920 desde
@@ -67,9 +66,17 @@ de copyright y la licencia en las copias que se distribuyan.
 | `4e0fb73` | **La segunda tanda de Deathcore: doce efectos más** (35 en total), comprobados contra el shader por píxel dentro de la app |
 | `8fdfa80` | El registro del fork al día con las doce filas que faltaban |
 | `585e800` | **La forma de la transición sigue a la imagen, no al lienzo**: con un vertical encajado el iris se comía la imagen (82,8 % visible al 50 % del cruce, sin borde) y el deslizamiento desaparecía (0 %). Medido antes y después en la app |
-| (este) | `scripts/install-app.sh`: compilar → limpiar los stubs AppleDouble → firmar en el disco interno → instalar y verificar. Las trampas del volumen externo, en `PROJECT_MAP.md` |
+| `ffeb8ad` | `scripts/install-app.sh`: compilar → limpiar los stubs AppleDouble → firmar en el disco interno → instalar y verificar. Las trampas del volumen externo, en `PROJECT_MAP.md` |
 | `92a4526` | **El mate de seguimiento** (como en After Effects): el alfa o la luminancia de otro clip recorta a éste. Cuatro modos, los de Deathcore; verificado por píxeles en la app |
 | `89e8858` | **Los proxies** (copias pequeñas para editar el 4K sin que el disco sufra) y **el banco del motor de transiciones en el repo** (`scripts/transitions-bank.sh`, 150 comprobaciones) |
+| `2f9a806` · `8f50eeb` | Mapa y registro actualizados con el mate, los proxies, el banco y capturas reales de interfaz |
+| `f8d6752` · `0119748` | Banco de comprobación de efectos (`scripts/effects-bank.sh`) y checkpoint en el repo |
+| `70786d4` | **Proyección 3D en GPU (`Engine/ProjectiveWarp.swift`)**: `CIKernel` compilado a Metal (export 4K con capa 3D de ~4 min a 4,6 s) |
+| `fc4f45c` | Renombrar todo el núcleo, proyecto Xcode y conector MCP de `Editroom` a `MogaVideoEdit` |
+| `f1a0d45` | **Videos con canal Alpha, códecs pro y exportación ampliada** (ProRes 4444/HEVC/WebM VP9/GIF/PNG Alpha, DNxHD/HR, CineForm, HAP, AV1, MXF) + **Antigravity en Magic** |
+| `cbfa505` | Usar CLI oficial `agy` para Antigravity en Magic y actualizar modelos vigentes de todos los servicios |
+| `7401d54` | **Modelos 3D reales** (`.obj`, `.glb`, `.gltf`, `.usdz`, `.dae`, `.stl`, `.abc`) en Metal + **Pen Tool Bézier (`G`)** + **Workspace modular AE/Premiere** + **Source Monitor** + **Keyframes universales (`posZ`, `rotX`, `rotY`, color/máscara)** + **Package Project (`⌘⇧P`)** |
+| `85f57ca` | **Motor 3D Unificado estilo After Effects** (binning 3D Metal + SceneKit, cámara One/Two-Node con lentes 36mm y Auto-Focus POI, capas multi-luz `point/spot/directional/ambient` con caída y sombras, `Null 3D`, Material Options, texto 3D extruido, HUD de órbita/vistas en visor) + **Deep Glow + 23 efectos Studio AE 2027 (58 totales)** + **Alineación y Distribución** + **Márgenes de seguridad (`'`, Social Safe, 3×3) y pulido UI** |
 
 ### La trampa de Sparkle (sigue viva, ya neutralizada)
 
@@ -151,32 +158,10 @@ Sparkle sí aguanta.
 
 ---
 
-## Lo que queda (honestamente)
+## Lo que queda (honestamente, 2026-12-05)
 
-- **De la interfaz nueva ya se ha visto en pantalla bastante más** (2026-12-03): la
-  galería de transiciones, la sección **3D** (con *Parent*), la del **tracker**
-  (Analyze camera again / Stabilize / Attach to…) y la de **cámara** (posición,
-  profundidad, campo de visión y profundidad de campo). El truco: `screencapture -l<id>`
-  captura una ventana aunque esté tapada, y la **Accessibility API**
-  (`AXUIElementCreateApplication`) devuelve el árbol completo de la app SwiftUI, así que
-  se pulsan sus botones sin ratón. Lo que **sigue sin verse**: el arrastre de vértices
-  de una máscara vectorial y el botón *Stabilize* sobre una toma real.
-- **Las comprobaciones del motor de transiciones ya viven en el repo**
-  (`scripts/transitions-bank.sh`, 150 comprobaciones por píxel, sobre el motor tal cual
-  está en la app). Lo que **sigue sin haber**: una suite de pruebas del resto (un solo
-  target, ningún XCTest) y el `--selftest` de la app, que en esta máquina no compila
-  (el compilador se queda sin memoria con ese cuerpo de 3.000 líneas; en el repo está
-  detrás de `MOGA_FULL_SELFTEST`).
-- **Exportar con los sistemas nuevos, comprobado** (2026-12-03): una capa 3D girada con
-  máscara vectorial sale en el MP4 igual que en el visor (media 4,3 contra 4,2), y las
-  claves del estabilizador también viajan (los dos exports son distintos). La proyección
-  3D va por CPU: en el visor (640×360) no se nota, pero en una exportación 4K con capas
-  3D irá lenta.
-- **El tracker con material sintético no encuentra nada que corregir** (medido): un
-  recorte con ruido da 91 «cortes» falsos en 4 s, y con un degradado liso no hay textura
-  que seguir. Con material real (un comercial) sí: el estabilizador planar ya está
-  medido contra él.
-- **El tracker de un punto** sigue sin cubrir: rotación y escala del objetivo, recorte
-  automático al estabilizar.
-- **El rebase con el upstream** está pendiente, y con él la decisión de qué hacer con
-  los 25 commits que tiene detrás.
+- **Verificación visual y de exportación de la última tanda (`85f57ca`):** sombras proyectadas multi-luz y texto 3D extruido en `renderUnifiedScene`, el shader ampliado de `deepGlow`, los 23 nuevos efectos AE, las guías Safe Margins y los botones de Align & Distribute están compilados, limpios y expuestos por MCP, pero falta captura visual / MP4 de prueba específica de esas funciones nuevas en pantalla.
+- **Diez shaders de Deathcore pendientes:** `ascii_art`, `bend_it`, `color_wheels`, `mesh_warp`, `uv_warp`, `ripple`, `time_warp`, `time_difference`, `saber` y `pro_fx` (requieren kernels Metal/CPU propios).
+- **Suite de pruebas:** viven en el repo `scripts/transitions-bank.sh` y `scripts/effects-bank.sh`, pero no hay target `XCTest`; el `--selftest` sigue tras `MOGA_FULL_SELFTEST`.
+- **Tracker de un punto y planar:** estabilizador planar verificado en material real; el tracker de un punto sigue sin rotación/escala del objetivo ni recorte automático al estabilizar.
+- **El rebase con el upstream** está pendiente: `moga` va **40 commits por delante** y **18 por detrás** de `upstream/main`.
