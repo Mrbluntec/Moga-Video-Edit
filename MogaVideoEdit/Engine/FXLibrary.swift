@@ -30,7 +30,15 @@ enum FXLibrary {
     static let amountParam = FXParam(key: amountKey, label: "Amount", range: 0...100, def: 100, unit: .percent, symbol: "circle.lefthalf.striped.horizontal")
 
     static func def(_ kind: String) -> FXDef? { byKind[kind] }
-    private static let byKind: [String: FXDef] = Dictionary(uniqueKeysWithValues: all.map { ($0.kind, $0) })
+    /// MOGA: el catálogo por tipo. Se arma a mano y no con `Dictionary(uniqueKeysWithValues:)`: esa
+    /// inicialización peta (EXC_BREAKPOINT) si hay dos efectos con el mismo tipo, y un duplicado
+    /// mataba la app al abrir el panel de efectos (pasó el 2026-12-05: tres caídas seguidas).
+    /// Aquí se queda el primero y no se cae nadie.
+    private static let byKind: [String: FXDef] = {
+        var d: [String: FXDef] = [:]
+        for f in all where d[f.kind] == nil { d[f.kind] = f }
+        return d
+    }()
 
     static func newInstance(_ kind: String) -> FXInstance? {
         guard let d = def(kind) else { return nil }

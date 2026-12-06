@@ -671,7 +671,9 @@ struct InspectorView: View {
             let rows = d.params + [FXLibrary.amountParam]
             let labelWidth = CGFloat(min(110, max(52, Double(rows.map { $0.label.count }.max() ?? 6) * 6.4 + 8)))
             let menu = SectionMenu(
-                reset: { fxEdit(ids, kind: kind, live: false) { $0.values = Dictionary(uniqueKeysWithValues: d.params.map { ($0.key, $0.def) }) } },
+                // MOGA: sin `Dictionary(uniqueKeysWithValues:)`: con dos controles del mismo nombre
+                // esa inicialización peta y se cae la app (como pasó con el catálogo de efectos).
+                reset: { fxEdit(ids, kind: kind, live: false) { $0.values = Dictionary(d.params.map { ($0.key, $0.def) }, uniquingKeysWith: { _, nuevo in nuevo }) } },
                 resettable: true,
                 remove: { effect(ids) { c in
                     let gone = (c.fx ?? []).filter { $0.kind == kind }
