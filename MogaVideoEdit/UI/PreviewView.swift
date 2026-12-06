@@ -188,10 +188,10 @@ struct PreviewView: View {
                     if let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
                         TrackTargetHandle(model: model, clip: c, track: t, w: w, h: h)
                     }
-                    // MOGA: gizmo interactivo de ejes 3D (X rojo, Y verde, Z azul) estilo After Effects en el centro
-                    // de cualquier capa 3D, modelo 3D, luz o cámara seleccionada.
+                    // MOGA: gizmo interactivo estilo After Effects en el centro de la capa seleccionada:
+                    // X (rojo) e Y (verde) en toda capa 2D/texto/objeto; + Z (azul) cuando es capa 3D, modelo 3D, luz o cámara.
                     if let c = clip, !model.isPlaying, source.current == nil, !model.penToolActive,
-                       (c.kind == .model3D || c.layer3D?.is3D == true || c.kind == .light || (c.kind == .camera && model.viewport3DView != .active)) {
+                       (c.isTransformable || c.kind == .text || c.kind == .light || (c.kind == .camera && model.viewport3DView != .active)) {
                         Axis3DGizmoOverlay(model: model, clip: c, w: w, h: h)
                     }
                     // MOGA: HUD de cámara de inspección 3D cuando no está en Active Camera.
@@ -1191,11 +1191,29 @@ private struct Axis3DGizmoOverlay: View {
         let _ = clock.frame
         let t = model.playhead
         let currentClip = model.project.clip(clip.id) ?? clip
+        let is3DObject = currentClip.kind == .model3D || currentClip.layer3D?.is3D == true || currentClip.kind == .light || currentClip.kind == .camera
         let seqW = max(1, Double(model.project.width))
         let seqH = max(1, Double(model.project.height))
         let halfW = seqW / 2, halfH = seqH / 2
-        let cam = activeCamera(at: t)
-        let world = worldMatrix(for: currentClip, at: t, halfW: halfW, halfH: halfH)
+        let cam = is3DObject ? activeCamera(at: t) : Camera3DData(enabled: false)
+        let world: Transform3D.Mat4 = {
+            if is3DObject {
+                return worldMatrix(for: currentClip, at: t, halfW: halfW, halfH: halfH)
+            }
+            let u = currentClip.animLocal(t)
+            let tf: ClipTransform = {
+                if currentClip.kind == .text {
+                    var t0 = ClipTransform()
+                    t0.x = currentClip.animValue(AnimProp.x.rawValue, base: currentClip.text.x - 0.5, at: t)
+                    t0.y = currentClip.animValue(AnimProp.y.rawValue, base: currentClip.text.y - 0.5, at: t)
+                    t0.scale = currentClip.animValue(AnimProp.scale.rawValue, base: 1, at: t)
+                    return t0
+                }
+                return layerFraming(currentClip.transform, currentClip.anim, at: u) ?? ClipTransform()
+            }()
+            let turn = layerRotation(currentClip.anim, at: u)
+            return Transform3D.localMatrix(layer3D: nil, tf: tf, turn: turn, halfW: halfW, halfH: halfH, flat: true)
+        }()
         let axisWorldLen = max(140.0, min(seqW, seqH) * 0.16)
 
         let pO = Transform3D.multiplyPoint(world, 0, 0, 0)
@@ -1207,7 +1225,7 @@ private struct Axis3DGizmoOverlay: View {
             let origin = CGPoint(x: nO.x * w, y: nO.y * h)
             let rawX = Transform3D.projectWorldPoint(pX, halfW: halfW, halfH: halfH, cam: cam).map { CGPoint(x: $0.x * w, y: $0.y * h) }
             let rawY = Transform3D.projectWorldPoint(pY, halfW: halfW, halfH: halfH, cam: cam).map { CGPoint(x: $0.x * w, y: $0.y * h) }
-            let rawZ = Transform3D.projectWorldPoint(pZ, halfW: halfW, halfH: halfH, cam: cam).map { CGPoint(x: $0.x * w, y: $0.y * h) }
+            let rawZ = is3DObject ? Transform3D.projectWorldPoint(pZ, halfW: halfW, halfH: halfH, cam: cam).map { CGPoint(x: $0.x * w, y: $0.y * h) } : nil
 
             let tipX = clampedTip(from: origin, to: rawX ?? CGPoint(x: origin.x + 62, y: origin.y), fallback: CGPoint(x: 62, y: 0))
             let tipY = clampedTip(from: origin, to: rawY ?? CGPoint(x: origin.x, y: origin.y + 62), fallback: CGPoint(x: 0, y: 62))
@@ -1215,7 +1233,9 @@ private struct Axis3DGizmoOverlay: View {
 
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
-                    drawAxis(in: &ctx, from: origin, to: tipZ, axis: .z)
+                    if is3DObject {
+                        drawAxis(in: &ctx, from: origin, to: tipZ, axis: .z)
+                    }
                     drawAxis(in: &ctx, from: origin, to: tipY, axis: .y)
                     drawAxis(in: &ctx, from: origin, to: tipX, axis: .x)
 
@@ -1226,7 +1246,9 @@ private struct Axis3DGizmoOverlay: View {
                 }
                 .allowsHitTesting(false)
 
-                axisHandle(axis: .z, origin: origin, tip: tipZ, clip: currentClip, seqW: seqW, seqH: seqH)
+                if is3DObject {
+                    axisHandle(axis: .z, origin: origin, tip: tipZ, clip: currentClip, seqW: seqW, seqH: seqH)
+                }
                 axisHandle(axis: .y, origin: origin, tip: tipY, clip: currentClip, seqW: seqW, seqH: seqH)
                 axisHandle(axis: .x, origin: origin, tip: tipX, clip: currentClip, seqW: seqW, seqH: seqH)
 
