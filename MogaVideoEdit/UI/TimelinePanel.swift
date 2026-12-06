@@ -512,16 +512,21 @@ struct TrackHeaders: View {
     @ObservedObject var view: TimelineViewState
 
     var body: some View {
-        let layout = TimelineLayout(project: model.project, rowHeight: view.rowHeight)
+        let layout = TimelineLayout(project: model.project, rowHeight: view.rowHeight, expanded: view.expandedTracks)
         let ruler = TimelineLayout.ruler
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 ForEach(layout.rows, id: \.track.id) { row in
-                    TrackHeader(model: model, track: row.track,
+                    TrackHeader(model: model, view: view, track: row.track,
                                 label: (row.track.kind == .video ? "V" : "A") + "\(row.index + 1)",
                                 canDelete: model.project.tracks(row.track.kind).count > 1)
                         .frame(width: TimelineLayout.headerWidth, height: row.height)
                         .offset(y: ruler + row.y - view.scrollY)
+                }
+                ForEach(layout.propRows) { propRow in
+                    TrackPropRowHeader(model: model, row: propRow)
+                        .frame(width: TimelineLayout.headerWidth, height: propRow.height)
+                        .offset(y: ruler + propRow.y - view.scrollY)
                 }
                 if let cy = layout.captionY, let track = model.project.captions {
                     CaptionHeader(model: model, track: track)
@@ -538,7 +543,7 @@ struct TrackHeaders: View {
                 // MOGA: Cabecera de columnas estilo After Effects alineada con el ruler.
                 HStack(spacing: 0) {
                     Text("LAYER")
-                        .frame(width: 58, alignment: .leading)
+                        .frame(width: 66, alignment: .leading)
                     Text("SW")
                         .frame(width: 48, alignment: .center)
                     Text("3D")
@@ -627,6 +632,7 @@ struct AddTrackButton: View {
 
 struct TrackHeader: View {
     @ObservedObject var model: EditorModel
+    @ObservedObject var view: TimelineViewState
     let track: Track
     let label: String
     let canDelete: Bool
@@ -670,8 +676,28 @@ struct TrackHeader: View {
         let rep = representativeClip
         let trackClips = model.project.clips.filter { $0.trackID == track.id }
         let is3D = rep.map { $0.kind == .model3D || $0.kind == .camera || $0.kind == .light || $0.layer3D?.is3D == true } ?? false
+        let expanded = view.expandedTracks.contains(track.id)
+        let hasAnyKeys = trackClips.contains { $0.anim?.isEmpty == false }
 
         HStack(spacing: 4) {
+            // AE Disclosure Chevron (despliega Transformación + Keyframes)
+            if track.kind == .video {
+                Button {
+                    model.toggleTrackExpanded(track.id)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(expanded ? Theme.accent : (hasAnyKeys ? Theme.text : Theme.textDim))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .frame(width: 14, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(expanded ? "Collapse Transform & Keyframes" : "Expand Transform & Keyframes (After Effects)")
+            } else {
+                Spacer().frame(width: 14)
+            }
+
             // AE Layer Label color swatch
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(off ? labelSwatchColor.opacity(0.28) : labelSwatchColor)
@@ -1026,6 +1052,330 @@ struct GainPill: View {
             .filter { "0123456789.-".contains($0) }
         if let v = Double(cleaned) {
             onChange(min(12, max(-60, (v * 10).rounded() / 10)))
+            onEnd()
+        }
+        editing = false
+    }
+}
+
+// MARK: - After Effects Expandable Transform & Keyframe Sub-Row
+
+/// Sub-fila desplegable estilo After Effects para transformar propiedades y crear/navegar keyframes
+/// directamente desde las capas del timeline.
+private struct TrackPropRowHeader: View {
+    @ObservedObject var model: EditorModel
+    let row: TimelineLayout.PropRow
+
+    private var targetClip: Clip? {
+        let onTrack = model.project.clips.filter { $0.trackID == row.track.id }
+        if let sel = onTrack.first(where: { model.selection.contains($0.id) }) { return sel }
+        let t = model.playhead
+        if let atPlay = onTrack.first(where: { t >= $0.start && t <= $0.end }) { return atPlay }
+        return onTrack.first
+    }
+
+    private func readValue(of clip: Clip, at t: Double) -> Double {
+        let key = row.spec.key
+        if let prop = AnimProp(rawValue: key) {
+            return clip.animValue(key, base: clip.baseValue(prop, at: t), at: t)
+        }
+        if key.hasPrefix("cam."), let cam = clip.resolvedCamera(at: t) {
+            switch key {
+            case "cam.posX": return cam.posX
+            case "cam.posY": return cam.posY
+            case "cam.posZ": return cam.posZ
+            case "cam.fov":  return cam.fov
+            case "cam.rotX": return cam.rotX
+            case "cam.rotY": return cam.rotY
+            case "cam.rotZ": return cam.rotZ
+            default: return 0
+            }
+        }
+        if key.hasPrefix("light."), let light = clip.resolvedLight(at: t) {
+            switch key {
+            case "light.posX": return light.posX
+            case "light.posY": return light.posY
+            case "light.posZ": return light.posZ
+            case "light.intensity": return light.intensity
+            default: return 0
+            }
+        }
+        return 0
+    }
+
+    private func writeValue(_ raw: Double, to clipID: UUID, at t: Double, live: Bool) {
+        let key = row.spec.key
+        let v = raw.clamped(to: row.spec.range)
+        let apply: (inout Project) -> Void = { p in
+            guard let i = p.index(of: clipID) else { return }
+            if p.clips[i].hasTrack(key) {
+                p.clips[i].setKey(key, v, at: t)
+                return
+            }
+            if let prop = AnimProp(rawValue: key) {
+                switch prop {
+                case .x:
+                    if p.clips[i].kind == .text { p.clips[i].text.x = v + 0.5 }
+                    else {
+                        var tf = p.clips[i].transform ?? ClipTransform()
+                        tf.x = v
+                        p.clips[i].transform = tf
+                    }
+                case .y:
+                    if p.clips[i].kind == .text { p.clips[i].text.y = v + 0.5 }
+                    else {
+                        var tf = p.clips[i].transform ?? ClipTransform()
+                        tf.y = v
+                        p.clips[i].transform = tf
+                    }
+                case .scale:
+                    var tf = p.clips[i].transform ?? ClipTransform()
+                    tf.scale = v
+                    p.clips[i].transform = tf
+                case .posZ:
+                    var l = p.clips[i].layer3D ?? Layer3D(is3D: true)
+                    l.posZ = v
+                    p.clips[i].layer3D = l
+                case .rotX:
+                    var l = p.clips[i].layer3D ?? Layer3D(is3D: true)
+                    l.rotX = v
+                    p.clips[i].layer3D = l
+                case .rotY:
+                    var l = p.clips[i].layer3D ?? Layer3D(is3D: true)
+                    l.rotY = v
+                    p.clips[i].layer3D = l
+                case .rotation:
+                    var l = p.clips[i].layer3D ?? Layer3D()
+                    l.rotZ = v
+                    p.clips[i].layer3D = l
+                    p.clips[i].setKey(key, v, at: t)
+                case .opacity:
+                    p.clips[i].setKey(key, v, at: t)
+                default:
+                    p.clips[i].setKey(key, v, at: t)
+                }
+                return
+            }
+            if key.hasPrefix("cam."), var cam = p.clips[i].camera3D {
+                switch key {
+                case "cam.posX": cam.posX = v
+                case "cam.posY": cam.posY = v
+                case "cam.posZ": cam.posZ = v
+                case "cam.fov":  cam.fov = v
+                case "cam.rotX": cam.rotX = v
+                case "cam.rotY": cam.rotY = v
+                case "cam.rotZ": cam.rotZ = v
+                default: break
+                }
+                p.clips[i].camera3D = cam
+            } else if key.hasPrefix("light."), var light = p.clips[i].light3D {
+                switch key {
+                case "light.posX": light.posX = v
+                case "light.posY": light.posY = v
+                case "light.posZ": light.posZ = v
+                case "light.intensity": light.intensity = v
+                default: break
+                }
+                p.clips[i].light3D = light
+            }
+        }
+        if live {
+            model.live(autoCommit: false, apply)
+        } else {
+            model.mutate(apply)
+        }
+    }
+
+    var body: some View {
+        let clip = targetClip
+        let t = model.playhead
+        let key = row.spec.key
+        let hasTrack = clip?.hasTrack(key) ?? false
+        let onKey = clip?.hasKey(key, at: t) ?? false
+        let prevT = clip?.neighbourKey(key, from: t, forward: false)
+        let nextT = clip?.neighbourKey(key, from: t, forward: true)
+        let val = clip.map { readValue(of: $0, at: t) } ?? 0
+
+        HStack(spacing: 4) {
+            // AE tree guide indent
+            Rectangle()
+                .fill(Theme.ink.opacity(0.14))
+                .frame(width: 1)
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+
+            // Keyframe navigator < ◆ >
+            HStack(spacing: 1) {
+                Button {
+                    if let prevT { model.seek(to: prevT) }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(prevT != nil ? Theme.textDim : Theme.textFaint.opacity(0.28))
+                        .frame(width: 11, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(prevT == nil)
+                .help("Previous Keyframe")
+
+                Button {
+                    guard let clip else { return }
+                    model.mutate { p in
+                        guard let i = p.index(of: clip.id) else { return }
+                        p.clips[i].toggleKey(key, current: val, at: t)
+                    }
+                } label: {
+                    Image(systemName: onKey ? "diamond.fill" : "diamond")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(onKey ? Theme.accent : (hasTrack ? Color(hex: 0x22D3EE) : Theme.textFaint))
+                        .frame(width: 14, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(clip == nil)
+                .help(onKey ? "Remove Keyframe at Playhead" : "Add Keyframe at Playhead")
+
+                Button {
+                    if let nextT { model.seek(to: nextT) }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(nextT != nil ? Theme.textDim : Theme.textFaint.opacity(0.28))
+                        .frame(width: 11, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(nextT == nil)
+                .help("Next Keyframe")
+            }
+
+            // Stopwatch (AE animation toggle: on = add key / off = clear all keyframes)
+            Button {
+                guard let clip else { return }
+                model.mutate { p in
+                    guard let i = p.index(of: clip.id) else { return }
+                    if p.clips[i].hasTrack(key) {
+                        p.clips[i].clearTrack(key)
+                    } else {
+                        p.clips[i].setKey(key, val, at: t)
+                    }
+                }
+            } label: {
+                Image(systemName: hasTrack ? "stopwatch.fill" : "stopwatch")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(hasTrack ? Color(hex: 0x22D3EE) : Theme.textFaint)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(clip == nil)
+            .help(hasTrack ? "Disable Animation (Clear All Keyframes)" : "Enable Animation (Add Keyframe)")
+
+            // Property name
+            Text(row.spec.label)
+                .font(.system(size: 10, weight: hasTrack ? .semibold : .regular))
+                .foregroundStyle(clip == nil ? Theme.textFaint.opacity(0.45) : (hasTrack ? Theme.text : Theme.textDim))
+                .lineLimit(1)
+
+            Spacer(minLength: 2)
+
+            // Inline value scrubber
+            if let clip {
+                PropValueScrubber(
+                    value: val,
+                    spec: row.spec,
+                    accented: hasTrack,
+                    onChange: { newVal in writeValue(newVal, to: clip.id, at: t, live: true) },
+                    onEnd: { model.commitLive() }
+                )
+            } else {
+                Text("—")
+                    .font(Theme.mono(9.5))
+                    .foregroundStyle(Theme.textFaint.opacity(0.4))
+                    .frame(width: 58, alignment: .trailing)
+            }
+        }
+        .padding(.trailing, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: Theme.NS.lane))
+        .overlay(Hairline(), alignment: .bottom)
+    }
+}
+
+/// Control numérico estilo After Effects en la sub-fila de capa: arrastra horizontalmente o haz clic para escribir.
+private struct PropValueScrubber: View {
+    let value: Double
+    let spec: TimelineLayout.PropSpec
+    let accented: Bool
+    let onChange: (Double) -> Void
+    let onEnd: () -> Void
+
+    @State private var hovering = false
+    @State private var dragStartValue: Double?
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    private var formatted: String {
+        let shown = value * spec.scaleDisplay
+        if abs(shown) >= 100 || spec.unit == "px" {
+            return String(format: "%.0f%@", shown, spec.unit)
+        }
+        return String(format: "%.1f%@", shown, spec.unit)
+    }
+
+    var body: some View {
+        Group {
+            if editing {
+                TextField("", text: $draft)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .focused($focused)
+                    .onSubmit(commit)
+                    .onExitCommand { editing = false }
+                    .onChange(of: focused) { _, f in if !f, editing { commit() } }
+            } else {
+                Text(formatted)
+            }
+        }
+        .font(Theme.mono(9.5, .medium))
+        .foregroundStyle(editing ? Theme.text : (accented ? Color(hex: 0x22D3EE) : Theme.accent))
+        .frame(width: 60, height: 17, alignment: .trailing)
+        .padding(.horizontal, 5)
+        .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(hovering || dragStartValue != nil || editing ? Theme.hover : Theme.field.opacity(0.65)))
+        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .strokeBorder(editing ? Theme.accent : .clear, lineWidth: 1))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { g in
+                    guard !editing else { return }
+                    if dragStartValue == nil { dragStartValue = value }
+                    let next = (dragStartValue ?? value) + Double(g.translation.width) * spec.step
+                    onChange(next.clamped(to: spec.range))
+                }
+                .onEnded { _ in
+                    guard dragStartValue != nil else { return }
+                    dragStartValue = nil
+                    onEnd()
+                }
+        )
+        .simultaneousGesture(TapGesture().onEnded {
+            guard !editing else { return }
+            draft = String(format: "%.1f", value * spec.scaleDisplay)
+            editing = true
+            focused = true
+        })
+        .help("Drag sideways to scrub, or click to type")
+    }
+
+    private func commit() {
+        let cleaned = draft.replacingOccurrences(of: ",", with: ".").filter { "0123456789.-".contains($0) }
+        if let v = Double(cleaned) {
+            onChange((v / spec.scaleDisplay).clamped(to: spec.range))
             onEnd()
         }
         editing = false

@@ -740,6 +740,15 @@ final class TimelineCanvas: NSView {
             return
         }
 
+        // MOGA: clic/arrastre de diamantes de keyframe en sub-filas desplegadas (estilo After Effects).
+        if let hitKey = propRowKeyHit(at: p) {
+            model.selection = [hitKey.clip.id]
+            model.seek(to: hitKey.clip.start + hitKey.local)
+            drag = .keyDiamond(id: hitKey.clip.id, tracks: [hitKey.key], local: hitKey.local)
+            needsDisplay = true
+            return
+        }
+
         guard let h = hit(at: p) else {
             if !extend { model.selection = []; model.releaseCaptions() }
             drag = .marquee(origin: CGPoint(x: p.x + view.scrollX, y: p.y + view.scrollY), base: model.selection,
@@ -1601,7 +1610,7 @@ final class TimelineCanvas: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let project = model.project
-        layout = TimelineLayout(project: project, rowHeight: view.rowHeight)
+        layout = TimelineLayout(project: project, rowHeight: view.rowHeight, expanded: view.expandedTracks)
         let ruler = TimelineLayout.ruler
 
         Theme.NS.bg.setFill()
@@ -1615,6 +1624,9 @@ final class TimelineCanvas: NSView {
             (off ? Theme.NS.bg.blended(withFraction: 0.4, of: Theme.NS.lane)! : Theme.NS.lane).setFill()
             r.fill()
         }
+
+        // MOGA: sub-filas desplegadas de Transformación y diamantes de keyframes (estilo After Effects).
+        drawPropRows(ctx, project: project, ruler: ruler)
 
         // The caption track: its captions as blocks of their words.
         if let cy = layout.captionY {
@@ -2684,11 +2696,96 @@ extension TimelineCanvas {
 
     /// A clip's rectangle in window coordinates, laid out for `project`.
     func magicWindowRect(of c: Clip, in project: Project) -> NSRect? {
-        let layout = TimelineLayout(project: project, rowHeight: view.rowHeight)
+        let layout = TimelineLayout(project: project, rowHeight: view.rowHeight, expanded: view.expandedTracks)
         guard let band = layout.band(for: c.trackID) else { return nil }
         let r = CGRect(x: x(c.start), y: TimelineLayout.ruler + band.y - view.scrollY,
                        width: max(CGFloat(c.duration) * pps, 1), height: band.height)
         return convert(r, to: nil)
+    }
+
+    // MARK: - After Effects Property Sub-Rows (Canvas Keyframe Lanes)
+
+    private func drawPropRows(_ ctx: CGContext, project: Project, ruler: CGFloat) {
+        guard !layout.propRows.isEmpty else { return }
+        let playT = model.playhead
+        let laneFill = Theme.NS.bg.blended(withFraction: 0.65, of: Theme.NS.lane) ?? Theme.NS.bg
+        let lineStroke = Theme.NS.ink(0.08).cgColor
+        let spanColor = NSColor(hex: 0x22D3EE, alpha: 0.28).cgColor
+        let keyCyan = NSColor(hex: 0x22D3EE, alpha: 0.95).cgColor
+        let keyActive = Theme.NS.accent.cgColor
+        let keyStroke = NSColor(white: 0.05, alpha: 0.9).cgColor
+
+        for pr in layout.propRows {
+            let r = CGRect(x: 0, y: ruler + pr.y - view.scrollY, width: bounds.width, height: pr.height)
+            guard r.maxY > ruler, r.minY < bounds.height else { continue }
+
+            // Sub-lane background + subtle bottom hairline
+            laneFill.setFill()
+            r.fill()
+            ctx.setFillColor(lineStroke)
+            ctx.fill(CGRect(x: 0, y: r.maxY - 0.5, width: bounds.width, height: 0.5))
+
+            let midY = r.midY
+            let clipsOnTrack = project.clips.filter { $0.trackID == pr.track.id }
+            for clip in clipsOnTrack {
+                // Faint clip extent bar on the sub-row
+                let cx0 = x(clip.start), cx1 = x(clip.end)
+                if cx1 > 0, cx0 < bounds.width {
+                    ctx.setFillColor(Theme.NS.ink(0.035).cgColor)
+                    ctx.fill(CGRect(x: max(0, cx0), y: r.minY + 2, width: min(bounds.width, cx1) - max(0, cx0), height: r.height - 4))
+                }
+                guard let tr = clip.anim?.track(pr.spec.key), !tr.keys.isEmpty else { continue }
+
+                // Connecting animation span between first and last keyframe
+                if tr.keys.count >= 2, let first = tr.keys.first, let last = tr.keys.last {
+                    let sx0 = x(clip.start + first.t)
+                    let sx1 = x(clip.start + last.t)
+                    ctx.setFillColor(spanColor)
+                    ctx.fill(CGRect(x: sx0, y: midY - 1.25, width: max(1, sx1 - sx0), height: 2.5))
+                }
+
+                // Individual keyframe diamonds
+                for k in tr.keys {
+                    let absT = clip.start + k.t
+                    let kx = x(absT)
+                    guard kx >= -10, kx <= bounds.width + 10 else { continue }
+                    let atPlay = abs(absT - playT) < KeyTrack.sameTime
+                    let s: CGFloat = atPlay ? 5.2 : 4.4
+                    let d = CGMutablePath()
+                    d.move(to: CGPoint(x: kx, y: midY - s))
+                    d.addLine(to: CGPoint(x: kx + s, y: midY))
+                    d.addLine(to: CGPoint(x: kx, y: midY + s))
+                    d.addLine(to: CGPoint(x: kx - s, y: midY))
+                    d.closeSubpath()
+                    ctx.addPath(d)
+                    ctx.setFillColor(atPlay ? keyActive : keyCyan)
+                    ctx.fillPath()
+                    ctx.addPath(d)
+                    ctx.setStrokeColor(keyStroke)
+                    ctx.setLineWidth(1)
+                    ctx.strokePath()
+                }
+            }
+        }
+    }
+
+    private func propRowKeyHit(at p: CGPoint) -> (clip: Clip, key: String, local: Double)? {
+        guard !layout.propRows.isEmpty else { return nil }
+        let ruler = TimelineLayout.ruler
+        for pr in layout.propRows {
+            let y0 = ruler + pr.y - view.scrollY
+            guard p.y >= y0, p.y <= y0 + pr.height else { continue }
+            for clip in model.project.clips where clip.trackID == pr.track.id {
+                guard let tr = clip.anim?.track(pr.spec.key) else { continue }
+                for k in tr.keys {
+                    let kx = x(clip.start + k.t)
+                    if abs(p.x - kx) <= 8 {
+                        return (clip, pr.spec.key, k.t)
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     /// A time's x position in window coordinates.

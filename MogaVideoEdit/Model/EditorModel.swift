@@ -24,6 +24,8 @@ final class TimelineViewState: ObservableObject {
     @Published var rowHeight: CGFloat = 62
     @Published var viewWidth: CGFloat = 900
     @Published var viewHeight: CGFloat = 300
+    /// Pistas de vídeo con el árbol de Transformación/Keyframes desplegado (estilo After Effects).
+    @Published var expandedTracks: Set<UUID> = []
     /// Set until the timeline has reported its real size and the tracks have been centred in it.
     var needsInitialCentering = true
 
@@ -1558,6 +1560,7 @@ final class EditorModel: ObservableObject {
     var rowsContent: CGFloat {
         TimelineLayout.fixedHeight + TimelineLayout.captionSpace(project)
             + CGFloat(project.videoTracks.count + project.audioTracks.count) * (view.rowHeight + TimelineLayout.gap)
+            + TimelineLayout.extraHeight(project: project, expanded: view.expandedTracks)
     }
     var rowsVisible: CGFloat { max(40, view.viewHeight - TimelineLayout.ruler) }
 
@@ -1565,7 +1568,18 @@ final class EditorModel: ObservableObject {
     /// That gap is the vertical "home" of the timeline: the centre of the scroll bar.
     var rowsAbove: CGFloat {
         TimelineLayout.captionSpace(project) + TimelineLayout.zone
-            + CGFloat(project.videoTracks.count) * (view.rowHeight + TimelineLayout.gap) + TimelineLayout.divider / 2
+            + CGFloat(project.videoTracks.count) * (view.rowHeight + TimelineLayout.gap)
+            + TimelineLayout.extraHeight(project: project, expanded: view.expandedTracks)
+            + TimelineLayout.divider / 2
+    }
+
+    func toggleTrackExpanded(_ trackID: UUID) {
+        if view.expandedTracks.contains(trackID) {
+            view.expandedTracks.remove(trackID)
+        } else {
+            view.expandedTracks.insert(trackID)
+        }
+        clampView()
     }
 
     /// The vertical bar is a window onto a taller "world" whose middle is the video/audio gap, so a
@@ -1584,8 +1598,9 @@ final class EditorModel: ObservableObject {
     func rowWindow(rowHeight r: CGFloat) -> CGFloat {
         let tracks = CGFloat(project.videoTracks.count + project.audioTracks.count)
         let captions = TimelineLayout.captionSpace(project)
-        let above = captions + TimelineLayout.zone + CGFloat(project.videoTracks.count) * (r + TimelineLayout.gap) + TimelineLayout.divider / 2
-        let content = TimelineLayout.fixedHeight + captions + tracks * (r + TimelineLayout.gap)
+        let extra = TimelineLayout.extraHeight(project: project, expanded: view.expandedTracks)
+        let above = captions + TimelineLayout.zone + CGFloat(project.videoTracks.count) * (r + TimelineLayout.gap) + extra + TimelineLayout.divider / 2
+        let content = TimelineLayout.fixedHeight + captions + tracks * (r + TimelineLayout.gap) + extra
         let zoomed = rowsVisible * r / TimelineViewState.rowRange.lowerBound
         return rowsVisible / max(rowsVisible, zoomed, 2 * above, 2 * (content - above))
     }

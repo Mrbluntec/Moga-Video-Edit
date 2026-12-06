@@ -6,7 +6,8 @@ struct TimelineLayout {
     static let zone: CGFloat = 26
     static let gap: CGFloat = 1
     static let divider: CGFloat = 9
-    static let headerWidth: CGFloat = 264
+    static let headerWidth: CGFloat = 280
+    static let propRowHeight: CGFloat = 22
 
     struct Row {
         let track: Track
@@ -15,7 +16,26 @@ struct TimelineLayout {
         let height: CGFloat
     }
 
+    /// MOGA: sub-fila desplegable estilo After Effects (Transformación y Keyframes) bajo una capa de vídeo.
+    struct PropSpec {
+        let key: String
+        let label: String
+        let unit: String
+        let step: Double
+        let scaleDisplay: Double   // 100 for normalized 0..1 / scale, 1 for degrees/px
+        let range: ClosedRange<Double>
+    }
+
+    struct PropRow: Identifiable {
+        let id: String
+        let track: Track
+        let spec: PropSpec
+        let y: CGFloat
+        let height: CGFloat
+    }
+
     private(set) var rows: [Row] = []
+    private(set) var propRows: [PropRow] = []
     /// The caption track's row, at the top, when the sequence has one.
     private(set) var captionY: CGFloat?
     private(set) var videoZoneY: CGFloat = 0
@@ -30,7 +50,58 @@ struct TimelineLayout {
     /// Height the caption track takes above the video tracks (none without one).
     static func captionSpace(_ project: Project) -> CGFloat { project.captions == nil ? 0 : captionRow + gap }
 
-    init(project: Project, rowHeight: CGFloat) {
+    /// Propiedades de transformación desplegables para una pista de vídeo (2D, 3D, Cámara o Luz).
+    static func propSpecs(for track: Track, in project: Project) -> [PropSpec] {
+        guard track.kind == .video else { return [] }
+        let clips = project.clips.filter { $0.trackID == track.id }
+        if clips.contains(where: { $0.kind == .camera }) {
+            return [
+                PropSpec(key: "cam.posX", label: "Position X", unit: "px", step: 2, scaleDisplay: 1, range: -4000...4000),
+                PropSpec(key: "cam.posY", label: "Position Y", unit: "px", step: 2, scaleDisplay: 1, range: -4000...4000),
+                PropSpec(key: "cam.posZ", label: "Position Z", unit: "px", step: 4, scaleDisplay: 1, range: -6000...6000),
+                PropSpec(key: "cam.fov",  label: "Zoom / FOV", unit: "°",  step: 0.5, scaleDisplay: 1, range: 10...120),
+                PropSpec(key: "cam.rotX", label: "Rotation X", unit: "°",  step: 0.5, scaleDisplay: 1, range: -360...360),
+                PropSpec(key: "cam.rotY", label: "Rotation Y", unit: "°",  step: 0.5, scaleDisplay: 1, range: -360...360),
+                PropSpec(key: "cam.rotZ", label: "Rotation Z", unit: "°",  step: 0.5, scaleDisplay: 1, range: -360...360),
+            ]
+        }
+        if clips.contains(where: { $0.kind == .light }) {
+            return [
+                PropSpec(key: "light.posX",      label: "Position X", unit: "px", step: 2, scaleDisplay: 1, range: -4000...4000),
+                PropSpec(key: "light.posY",      label: "Position Y", unit: "px", step: 2, scaleDisplay: 1, range: -4000...4000),
+                PropSpec(key: "light.posZ",      label: "Position Z", unit: "px", step: 4, scaleDisplay: 1, range: -6000...6000),
+                PropSpec(key: "light.intensity", label: "Intensity",  unit: "%",  step: 0.02, scaleDisplay: 100, range: 0...5),
+            ]
+        }
+        let is3D = clips.contains { $0.kind == .model3D || $0.layer3D?.is3D == true }
+        var specs: [PropSpec] = [
+            PropSpec(key: AnimProp.x.rawValue,        label: "Position X", unit: "%", step: 0.005, scaleDisplay: 100, range: -2...2),
+            PropSpec(key: AnimProp.y.rawValue,        label: "Position Y", unit: "%", step: 0.005, scaleDisplay: 100, range: -2...2),
+        ]
+        if is3D {
+            specs.append(PropSpec(key: AnimProp.posZ.rawValue, label: "Position Z", unit: "px", step: 3, scaleDisplay: 1, range: -3000...3000))
+        }
+        specs.append(PropSpec(key: AnimProp.scale.rawValue, label: "Scale", unit: "%", step: 0.01, scaleDisplay: 100, range: 0.05...8))
+        if is3D {
+            specs.append(PropSpec(key: AnimProp.rotX.rawValue, label: "Orientation X", unit: "°", step: 0.5, scaleDisplay: 1, range: -720...720))
+            specs.append(PropSpec(key: AnimProp.rotY.rawValue, label: "Orientation Y", unit: "°", step: 0.5, scaleDisplay: 1, range: -720...720))
+        }
+        specs.append(PropSpec(key: AnimProp.rotation.rawValue, label: is3D ? "Rotation Z" : "Rotation", unit: "°", step: 0.5, scaleDisplay: 1, range: -1080...1080))
+        specs.append(PropSpec(key: AnimProp.opacity.rawValue,  label: "Opacity",  unit: "%", step: 0.01, scaleDisplay: 100, range: 0...1))
+        return specs
+    }
+
+    /// Altura adicional que ocupan las capas desplegadas (para scroll vertical sincronizado).
+    static func extraHeight(project: Project, expanded: Set<UUID>) -> CGFloat {
+        guard !expanded.isEmpty else { return 0 }
+        var total: CGFloat = 0
+        for t in project.videoTracks where expanded.contains(t.id) {
+            total += CGFloat(propSpecs(for: t, in: project).count) * (propRowHeight + gap)
+        }
+        return total
+    }
+
+    init(project: Project, rowHeight: CGFloat, expanded: Set<UUID> = []) {
         var y: CGFloat = 0
         if project.captions != nil {
             captionY = y
@@ -41,6 +112,18 @@ struct TimelineLayout {
         for (i, t) in project.videoTracks.enumerated().reversed() {
             rows.append(Row(track: t, index: i, y: y, height: rowHeight))
             y += rowHeight + Self.gap
+            if expanded.contains(t.id) {
+                for spec in Self.propSpecs(for: t, in: project) {
+                    propRows.append(PropRow(
+                        id: "\(t.id.uuidString):\(spec.key)",
+                        track: t,
+                        spec: spec,
+                        y: y,
+                        height: Self.propRowHeight
+                    ))
+                    y += Self.propRowHeight + Self.gap
+                }
+            }
         }
         dividerY = y
         y += Self.divider
