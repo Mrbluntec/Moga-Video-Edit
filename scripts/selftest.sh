@@ -21,10 +21,12 @@ mkdir -p "$MEDIA" "$OUT"
 # pruebas de aislamiento de voz y de idioma fallan (no es un fallo del motor, es el material).
 if ! ls "$MEDIA"/*.mp4 >/dev/null 2>&1; then
   echo "▸ haciendo material de prueba en $MEDIA"
-  for n in a_clip c_clip d_clip e_clip air freeze; do
-    ffmpeg -y -v error -f lavfi -i "testsrc2=s=640x360:d=4:r=30" -f lavfi -i "sine=frequency=300:duration=4" \
+  for n in a_clip c_clip e_clip air freeze; do
+    ffmpeg -y -v error -f lavfi -i "testsrc2=s=640x360:d=5:r=30" -f lavfi -i "sine=frequency=300:duration=5" \
       -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$MEDIA/$n.mp4" 2>/dev/null
   done
+  ffmpeg -y -v error -f lavfi -i "testsrc2=s=640x360:d=3:r=30" -f lavfi -i "sine=frequency=300:duration=3" \
+    -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$MEDIA/d_clip.mp4" 2>/dev/null
   ffmpeg -y -v error -f lavfi -i "testsrc2=s=640x360:d=3:r=30" -c:v libx264 -pix_fmt yuv420p "$MEDIA/clip.mov" 2>/dev/null
   for w in b_tone ducked crossfade edit enhance_off enhance_on f_speech g_speech_long; do
     ffmpeg -y -v error -f lavfi -i "sine=frequency=440:duration=3" "$MEDIA/$w.wav" 2>/dev/null
@@ -36,7 +38,7 @@ cd "$ROOT"
 xcodebuild -project MogaVideoEdit.xcodeproj -scheme MogaVideoEdit -configuration Debug \
   -derivedDataPath "$BUILD" \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG MOGA_FULL_SELFTEST" \
-  OTHER_SWIFT_FLAGS="$(inherited) -Xfrontend -solver-expression-time-threshold=600000" \
+  OTHER_SWIFT_FLAGS="\$(inherited) -Xfrontend -solver-expression-time-threshold=600000" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="-" \
   build > "$BUILD.log" 2>&1 || { tail -25 "$BUILD.log"; exit 1; }
 
