@@ -19,13 +19,7 @@ enum MCPTools {
     look_at_media shows you a clip or photo, and get_frame shows you the cut; search_media finds shots by what they \
     show or what's said. After looking at a clip, save what you saw with note_media; list_media gives those notes \
     back next time, so trust a clip's notes and look again only for an exact frame. Each edit is shown to the person with your own cursor and can be undone with history. \
-    auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
-    loudness target). Names have to be exact: list_effects, list_shapes, list_text_presets, list_particles, \
-    list_transitions, list_stylize and list_blend_modes say which effects, shapes, title animations, particles, \
-    transitions, stylize looks and blend modes exist, so read them before naming one. get_ui and set_ui show and drive \
-    the window (which panel is on the left, what's selected); there are tools for the projects (new_project, \
-    open_project, save_project_as, list_projects, close_project, clear_recents), the settings (get_settings, set_settings) and Magic \
-    (magic).
+    auto_edit builds a whole cut on its own, and export delivers it to any format/codec (MP4, MOV, MKV, WebM, GIF, APNG, PNG/OpenEXR sequence, ProRes 4444/XQ, DNxHR, QT Animation RLE, CineForm, UtVideo, FFV1, VP9, AV1 with alpha, WAV/M4A/MP3/FLAC/FCPXML). Names have to be exact: list_effects (58 GPU FX with params), list_shapes, list_text_presets, list_particles, list_transitions, list_stylize, list_blend_modes and list_export_formats list every valid name. For After Effects-style 3D, use add_camera_layer, add_light_layer, add_null_3d, set_camera, set_light, set_parent and set_transform (is_3d, pos_z, rot_x/y, extrusion_depth, material options). Use set_keyframes to animate ANY property on any clip, align_clips / distribute_clips for layout, and get_ui / set_ui for panels, workspace presets, safe margins, 3D viewport views and Pen Tool; plus project tools (new_project, open_project, save_project_as, package_project, list_projects, close_project, clear_recents), settings (get_settings, set_settings) and Magic (magic).
     """
 
     static func failure(_ message: String) -> [String: Any] {
@@ -1031,12 +1025,14 @@ enum MCPTools {
 extension MCPTools {
     static var moreDefinitions: [[String: Any]] {
         [
-            tool("export", "Export", "Exports the cut to a file, in the background (export_status says how it's going, or set wait). Saved in the folder the person last exported to (else beside the project, else Movies); never over an existing file. Not available while making a Magic edit.",
+            tool("export", "Export", "Exports the cut to a file or image sequence, in the background (export_status says how it's going, or set wait). Saved in the folder the person last exported to (else beside the project, else Movies); never over an existing file. Not available while making a Magic edit.",
                  ["name": str("File name, without extension (default: the project's)."),
-                  "format": ["type": "string", "enum": ["video", "audio"], "description": "An MP4, or a WAV of the sound (default video)."],
+                  "format": ["type": "string", "enum": ["mp4", "mov", "mkv", "webm", "gif", "apng", "png_sequence", "exr_sequence", "wav", "m4a", "mp3", "flac", "fcpxml", "video", "audio"], "description": "Output format/container (default mp4)."],
                   "shape": ["type": "string", "enum": ["original", "vertical", "square", "portrait"], "description": "original is the sequence's own shape; vertical 9:16, square 1:1 and portrait 4:5 crop it."],
                   "height": ["type": "integer", "description": "Output height in pixels (for vertical, square and portrait: the short side), e.g. 720, 1080, 2160. Default: the sequence's."],
-                  "codec": ["type": "string", "enum": ["h264", "hevc"]], "quality": ["type": "string", "enum": ["high", "web"]],
+                  "codec": ["type": "string", "enum": ["h264", "hevc", "hevc_alpha", "prores4444", "prores4444xq", "prores422hq", "prores422", "prores422lt", "prores422proxy", "dnxhr_hqx", "dnxhr_hq", "dnxhr_sq", "qtrle", "cineform", "utvideo", "ffv1", "vp9", "av1"], "description": "Video codec (must match the chosen container; see list_export_formats)."],
+                  "alpha": ["type": "boolean", "description": "Export with transparent background & alpha channel when supported (ProRes 4444/XQ, HEVC Alpha, QT Animation RLE, CineForm, UtVideo, FFV1, VP9, GIF, APNG, PNG/EXR sequence)."],
+                  "quality": ["type": "string", "enum": ["high", "web"]],
                   "include_audio": ["type": "boolean", "description": "Default true."],
                   "loudness": num("Target loudness in LUFS: -14 for YouTube and social, -16 for podcasts, -23 for broadcast. Peaks are limited to −1 dBTP, as Premiere does; the result says the loudness reached. Leave out to keep the levels."),
                   "range_only": ["type": "boolean", "description": "Just the in/out range (see set_in_out)."],
@@ -1092,22 +1088,34 @@ extension MCPTools {
                   "y_seconds": num("Duration of the Y move in seconds."),
                   "y_start": num("Seconds into the clip when the Y move starts."),
                   "y_smooth": ["type": "boolean", "description": "Eased Y move (default true), or false for constant-speed linear motion."],
-                  "is_3d": ["type": "boolean", "description": "Put the clip in 3D space. With the sequence's camera on (set_camera), it is then drawn in perspective."],
+                  "is_3d": ["type": "boolean", "description": "Put the clip in 3D space. With the sequence's camera or a 3D camera layer on, it is drawn in perspective."],
                   "pos_z": num("Depth in 3D, in pixels of the frame (0 is at the camera's plane, positive is farther)."),
                   "rot_x": num("Rotation around the horizontal axis, in degrees (tilting the top toward or away from the camera)."),
                   "rot_y": num("Rotation around the vertical axis, in degrees (turning the clip to one side)."),
                   "anchor_z": num("The pivot of the 3D rotation, in pixels of the frame."),
+                  "extrusion_depth": num("For 3D text layers: real 3D extrusion depth in pixels (0...160)."),
+                  "casts_shadows": ["type": "boolean", "description": "Whether this 3D layer casts shadows onto other 3D layers."],
+                  "accepts_lights": ["type": "boolean", "description": "Whether this 3D layer is shaded by 3D lights."],
+                  "mat_ambient": num("3D Material Ambient response (0...2, default 1)."),
+                  "mat_diffuse": num("3D Material Diffuse response (0...2, default 1)."),
+                  "mat_specular": num("3D Material Specular response (0...2, default 1)."),
+                  "mat_shininess": num("3D Material Shininess multiplier (0.1...3, default 1)."),
                   "reset": ["type": "boolean", "description": "Back to fitted and centred, with no zoom or position animation."]],
                  required: ["clip_id"]),
-            tool("set_camera", "Camera", "The sequence's 3D camera: where it is, where it looks, and how much it sees. With it on, a clip with 3D on (set_transform is_3d) is drawn in perspective.",
-                 ["enabled": ["type": "boolean", "description": "Turn the camera on (off: everything stays flat)."],
+            tool("set_camera", "Camera", "Configures the sequence's 3D camera, or an animatable 3D Camera layer on the timeline when clip_id is given.",
+                 ["clip_id": str("Optional: id of a .camera layer on the timeline. Omit to edit the sequence's global 3D camera."),
+                  "enabled": ["type": "boolean", "description": "Turn the camera on (off: everything stays flat)."],
+                  "two_node": ["type": "boolean", "description": "true = Two-Node camera (aims at Point of Interest); false = One-Node camera (free rotation)."],
+                  "lens_mm": num("36mm full-frame focal length preset in mm (e.g. 15, 24, 35, 50, 80, 135). Computes matching vertical FOV."),
+                  "auto_focus_poi": ["type": "boolean", "description": "Keep DoF focus distance locked to the Point of Interest."],
+                  "parent_id": str("Parent clip id (e.g. a Null 3D) or empty string to unparent."),
                   "pos_x": num("Camera position across, in pixels of the frame (0 is the centre)."),
-                  "pos_y": num("Camera position up, in pixels of the frame (0 is the centre)."),
+                  "pos_y": num("Camera position down, in pixels of the frame (0 is the centre)."),
                   "pos_z": num("Camera position in depth, in pixels (negative is in front of the frame; -1000 is the default)."),
                   "poi_x": num("The point it looks at, across (0 is the centre)."),
-                  "poi_y": num("The point it looks at, up (0 is the centre)."),
+                  "poi_y": num("The point it looks at, down (0 is the centre)."),
                   "poi_z": num("The point it looks at, in depth."),
-                  "rot_x": num("Rotation around the horizontal axis, in degrees (used when there is no point of interest)."),
+                  "rot_x": num("Rotation around the horizontal axis, in degrees."),
                   "rot_y": num("Rotation around the vertical axis, in degrees."),
                   "rot_z": num("Rotation around the axis pointing at the viewer, in degrees."),
                   "fov": num("Vertical field of view, in degrees (5...160; default 50)."),
@@ -1118,6 +1126,37 @@ extension MCPTools {
                   "iris_sides": ["type": "integer", "description": "The aperture's shape: 0 is a disc, 3 to 10 is a polygon with that many sides."],
                   "iris_rotation": num("The polygon's rotation, in degrees.")],
                  required: []),
+            tool("add_camera_layer", "Add 3D Camera layer", "Adds an After Effects-style animatable 3D Camera layer onto the timeline.",
+                 ["lens_mm": num("Focal length in mm (15, 24, 35, 50, 80, 135; default 50)."),
+                  "two_node": ["type": "boolean", "description": "Default true (Two-Node camera aiming at POI)."],
+                  "start": num("Timeline start seconds (default: playhead)."),
+                  "duration": num("Duration in seconds (default: sequence length or 5s).")],
+                 required: []),
+            tool("add_light_layer", "Add 3D Light layer", "Adds an After Effects-style animatable 3D Light layer (point, spot, directional or ambient) onto the timeline.",
+                 ["light_type": ["type": "string", "enum": ["point", "spot", "directional", "ambient"], "description": "Light type (default point)."],
+                  "color": str("Hex RGB color, e.g. #FFFFFF."),
+                  "intensity": num("Intensity in percent (0...500; default 100)."),
+                  "casts_shadows": ["type": "boolean", "description": "Whether this light casts shadows in the unified 3D scene."],
+                  "start": num("Timeline start seconds (default: playhead)."),
+                  "duration": num("Duration in seconds (default: sequence length or 5s).")],
+                 required: []),
+            tool("add_null_3d", "Add 3D Null Object", "Adds an invisible 3D Null Object layer on the timeline for parenting groups of layers, cameras or lights.",
+                 ["start": num("Timeline start seconds (default: playhead)."),
+                  "duration": num("Duration in seconds (default: sequence length or 5s).")],
+                 required: []),
+            tool("align_clips", "Align clips", "Aligns one or more clips inside the frame or Title Safe 80% area (After Effects / Premiere Align panel).",
+                 ["clip_ids": ["type": "array", "items": ["type": "string"], "description": "Clip ids to align."],
+                  "alignment": ["type": "string", "enum": ["left", "center_h", "right", "top", "center_v", "bottom", "center_frame"], "description": "Where to align each clip."],
+                  "to_safe_margin": ["type": "boolean", "description": "true aligns to the 80% Title Safe box; false (default) aligns to the full frame."]],
+                 required: ["clip_ids", "alignment"]),
+            tool("distribute_clips", "Distribute clips", "Evenly distributes 3 or more clips horizontally or vertically.",
+                 ["clip_ids": ["type": "array", "items": ["type": "string"], "description": "At least 3 clip ids to distribute."],
+                  "axis": ["type": "string", "enum": ["horizontal", "vertical"], "description": "Distribution axis."]],
+                 required: ["clip_ids", "axis"]),
+            tool("set_keyframes", "Set universal keyframes", "Adds, removes or clears keyframes on ANY animatable property of any clip (Transform, 3D, Material Options, Color, Mask, Vector Mask, Green Screen, Stylize, Drop Shadow, Camera 3D, Light 3D, or any FX parameter).",
+                 ["clip_id": str("The clip's id (video, photo, solid, title, 3D model, camera or light)."),
+                  "keyframes": ["type": "array", "items": ["type": "object"], "description": "List of {property, time, value, ease} (set), {property, time, remove: true} (remove one key) or {property, clear: true} (clear track). property can be any raw key: x, y, posZ, scale, rotX, rotY, rotation, opacity, exposure, contrast, saturation, color.temp, color.tint, 3d.extrusion, 3d.ambient, 3d.diffuse, 3d.specular, 3d.shininess, mask.corners, mask.feather, mask.shadow, mask.rotation, vmask.<idx>.feather|expansion|opacity|offsetX|offsetY, key.threshold, key.feather, stylize.vignette|grain|aberration|pixelate|glitch, shadow.opacity|blur|distance, cam.posX|posY|posZ|poiX|poiY|poiZ|rotX|rotY|rotZ|fov|dofFocus|dofAperture, light.posX|posY|posZ|intensity|ambient|specular|coneAngle|coneFeather|targetX|targetY|targetZ, or fx:<kind>.<param>."]],
+                 required: ["clip_id", "keyframes"]),
             tool("set_title_style", "Title style", "A title's words and look. Leave out what shouldn't change.",
                  ["clip_id": str("A title clip's id."), "text": str("The words."), "font": str("A font family installed on this Mac, or \"System\"."),
                   "size": num("Points, for a 1080-pixel-tall frame (12...600; default 110)."), "bold": ["type": "boolean"],
@@ -1163,15 +1202,29 @@ extension MCPTools {
                   "stabilize": ["type": "boolean", "description": "true (default): cancel the motion on the analysed clip. false: copy it onto clip_ids."],
                   "clip_ids": ["type": "array", "items": ["type": "string"], "description": "Clips to attach the movement to (when stabilize is false)."]],
                  required: ["clip_id"]),
-            tool("set_light", "Light", "The sequence's 3D light: where it is and how strongly it shines. It shades the 3D clips (a soft diffuse plus a specular highlight).",
-                 ["enabled": ["type": "boolean", "description": "Turn the light on (off: the 3D clips are drawn without shading)."],
+            tool("set_light", "Light", "Configures the sequence's 3D light, or an animatable 3D Light layer on the timeline when clip_id is given.",
+                 ["clip_id": str("Optional: id of a .light layer on the timeline. Omit to edit the sequence's global 3D light."),
+                  "enabled": ["type": "boolean", "description": "Turn the light on (off: the 3D clips are drawn without shading)."],
+                  "light_type": ["type": "string", "enum": ["point", "spot", "directional", "ambient"], "description": "After Effects light type."],
+                  "color": str("Hex RGB light color, e.g. #FFE4B5."),
                   "pos_x": num("Light position across, in pixels of the frame (0 is the centre)."),
-                  "pos_y": num("Light position up, in pixels of the frame (0 is the centre)."),
+                  "pos_y": num("Light position down, in pixels of the frame (0 is the centre)."),
                   "pos_z": num("Light position in depth, in pixels (negative is in front of the frame)."),
-                  "intensity": num("How strong the light is (0...200, default 100)."),
+                  "target_x": num("Spot/directional light point of interest X."),
+                  "target_y": num("Spot/directional light point of interest Y."),
+                  "target_z": num("Spot/directional light point of interest Z."),
+                  "intensity": num("How strong the light is in percent (0...500, default 100)."),
                   "ambient": num("The ambient light (0...100): the floor of the shading, so the dark side is not black."),
                   "specular": num("The specular highlight (0...200, default 25)."),
-                  "shininess": num("How tight the highlight is (1...256; higher is smaller and brighter).")],
+                  "shininess": num("How tight the highlight is (1...256; higher is smaller and brighter)."),
+                  "cone_angle": num("Spot light cone angle in degrees (5...175)."),
+                  "cone_feather": num("Spot light cone feather in percent (0...100)."),
+                  "falloff": ["type": "string", "enum": ["none", "smooth", "inverseSquare"], "description": "Distance attenuation mode."],
+                  "falloff_radius": num("Falloff radius in pixels."),
+                  "falloff_distance": num("Falloff distance in pixels."),
+                  "casts_shadows": ["type": "boolean", "description": "Enable cast shadows for this light."],
+                  "shadow_darkness": num("Shadow darkness in percent (0...100)."),
+                  "parent_id": str("Parent clip id (e.g. a Null 3D) or empty string to unparent.")],
                  required: []),
             tool("set_parent", "Set parent", "Parents a clip to another one: it inherits the other's transformation (where it is, how it scales, how it turns and how deep it is), measured in the parent's space. Like After Effects' Parent column. Leave parent_id out to take the parent away.",
                  ["clip_id": str("The child clip's id."),
@@ -1187,11 +1240,20 @@ extension MCPTools {
             tool("list_transitions", "List transitions", "The transitions set_transition takes: the kind (dissolve, dipToBlack, wipe, linearWipe or blinds) and what it's called.", readOnly: true),
             tool("list_stylize", "List stylize looks", "The stylize looks: the six one-click styles of the Effects panel (kind \"style\") and the presets that set several at once (kind \"preset\"), each with the values it sets — vignette, grain, chromatic_aberration, pixelate and glitch (0...100) and mirror (none, left or top). In set_effects the chromatic aberration is called chroma.", readOnly: true),
             tool("list_blend_modes", "List blend modes", "The blend modes set_effects blend takes: the kind (normal, darken, multiply…) and what it's called.", readOnly: true),
-            tool("get_ui", "Get the window", "What the window shows: which panel is on the left (media, effects, textShape or color), whether the library and the inspector are open, the theme, how times are shown, the selected clips, the playhead, the projects open in tabs and what Magic is doing.", readOnly: true),
-            tool("set_ui", "Set the window", "Changes what the window shows: which panel is on the left, whether the library and the inspector are open, which clips are selected and how times are shown. Leaves out what isn't given. Doesn't touch the project, so it isn't an undo step.",
+            tool("list_export_formats", "List export formats and codecs", "All export formats/containers, extensions, available video/audio codecs and alpha channel support for the export tool.", readOnly: true),
+            tool("get_ui", "Get the window", "What the window shows: panels, workspace preset, safe margins/guides, 3D viewport view, Pen Tool state, theme, selection, playhead, tabs and Magic status.", readOnly: true),
+            tool("set_ui", "Set the window", "Changes window state: left tab, workspace preset, safe margins/guides, 3D viewport camera view, Pen Tool, selection and time style. Doesn't touch the project.",
                  ["tab": str("The panel on the left: media, effects, textShape or color."),
                   "show_library": ["type": "boolean", "description": "Whether the media library is open."],
                   "show_inspector": ["type": "boolean", "description": "Whether the inspector is open."],
+                  "workspace_preset": str("Workspace layout preset: Editing, Motion / 3D, Color, Audio or Premiere Dual."),
+                  "show_safe_margins": ["type": "boolean", "description": "Toggle Action Safe 90% & Title Safe 80% guides."],
+                  "show_social_safe": ["type": "boolean", "description": "Toggle Social 9:16 Safe guide (Reels/TikTok/Shorts)."],
+                  "show_thirds_grid": ["type": "boolean", "description": "Toggle 3x3 Rule of Thirds grid."],
+                  "show_center_crosshair": ["type": "boolean", "description": "Toggle center crosshair."],
+                  "viewport_3d_view": str("3D viewport view: active, customOrbit, front, top, left or right."),
+                  "reset_3d_viewport": ["type": "boolean", "description": "Reset custom 3D orbit camera."],
+                  "pen_tool": ["type": "boolean", "description": "Toggle interactive Bézier Pen Tool (G)."],
                   "select": ["type": "array", "items": ["type": "string"], "description": "The ids of the clips to select (from get_project); an empty list selects nothing."],
                   "time_style": str("How times are shown: timecode or simple.")]),
             tool("new_project", "New project", "Starts an empty project in a new tab, next to the one in front. Not an undo step."),
@@ -1781,7 +1843,13 @@ extension MCPTools {
 
         case "set_transform":
             let c = try clipArg(args, p)
-            guard c.isTransformable else { throw MCPToolError(c.kind == .text ? "Titles are placed with set_title_style." : "Sound has no picture to move.") }
+            let has3DArgs = args["is_3d"] != nil || args["pos_z"] != nil || args["rot_x"] != nil || args["rot_y"] != nil ||
+                args["anchor_z"] != nil || args["extrusion_depth"] != nil || args["casts_shadows"] != nil ||
+                args["accepts_lights"] != nil || args["mat_ambient"] != nil || args["mat_diffuse"] != nil ||
+                args["mat_specular"] != nil || args["mat_shininess"] != nil
+            guard c.isTransformable || (c.kind == .text && has3DArgs) else {
+                throw MCPToolError(c.kind == .text ? "Titles are placed with set_title_style (or pass 3D/material arguments)." : "Sound has no picture to move.")
+            }
             var tf = args["reset"] as? Bool == true ? ClipTransform() : (c.transform ?? ClipTransform())
             if let s = double(args["scale"]) { tf.scale = s.clamped(to: ClipTransform.scaleRange) }
             if let x = double(args["x"]) { tf.x = x.clamped(to: -5...5) }
@@ -1907,8 +1975,18 @@ extension MCPTools {
             if let v = double(args["rot_x"]) { set3D.rotX = v.clamped(to: -180...180); cambia3D = true }
             if let v = double(args["rot_y"]) { set3D.rotY = v.clamped(to: -180...180); cambia3D = true }
             if let v = double(args["anchor_z"]) { set3D.anchorZ = v.clamped(to: -100000...100000); cambia3D = true }
+            if let v = double(args["extrusion_depth"]) { set3D.extrusionDepth = v.clamped(to: 0...160); set3D.is3D = true; cambia3D = true }
+            if let b = args["casts_shadows"] as? Bool { set3D.castsShadows = b; cambia3D = true }
+            if let b = args["accepts_lights"] as? Bool { set3D.acceptsLights = b; cambia3D = true }
+            if let v = double(args["mat_ambient"]) { set3D.matAmbient = v.clamped(to: 0...2); cambia3D = true }
+            if let v = double(args["mat_diffuse"]) { set3D.matDiffuse = v.clamped(to: 0...2); cambia3D = true }
+            if let v = double(args["mat_specular"]) { set3D.matSpecular = v.clamped(to: 0...2); cambia3D = true }
+            if let v = double(args["mat_shininess"]) { set3D.matShininess = v.clamped(to: 0.05...3); cambia3D = true }
             let tres = set3D
-            var edits: [MagicEdit] = [.change(c.id, "Transform") { q in if let i = q.index(of: c.id) { q.clips[i].transform = set.isIdentity ? nil : set } }]
+            var edits: [MagicEdit] = []
+            if c.isTransformable {
+                edits.append(.change(c.id, "Transform") { q in if let i = q.index(of: c.id) { q.clips[i].transform = set.isIdentity ? nil : set } })
+            }
             if cambia3D {
                 edits.append(.change(c.id, "3D") { q in
                     if let i = q.index(of: c.id) { q.clips[i].layer3D = tres.isNeutral ? nil : tres }
@@ -1923,8 +2001,22 @@ extension MCPTools {
             return json(clipsJSON([c.id], now()))
 
         case "set_camera":
-            var cam = p.camera3D ?? Camera3DData()
+            let targetClip: Clip? = if let cid = args["clip_id"] as? String, !cid.isEmpty {
+                try clipArg(args, p)
+            } else { nil }
+            if let tc = targetClip, tc.kind != .camera {
+                throw MCPToolError("clip_id \(tc.id.uuidString) is not a 3D camera layer.")
+            }
+            var cam = targetClip?.camera3D ?? p.camera3D ?? Camera3DData()
             if let b = args["enabled"] as? Bool { cam.enabled = b }
+            if let b = args["two_node"] as? Bool { cam.twoNode = b }
+            if let b = args["auto_focus_poi"] as? Bool { cam.autoFocusPOI = b }
+            if let mm = double(args["lens_mm"]) {
+                cam.fov = Camera3DData.fovY(forFocalLength: mm.clamped(to: 8...300), compWidth: Double(p.width), compHeight: Double(p.height))
+            }
+            if let pid = args["parent_id"] as? String {
+                cam.parentID = pid.isEmpty ? nil : UUID(uuidString: pid)
+            }
             if let v = double(args["pos_x"]) { cam.posX = v.clamped(to: -100000...100000) }
             if let v = double(args["pos_y"]) { cam.posY = v.clamped(to: -100000...100000) }
             if let v = double(args["pos_z"]) { cam.posZ = v.clamped(to: -100000...100000) }
@@ -1942,12 +2034,174 @@ extension MCPTools {
             if let v = args["iris_sides"] as? Int { cam.irisSides = min(max(v, 0), 10) }
             if let v = double(args["iris_rotation"]) { cam.irisRotation = v.clamped(to: -180...180) }
             let laCamara = cam
-            try await perform([.change(nil, "Camera") { q in q.camera3D = laCamara }], model, who, draft)
-            return json(["camera": ["enabled": laCamara.enabled, "pos": [laCamara.posX, laCamara.posY, laCamara.posZ],
+            if let tc = targetClip {
+                try await perform([.change(tc.id, "Camera Layer") { q in
+                    if let i = q.index(of: tc.id) { q.clips[i].camera3D = laCamara }
+                }], model, who, draft)
+            } else {
+                try await perform([.change(nil, "Camera") { q in q.camera3D = laCamara }], model, who, draft)
+            }
+            return json(["camera": ["clip_id": targetClip == nil ? NSNull() as Any : targetClip!.id.uuidString as Any,
+                                    "enabled": laCamara.enabled, "two_node": laCamara.effectiveTwoNode,
+                                    "auto_focus_poi": laCamara.effectiveAutoFocusPOI,
+                                    "pos": [laCamara.posX, laCamara.posY, laCamara.posZ],
                                     "poi": [laCamara.poiX, laCamara.poiY, laCamara.poiZ],
                                     "rotation": [laCamara.rotX, laCamara.rotY, laCamara.rotZ],
                                     "fov": laCamara.fov, "dof": laCamara.dofEnabled,
                                     "dof_focus": laCamara.dofFocus, "dof_aperture": laCamara.dofAperture, "dof_blur": laCamara.dofBlur]])
+
+        case "add_camera_layer":
+            let mm = double(args["lens_mm"]) ?? 50
+            let preset: Camera3DData.LensPreset = switch mm {
+            case ..<20: .mm15
+            case ..<30: .mm24
+            case ..<42: .mm35
+            case ..<65: .mm50
+            case ..<105: .mm80
+            default: .mm135
+            }
+            let id = model.addCameraLayer(preset: preset)
+            let start = double(args["start"])
+            let dur = double(args["duration"])
+            let twoNode = args["two_node"] as? Bool
+            if start != nil || dur != nil || twoNode != nil || double(args["lens_mm"]) != nil {
+                model.mutate { q in
+                    if let i = q.index(of: id) {
+                        if let start { q.clips[i].start = max(0, start) }
+                        if let dur { q.clips[i].duration = max(0.1, dur) }
+                        if let twoNode { q.clips[i].camera3D?.twoNode = twoNode }
+                        if let exact = double(args["lens_mm"]) {
+                            q.clips[i].camera3D?.fov = Camera3DData.fovY(forFocalLength: exact.clamped(to: 8...300), compWidth: Double(q.width), compHeight: Double(q.height))
+                        }
+                    }
+                }
+            }
+            return json(clipsJSON([id], now()))
+
+        case "add_light_layer":
+            let kindStr = (args["light_type"] as? String)?.lowercased() ?? "point"
+            let kind: Light3DData.LightKind = switch kindStr {
+            case "spot": .spot
+            case "directional", "parallel": .directional
+            case "ambient": .ambient
+            default: .point
+            }
+            let id = model.addLightLayer(kind: kind)
+            let col = try colorArg(args["color"])
+            let intensity = double(args["intensity"])
+            let shadows = args["casts_shadows"] as? Bool
+            let start = double(args["start"])
+            let dur = double(args["duration"])
+            if col != nil || intensity != nil || shadows != nil || start != nil || dur != nil {
+                model.mutate { q in
+                    if let i = q.index(of: id) {
+                        if let start { q.clips[i].start = max(0, start) }
+                        if let dur { q.clips[i].duration = max(0.1, dur) }
+                        if let col { q.clips[i].light3D?.color = col }
+                        if let intensity { q.clips[i].light3D?.intensity = (intensity / 100).clamped(to: 0...5) }
+                        if let shadows { q.clips[i].light3D?.castsShadows = shadows }
+                    }
+                }
+            }
+            return json(clipsJSON([id], now()))
+
+        case "add_null_3d":
+            let id = model.addNullObject3D()
+            let start = double(args["start"])
+            let dur = double(args["duration"])
+            if start != nil || dur != nil {
+                model.mutate { q in
+                    if let i = q.index(of: id) {
+                        if let start { q.clips[i].start = max(0, start) }
+                        if let dur { q.clips[i].duration = max(0.1, dur) }
+                    }
+                }
+            }
+            return json(clipsJSON([id], now()))
+
+        case "align_clips":
+            guard let raw = args["clip_ids"] as? [String], !raw.isEmpty else {
+                throw MCPToolError("clip_ids must be a non-empty array of clip ids.")
+            }
+            let ids = try raw.map { s -> UUID in
+                guard let id = UUID(uuidString: s), p.clip(id) != nil else { throw MCPToolError("No clip with id \(s).") }
+                return id
+            }
+            let aStr = (args["alignment"] as? String)?.lowercased() ?? ""
+            let align: EditorModel.ClipAlignment = switch aStr {
+            case "left": .left
+            case "center_h", "centerh": .centerH
+            case "right": .right
+            case "top": .top
+            case "center_v", "centerv": .centerV
+            case "bottom": .bottom
+            case "center_frame", "center", "centerboth": .centerBoth
+            default: throw MCPToolError("alignment is left, center_h, right, top, center_v, bottom or center_frame.")
+            }
+            let safe = args["to_safe_margin"] as? Bool
+            model.alignClips(ids, align, toSafeMargin: safe)
+            return json(clipsJSON(ids, now()))
+
+        case "distribute_clips":
+            guard let raw = args["clip_ids"] as? [String], raw.count >= 3 else {
+                throw MCPToolError("distribute_clips needs at least 3 clip_ids.")
+            }
+            let ids = try raw.map { s -> UUID in
+                guard let id = UUID(uuidString: s), p.clip(id) != nil else { throw MCPToolError("No clip with id \(s).") }
+                return id
+            }
+            let axisStr = (args["axis"] as? String)?.lowercased() ?? ""
+            let axis: EditorModel.ClipDistribution = switch axisStr {
+            case "horizontal", "h", "x": .horizontal
+            case "vertical", "v", "y": .vertical
+            default: throw MCPToolError("axis is horizontal or vertical.")
+            }
+            model.distributeClips(ids, axis)
+            return json(clipsJSON(ids, now()))
+
+        case "set_keyframes":
+            let c = try clipArg(args, p)
+            guard let list = args["keyframes"] as? [[String: Any]], !list.isEmpty else {
+                throw MCPToolError("keyframes must be a non-empty array of {property, time, value, ease} objects.")
+            }
+            var ops: [(key: String, time: Double?, value: Double?, ease: KeyEase?, remove: Bool, clear: Bool)] = []
+            for item in list {
+                guard let rawProp = item["property"] as? String, !rawProp.isEmpty else {
+                    throw MCPToolError("Each keyframe needs a property name.")
+                }
+                let resolvedKey: String = {
+                    if rawProp.hasPrefix("fx:") {
+                        let rest = String(rawProp.dropFirst(3))
+                        let parts = rest.split(separator: ".", maxSplits: 1).map(String.init)
+                        if parts.count == 2, let inst = (c.fx ?? []).first(where: { $0.kind == parts[0] }) {
+                            return ClipAnim.fxKey(inst.id, parts[1])
+                        }
+                    }
+                    return rawProp
+                }()
+                let clear = item["clear"] as? Bool == true
+                let remove = item["remove"] as? Bool == true
+                let t = double(item["time"])
+                let v = double(item["value"])
+                let ease = (item["ease"] as? String).flatMap(KeyEase.init(rawValue:))
+                if !clear && t == nil { throw MCPToolError("Keyframe for '\(rawProp)' needs time (timeline seconds).") }
+                if !clear && !remove && v == nil { throw MCPToolError("Keyframe for '\(rawProp)' needs value.") }
+                ops.append((resolvedKey, t, v, ease, remove, clear))
+            }
+            let capturedOps = ops
+            try await perform([.change(c.id, "Keyframes") { q in
+                guard let i = q.index(of: c.id) else { return }
+                for op in capturedOps {
+                    if op.clear {
+                        q.clips[i].clearTrack(op.key)
+                    } else if op.remove, let t = op.time {
+                        q.clips[i].removeKey(op.key, at: t)
+                    } else if let t = op.time, let v = op.value {
+                        q.clips[i].setKey(op.key, v, at: t, ease: op.ease)
+                    }
+                }
+            }], model, who, draft)
+            return json(clipsJSON([c.id], now()))
 
         case "set_title_style":
             let c = try clipArg(args, p)
@@ -2184,20 +2438,64 @@ extension MCPTools {
             return text(report)
 
         case "set_light":
-            var luz = p.light3D ?? Light3DData()
+            let targetClip: Clip? = if let cid = args["clip_id"] as? String, !cid.isEmpty {
+                try clipArg(args, p)
+            } else { nil }
+            if let tc = targetClip, tc.kind != .light {
+                throw MCPToolError("clip_id \(tc.id.uuidString) is not a 3D light layer.")
+            }
+            var luz = targetClip?.light3D ?? p.light3D ?? Light3DData()
             if let b = args["enabled"] as? Bool { luz.enabled = b }
+            if let lt = (args["light_type"] as? String)?.lowercased() {
+                luz.kind = switch lt {
+                case "spot": .spot
+                case "directional", "parallel": .directional
+                case "ambient": .ambient
+                default: .point
+                }
+            }
+            if let col = try colorArg(args["color"]) { luz.color = col }
             if let v = double(args["pos_x"]) { luz.posX = v.clamped(to: -100000...100000) }
             if let v = double(args["pos_y"]) { luz.posY = v.clamped(to: -100000...100000) }
             if let v = double(args["pos_z"]) { luz.posZ = v.clamped(to: -100000...100000) }
-            if let v = double(args["intensity"]) { luz.intensity = (v / 100).clamped(to: 0...2) }
+            if let v = double(args["target_x"]) { luz.targetX = v.clamped(to: -100000...100000) }
+            if let v = double(args["target_y"]) { luz.targetY = v.clamped(to: -100000...100000) }
+            if let v = double(args["target_z"]) { luz.targetZ = v.clamped(to: -100000...100000) }
+            if let v = double(args["intensity"]) { luz.intensity = (v / 100).clamped(to: 0...5) }
             if let v = double(args["ambient"]) { luz.ambient = (v / 100).clamped(to: 0...1) }
             if let v = double(args["specular"]) { luz.specular = (v / 100).clamped(to: 0...2) }
             if let v = double(args["shininess"]) { luz.shininess = v.clamped(to: 1...256) }
+            if let v = double(args["cone_angle"]) { luz.coneAngle = v.clamped(to: 5...175) }
+            if let v = double(args["cone_feather"]) { luz.coneFeather = v.clamped(to: 0...100) }
+            if let f = (args["falloff"] as? String)?.lowercased() {
+                luz.falloff = switch f {
+                case "smooth": .smooth
+                case "inversesquare", "inverse_square": .inverseSquareClamped
+                default: .none
+                }
+            }
+            if let v = double(args["falloff_radius"]) { luz.falloffRadius = max(1, v) }
+            if let v = double(args["falloff_distance"]) { luz.falloffDistance = max(1, v) }
+            if let b = args["casts_shadows"] as? Bool { luz.castsShadows = b }
+            if let v = double(args["shadow_darkness"]) { luz.shadowDarkness = (v / 100).clamped(to: 0...1) }
+            if let pid = args["parent_id"] as? String {
+                luz.parentID = pid.isEmpty ? nil : UUID(uuidString: pid)
+            }
             let laLuz = luz
-            try await perform([.change(nil, "Light") { q in q.light3D = laLuz }], model, who, draft)
-            return json(["light": ["enabled": laLuz.enabled, "pos": [laLuz.posX, laLuz.posY, laLuz.posZ],
+            if let tc = targetClip {
+                try await perform([.change(tc.id, "Light Layer") { q in
+                    if let i = q.index(of: tc.id) { q.clips[i].light3D = laLuz }
+                }], model, who, draft)
+            } else {
+                try await perform([.change(nil, "Light") { q in q.light3D = laLuz }], model, who, draft)
+            }
+            return json(["light": ["clip_id": targetClip == nil ? NSNull() as Any : targetClip!.id.uuidString as Any,
+                                   "enabled": laLuz.enabled, "kind": laLuz.effectiveKind.rawValue,
+                                   "color": hex(laLuz.effectiveColor),
+                                   "pos": [laLuz.posX, laLuz.posY, laLuz.posZ],
                                    "intensity": laLuz.intensity, "ambient": laLuz.ambient,
-                                   "specular": laLuz.specular, "shininess": laLuz.shininess]])
+                                   "specular": laLuz.specular, "shininess": laLuz.shininess,
+                                   "casts_shadows": laLuz.effectiveCastsShadows]])
 
         case "set_parent":
             let c = try clipArg(args, p)
@@ -2246,6 +2544,8 @@ extension MCPTools {
             return json(MCPCatalog.stylize())
         case "list_blend_modes":
             return json(MCPCatalog.blendModes())
+        case "list_export_formats":
+            return json(MCPCatalog.exportFormats())
 
         case "get_ui":
             return json(MCPApp.uiJSON(model))

@@ -20,6 +20,13 @@ enum MCPApp {
             "left_tab": layout.leftTab.rawValue,
             "show_library": layout.showLibrary,
             "show_inspector": layout.showInspector,
+            "workspace_preset": WorkspaceLayout.shared.activePreset.rawValue,
+            "show_safe_margins": model.showSafeMargins,
+            "show_social_safe": model.showSocialSafe,
+            "show_thirds_grid": model.showThirdsGrid,
+            "show_center_crosshair": model.showCenterCrosshair,
+            "viewport_3d_view": model.viewport3DView.rawValue,
+            "pen_tool": model.penToolActive,
             "theme": ThemeStore.shared.theme.rawValue,
             "time_style": ThemeStore.shared.timeStyle.rawValue,
             "selection": selection,
@@ -63,6 +70,38 @@ enum MCPApp {
                 throw MCPToolError("time_style is one of: \(TimeStyle.allCases.map(\.rawValue).joined(separator: ", ")).")
             }
             ThemeStore.shared.timeStyle = ts
+        }
+        if let b = args["show_safe_margins"] as? Bool { model.showSafeMargins = b }
+        if let b = args["show_social_safe"] as? Bool { model.showSocialSafe = b }
+        if let b = args["show_thirds_grid"] as? Bool { model.showThirdsGrid = b }
+        if let b = args["show_center_crosshair"] as? Bool { model.showCenterCrosshair = b }
+        if let b = args["pen_tool"] as? Bool { model.penToolActive = b }
+        if let v = args["viewport_3d_view"] as? String {
+            let key = v.lowercased().replacingOccurrences(of: " ", with: "")
+            let match: Viewport3DView? = switch key {
+            case "active", "activecamera", "activecam": .active
+            case "custom", "customorbit", "customview(orbit)", "3dorbit", "orbit": .customOrbit
+            case "front": .front
+            case "top": .top
+            case "left": .left
+            case "right": .right
+            default: Viewport3DView.allCases.first { $0.rawValue.lowercased() == v.lowercased() }
+            }
+            guard let match else {
+                throw MCPToolError("viewport_3d_view is one of: active, customOrbit, front, top, left, right.")
+            }
+            model.viewport3DView = match
+        }
+        if args["reset_3d_viewport"] as? Bool == true { model.reset3DViewport() }
+        if let wp = args["workspace_preset"] as? String {
+            let key = wp.lowercased().replacingOccurrences(of: " ", with: "")
+            guard let preset = WorkspacePreset.allCases.first(where: {
+                $0.rawValue.lowercased() == wp.lowercased() ||
+                $0.rawValue.lowercased().replacingOccurrences(of: " ", with: "") == key
+            }) else {
+                throw MCPToolError("workspace_preset is one of: \(WorkspacePreset.allCases.map(\.rawValue).joined(separator: ", ")).")
+            }
+            WorkspaceLayout.shared.apply(preset: preset)
         }
     }
 

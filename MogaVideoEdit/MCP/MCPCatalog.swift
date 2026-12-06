@@ -7,11 +7,39 @@ import Foundation
 enum MCPCatalog {
     // MARK: Effects
 
-    /// The effects set_effects takes, with the kind as the key the fx object asks for.
+    /// The effects set_effects takes, with the kind as the key the fx object asks for, including every parameter and range.
     static func effects() -> Any {
         ["effects": FXLibrary.all.map { d in
-            ["kind": d.kind, "name": d.name, "category": d.category.rawValue, "blurb": d.blurb] as [String: Any]
+            let params: [[String: Any]] = (d.params + [FXLibrary.amountParam]).map { p in
+                ["key": p.key, "label": p.label, "default": n(p.def),
+                 "min": n(p.range.lowerBound), "max": n(p.range.upperBound)] as [String: Any]
+            }
+            return ["kind": d.kind, "name": d.name, "category": d.category.rawValue,
+                    "blurb": d.blurb, "params": params] as [String: Any]
         }]
+    }
+
+    // MARK: Export formats & codecs
+
+    /// All export formats, extensions, available codecs and alpha channel support.
+    static func exportFormats() -> Any {
+        let formats: [[String: Any]] = ExportSettings.Format.allCases.map { f in
+            let codecs: [[String: Any]] = f.availableCodecs.map { c in
+                ["name": c.rawValue, "supports_alpha": c.supportsAlpha, "uses_quality": c.usesQuality] as [String: Any]
+            }
+            var sample = ExportSettings()
+            sample.selectFormat(f)
+            return [
+                "name": f.rawValue,
+                "extension": sample.fileExtension,
+                "is_video": f.isVideo,
+                "is_sequence": f.isSequence,
+                "is_audio_only": f.isAudioOnly,
+                "supports_alpha": sample.supportsAlpha || f.availableCodecs.contains(where: \.supportsAlpha),
+                "codecs": codecs,
+            ] as [String: Any]
+        }
+        return ["formats": formats]
     }
 
     // MARK: Shapes
