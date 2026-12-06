@@ -5,6 +5,8 @@ struct TimelinePanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            CompositionTabBar(model: model)
+            Hairline()
             TimelineToolbar(model: model)
             Hairline()
             HStack(spacing: 0) {
@@ -27,6 +29,125 @@ struct TimelinePanel: View {
             }
         }
         .background(Theme.bg)
+    }
+}
+
+// MARK: - Composition Tabs (After Effects)
+
+/// Barra de pestañas de composiciones en la parte superior del timeline (Main Comp + Pre-comps anidadas).
+struct CompositionTabBar: View {
+    @ObservedObject var model: EditorModel
+
+    var body: some View {
+        let comps = model.project.compositions ?? []
+        let activeID = model.project.activeCompID
+
+        HStack(spacing: 2) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    CompTabPill(
+                        title: "Main Comp",
+                        symbol: "film.stack",
+                        active: activeID == nil,
+                        accentColor: Theme.accent
+                    ) {
+                        model.openComposition(nil)
+                    }
+
+                    ForEach(comps) { comp in
+                        CompTabPill(
+                            title: comp.name,
+                            symbol: "square.stack.3d.up.fill",
+                            active: activeID == comp.id,
+                            accentColor: Color(hex: 0xF59E0B)
+                        ) {
+                            model.openComposition(comp.id)
+                        }
+                    }
+                }
+            }
+
+            Button {
+                _ = model.createComposition()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(Theme.textDim)
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field.opacity(0.6)))
+            }
+            .buttonStyle(.plain)
+            .help("New Composition")
+
+            Spacer(minLength: 4)
+
+            if activeID != nil {
+                Button {
+                    model.openComposition(nil)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.uturn.left")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Back to Main Comp")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(Capsule().fill(Theme.accent.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .help("Return to Main Composition")
+            }
+
+            Text("\(model.project.width)×\(model.project.height) · \(Int(model.project.fps.rounded())) fps")
+                .font(Theme.mono(9.5))
+                .foregroundStyle(Theme.textFaint)
+                .padding(.trailing, 4)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(Theme.bg)
+    }
+}
+
+private struct CompTabPill: View {
+    let title: String
+    let symbol: String
+    let active: Bool
+    let accentColor: Color
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(active ? accentColor : Theme.textFaint)
+                Text(title)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Theme.text : (hovering ? Theme.text : Theme.textDim))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(active ? Theme.panel : (hovering ? Theme.hover : .clear))
+            )
+            .overlay(alignment: .bottom) {
+                if active {
+                    Rectangle()
+                        .fill(accentColor)
+                        .frame(height: 2)
+                        .padding(.horizontal, 6)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -56,6 +177,10 @@ struct TimelineToolbar: View {
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.ink.opacity(0.08), lineWidth: 1))
 
             TextAction(title: "Split", help: "Split at Playhead (⌘K)") { model.splitAtPlayhead() }
+            TextAction(title: "Pre-comp", help: "Pre-compose Selected Layers (⌘⇧C)") {
+                _ = model.precomposeSelected()
+            }
+            .disabled(model.selection.isEmpty)
             TextAction(title: "Delete", help: "Delete (⌫)") { model.deleteSelected() }
                 .disabled(model.selection.isEmpty && model.mediaSelection.isEmpty && model.folderSelection.isEmpty)
 

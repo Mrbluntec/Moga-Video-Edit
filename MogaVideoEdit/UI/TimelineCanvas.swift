@@ -767,6 +767,11 @@ final class TimelineCanvas: NSView {
             model.commitLive()
             drag = .transitionEdge(into: h.clip.id, cut: h.clip.start, outward: p.x < x(h.clip.start) ? -1 : 1, dip: h.clip.transitionIn?.kind == .dipToBlack, base: model.project)
         case .body:
+            if event.clickCount == 2, let pid = h.clip.precompID {
+                drag = .none
+                model.openComposition(pid)
+                return
+            }
             if extend {
                 if model.selection.contains(h.clip.id) { model.selection.subtract(group) } else { model.selection.formUnion(group) }
                 return

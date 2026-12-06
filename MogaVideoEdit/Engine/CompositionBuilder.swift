@@ -226,6 +226,15 @@ enum CompositionBuilder {
                         hasher.combine(url.path)
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .model3D(url), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
                     case .solid:
+                        if let pid = clip.precompID, let sub = project.composition(pid),
+                           let subInst = Self.buildPrecompInstruction(sub, parentClip: clip, rootProject: project, media: media,
+                                                                      comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
+                                                                      requiredTracks: &requiredTracks, hasher: &hasher, depth: 1) {
+                            layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(subInst),
+                                                      cube: GradeBaker.cube(for: clip.grade), plan: plan,
+                                                      fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
+                            break
+                        }
                         let c = clip.color
                         // MOGA: un sólido con forma se dibuja como imagen (el relleno es su color).
                         if let sp = clip.particles {
@@ -555,6 +564,123 @@ enum CompositionBuilder {
             p.setVolumeRamp(fromStartVolume: v0, toEndVolume: v1, timeRange: CMTimeRange(start: t0, end: t1))
             t0 = t1
         }
+    }
+
+    /// MOGA: construye recursivamente la `TimelineInstruction` de una Precomposición anidada (estilo After Effects).
+    @MainActor
+    private static func buildPrecompInstruction(
+        _ sub: Composition, parentClip: Clip, rootProject: Project, media: MediaStore,
+        comp: AVMutableComposition, canvas: CGSize, frame: CGRect, hdr: Bool, upscale: Bool,
+        requiredTracks: inout [CMPersistentTrackID], hasher: inout Hasher, depth: Int
+    ) -> TimelineInstruction? {
+        guard depth <= 4 else { return nil }
+        hasher.combine(sub.id)
+        var subProject = Project()
+        subProject.width = sub.width
+        subProject.height = sub.height
+        subProject.fps = sub.fps
+        subProject.videoTracks = sub.videoTracks
+        subProject.audioTracks = sub.audioTracks
+        subProject.assets = rootProject.assets
+        subProject.compositions = rootProject.compositions
+        subProject.camera3D = sub.camera3D
+        subProject.light3D = sub.light3D
+        subProject.clips = sub.clips.map { c in
+            var copy = c
+            copy.start += parentClip.start
+            return copy
+        }
+
+        let unitScale = canvas.height / CGFloat(max(sub.height, 1))
+        let clipsByTrack = Dictionary(grouping: subProject.clips, by: \.trackID)
+            .mapValues { $0.sorted { $0.start < $1.start } }
+        let matteIDs = Set(subProject.clips.compactMap { $0.matteClipID })
+        var subLayers: [RenderLayer] = []
+        var subCams: [Clip] = []
+        var subLights: [Clip] = []
+
+        for track in subProject.videoTracks where !track.hidden {
+            let clips = clipsByTrack[track.id] ?? []
+            var compTracks: [AVMutableCompositionTrack?] = [nil, nil]
+            var cursors: [CMTime] = [.zero, .zero]
+            for (idx, clip) in clips.enumerated() {
+                let ancestors = ParentChain.of(clip, in: subProject, unitScale: unitScale).nodes
+                let plan = TransitionPlan()
+                switch clip.kind {
+                case .video:
+                    guard let id = clip.assetID, let rt = media.runtimes[id], let src = rt.videoTrack else { continue }
+                    let lane = idx % 2
+                    if compTracks[lane] == nil {
+                        compTracks[lane] = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+                        if let ct = compTracks[lane] { requiredTracks.append(ct.trackID) }
+                    }
+                    guard let ct = compTracks[lane], insert(clip, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
+                    hash(clip, media: media, into: &hasher)
+                    subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation),
+                                                 cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                                                 scrub: nil, fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
+                case .image:
+                    guard let cg = media.still(clip.assetID) else { continue }
+                    let img = CIImage(cgImage: cg)
+                    let e = img.extent
+                    let s = min(frame.width / e.width, frame.height / e.height)
+                    let fitted = img.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s,
+                                                                       tx: (frame.width - e.width * s) / 2,
+                                                                       ty: (frame.height - e.height * s) / 2))
+                    subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(fitted),
+                                                 cube: GradeBaker.cube(for: clip.grade), plan: plan,
+                                                 fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
+                case .model3D:
+                    guard let url = media.modelURL(clip.assetID) else { continue }
+                    subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .model3D(url),
+                                                 cube: GradeBaker.cube(for: clip.grade), plan: plan,
+                                                 fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
+                case .solid:
+                    if let nestedID = clip.precompID, nestedID != sub.id,
+                       let nested = rootProject.composition(nestedID),
+                       let nestedInst = buildPrecompInstruction(nested, parentClip: clip, rootProject: rootProject, media: media,
+                                                                comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
+                                                                requiredTracks: &requiredTracks, hasher: &hasher, depth: depth + 1) {
+                        subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(nestedInst),
+                                                     cube: GradeBaker.cube(for: clip.grade), plan: plan,
+                                                     fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
+                        break
+                    }
+                    let c = clip.color
+                    if let sp = clip.particles {
+                        var l = RenderLayer(clip: clip, ancestors: ancestors, source: .color(CIColor(red: 0, green: 0, blue: 0, alpha: 0)), cube: nil, plan: plan)
+                        l.particles = ParticlePlan(spec: sp, color: c, start: clip.start, canvas: canvas)
+                        subLayers.append(l)
+                        break
+                    }
+                    if let sh = clip.shape, let img = ShapeRenderer.image(sh, fill: c, size: canvas) {
+                        subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .image(img), cube: nil, plan: plan, isMatte: matteIDs.contains(clip.id)))
+                        break
+                    }
+                    subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)),
+                                                 cube: nil, plan: plan, fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
+                case .text:
+                    guard let img = TextRenderer.image(clip.text, renderSize: canvas) else { continue }
+                    var l = RenderLayer(clip: clip, ancestors: ancestors, source: .image(img), cube: nil, plan: plan)
+                    if let a = clip.text.animation {
+                        let pieces = TextRenderer.pieces(clip.text, unit: a.unit, renderSize: canvas)
+                        if !pieces.isEmpty { l.textAnim = TextAnimPlan(spec: a, image: img, pieces: pieces, start: clip.start, length: clip.duration, k: canvas.height / 1080) }
+                    }
+                    subLayers.append(l)
+                case .camera: subCams.append(clip)
+                case .light: subLights.append(clip)
+                case .audio: continue
+                }
+            }
+        }
+        let range = CMTimeRange(start: time(parentClip.start), duration: time(max(0.01, parentClip.duration)))
+        return TimelineInstruction(
+            timeRange: range, layers: subLayers, trackIDs: requiredTracks, canvas: canvas, offset: .zero,
+            captions: [], upscale: upscale && !hdr, hdr: hdr,
+            camera3D: sub.camera3D, unitScale: unitScale, light3D: sub.light3D,
+            cameraLayers: Array(subCams.reversed()), lightLayers: Array(subLights.reversed()),
+            transparentBackground: true
+        )
     }
 
     @MainActor private static func hash(_ clip: Clip, media: MediaStore, into hasher: inout Hasher) {

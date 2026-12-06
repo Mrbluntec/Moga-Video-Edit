@@ -29,6 +29,8 @@ struct RenderLayer {
         case decoded(ReverseFrames, CGImagePropertyOrientation, limit: Int, clock: SourceClock)
         /// MOGA: modelo 3D real (.obj, .glb, .gltf, .usdz, .dae, .stl) renderizado en GPU con Metal/SceneKit.
         case model3D(URL)
+        /// MOGA: precomposición anidada (estilo After Effects), renderizada recursivamente sobre fondo transparente.
+        case precomp(TimelineInstruction)
     }
 
     /// When the layer is drawn: the clip, plus any extra a transition shows before or after it.
@@ -651,6 +653,10 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 // HDR: a solid's colour is SDR (sRGB), at standard white at most.
                 let c = instruction.hdr ? CIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha, colorSpace: sRGB) ?? color : color
                 image = CIImage(color: c).cropped(to: frame)
+            case .precomp(let subInst):
+                image = Self.compose(subInst, at: t, output: size) { _, subLayer in
+                    picture(index, subLayer)
+                }
             case .model3D(let url):
                 let tf = layer.framing(at: t) ?? ClipTransform()
                 let l3d = layer.layer3DResolved(at: t) ?? Layer3D(is3D: true)

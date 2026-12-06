@@ -280,6 +280,10 @@ struct MogaVideoEditApp: App {
             }
             CommandMenu("Clip") {
                 Button("Split at Playhead") { model.splitAtPlayhead() }.keyboardShortcut(keys.menu(.split))
+                Button("Pre-compose Selected…") { _ = model.precomposeSelected() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(model.selection.isEmpty)
+                Button("New Composition") { _ = model.createComposition() }
                 Button("Add Dissolve") { model.addTransitionAtPlayhead() }.keyboardShortcut(keys.menu(.addDissolve))
                     .disabled(!model.canAddDissolve)
                 Button("Even Out Audio Levels") { model.evenOutLevels() }

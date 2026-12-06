@@ -903,6 +903,7 @@ enum MCPTools {
                          "feather": round3(m.feather), "corners": round3(m.corners),
                          "shadow": round3(m.shadow ?? 0)] as [String: Any]
         }
+        if let pid = c.precompID { d["precomp_id"] = pid.uuidString }
         // MOGA: máscaras vectoriales.
         if let vm = c.vectorMasks, !vm.isEmpty {
             d["vector_masks"] = vm.map { m -> [String: Any] in
@@ -1306,6 +1307,14 @@ extension MCPTools {
                   "agents_enabled": ["type": "boolean", "description": "Whether the agents' connection is on; false ends this very connection."]]),
             tool("magic", "Magic", "What Magic is doing: status says whether it's running, its stage and what it's up to; stop stops it (whatever it has done so far is put back). For a local automatic edit use auto_edit; Magic with AI asks the person in its window what to do.",
                  ["action": ["type": "string", "enum": ["status", "stop"]]], required: ["action"]),
+            tool("precompose", "Pre-compose layers", "After Effects Pre-compose (⌘⇧C): moves the given clip_ids (or current selection) into a nested composition and replaces them with a single Pre-comp layer on the timeline.",
+                 ["clip_ids": ["type": "array", "items": ["type": "string"], "description": "Optional clip UUIDs to pre-compose; omits to use the current timeline selection."],
+                  "name": str("Optional name for the new pre-composition (e.g. 'Intro Badge').")]),
+            tool("list_compositions", "List compositions", "Lists Main Comp and all nested compositions (Pre-comps) in the project, with id, name, clips count, duration and active flag.", readOnly: true),
+            tool("switch_composition", "Switch or create composition", "Switches the timeline tab to 'main' (Main Comp) or to a composition by id or name; pass create: true to create and open a new empty composition.",
+                 ["target": str("Composition id, name, or 'main' for Main Comp."),
+                  "create": ["type": "boolean", "description": "If true, creates a new empty composition with `name` and opens it."],
+                  "name": str("Name when creating a new composition.")]),
         ]
     }
 
@@ -2650,6 +2659,74 @@ extension MCPTools {
         case "magic":
             if (args["action"] as? String) == "stop" { return json(MCPApp.stopMagic()) }
             return json(MCPApp.magicJSON())
+
+        case "precompose":
+            if draft != nil { throw MCPToolError("precompose isn't available while making a Magic edit.") }
+            var ids: Set<UUID> = []
+            if let list = args["clip_ids"] as? [String], !list.isEmpty {
+                for s in list {
+                    guard let u = UUID(uuidString: s), model.project.clip(u) != nil else {
+                        throw MCPToolError("No clip with id \(s).")
+                    }
+                    ids.insert(u)
+                }
+            } else {
+                ids = model.selection
+            }
+            guard !ids.isEmpty else { throw MCPToolError("Select at least one clip or pass clip_ids to precompose.") }
+            guard let res = model.precomposeSelected(clipIDs: ids, name: args["name"] as? String) else {
+                throw MCPToolError("Could not pre-compose the given clips.")
+            }
+            return json([
+                "composition_id": res.comp.id.uuidString,
+                "composition_name": res.comp.name,
+                "clip_id": res.clip.id.uuidString,
+                "start": round3(res.clip.start),
+                "duration": round3(res.clip.duration),
+            ])
+
+        case "list_compositions":
+            let p = now()
+            var out: [[String: Any]] = [[
+                "id": "main",
+                "name": "Main Comp",
+                "active": p.activeCompID == nil,
+                "clips": p.activeCompID == nil ? p.clips.count : (p.mainCompSnapshot?.clips.count ?? 0),
+                "duration": round3(p.activeCompID == nil ? p.duration : (p.mainCompSnapshot?.duration ?? 0)),
+            ]]
+            for c in p.compositions ?? [] {
+                let isActive = p.activeCompID == c.id
+                out.append([
+                    "id": c.id.uuidString,
+                    "name": c.name,
+                    "active": isActive,
+                    "clips": isActive ? p.clips.count : c.clips.count,
+                    "duration": round3(isActive ? p.duration : c.duration),
+                ])
+            }
+            return json(["active": p.activeCompID?.uuidString ?? "main", "compositions": out])
+
+        case "switch_composition":
+            if draft != nil { throw MCPToolError("switch_composition isn't available while making a Magic edit.") }
+            if args["create"] as? Bool == true {
+                let comp = model.createComposition(name: args["name"] as? String)
+                return json(["active": comp.id.uuidString, "name": comp.name])
+            }
+            guard let target = (args["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty else {
+                throw MCPToolError("Pass target ('main', composition id, or composition name) or create: true.")
+            }
+            if target.lowercased() == "main" || target.lowercased() == "main comp" {
+                model.openComposition(nil)
+                return json(["active": "main", "name": "Main Comp"])
+            }
+            let comps = model.project.compositions ?? []
+            let match = comps.first { $0.id.uuidString.caseInsensitiveCompare(target) == .orderedSame }
+                ?? comps.first { $0.name.caseInsensitiveCompare(target) == .orderedSame }
+            guard let found = match else {
+                throw MCPToolError("Composition '\(target)' not found. Use list_compositions to see available ids/names.")
+            }
+            model.openComposition(found.id)
+            return json(["active": found.id.uuidString, "name": found.name])
 
         default:
             return nil

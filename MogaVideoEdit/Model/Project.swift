@@ -212,7 +212,10 @@ struct Clip: Identifiable, Codable, Hashable {
     var camera3D: Camera3DData?
     /// MOGA: capa de luz 3D animable en la línea de tiempo (estilo After Effects).
     var light3D: Light3DData?
+    /// MOGA: si no es nil, este clip es una **Precomposición** (After Effects) que renderiza `Project.composition(precompID)`.
+    var precompID: UUID?
 
+    var isPrecomp: Bool { precompID != nil }
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
     /// Reversed either way: playing backwards, or (in older projects) using a reversed copy of a file.
@@ -576,6 +579,29 @@ struct Project: Codable, Equatable {
     var camera3D: Camera3DData?
     /// MOGA: la luz 3D de la composición. Nil: no hay luz y las capas 3D se ven sin sombrear.
     var light3D: Light3DData?
+    /// MOGA: composiciones anidadas (Pre-comps y composiciones adicionales al estilo After Effects).
+    var compositions: [Composition]?
+    /// MOGA: composición abierta actualmente en el timeline (`nil` = Main Comp).
+    var activeCompID: UUID?
+    /// MOGA: copia de respaldo de Main Comp mientras se edita una precomposición en el timeline.
+    var mainCompSnapshot: Composition?
+}
+
+/// MOGA: una composición independiente o precomposición anidada (estilo After Effects).
+struct Composition: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var width: Int
+    var height: Int
+    var fps: Double
+    var videoTracks: [Track]
+    var audioTracks: [Track]
+    var clips: [Clip]
+    var markers: [Marker]?
+    var camera3D: Camera3DData?
+    var light3D: Light3DData?
+
+    var duration: Double { clips.reduce(0) { max($0, $1.end) } }
 }
 
 struct Marker: Codable, Hashable, Identifiable {
@@ -615,6 +641,116 @@ extension Project {
 
     func clip(_ id: UUID) -> Clip? { clips.first { $0.id == id } }
 
+    /// MOGA: busca una composición anidada por su identificador.
+    func composition(_ id: UUID) -> Composition? {
+        compositions?.first { $0.id == id }
+    }
+
+    var activeCompositionName: String {
+        guard let aid = activeCompID, let c = composition(aid) else { return "Main Comp" }
+        return c.name
+    }
+
+    /// MOGA: sincroniza el estado vivo del timeline en su composición almacenada (Main Comp o Pre-comp).
+    mutating func syncActiveComposition() {
+        let live = Composition(
+            id: activeCompID ?? UUID(),
+            name: activeCompositionName,
+            width: width, height: height, fps: fps,
+            videoTracks: videoTracks, audioTracks: audioTracks, clips: clips,
+            markers: markers, camera3D: camera3D, light3D: light3D
+        )
+        if let aid = activeCompID {
+            var list = compositions ?? []
+            if let idx = list.firstIndex(where: { $0.id == aid }) {
+                var updated = live
+                updated.id = aid
+                updated.name = list[idx].name
+                list[idx] = updated
+                compositions = list
+            }
+        } else {
+            mainCompSnapshot = live
+        }
+    }
+
+    /// MOGA: cambia la composición activa en el timeline (`nil` = Main Comp, o UUID de una precomposición).
+    @discardableResult
+    mutating func switchComposition(to targetID: UUID?) -> Bool {
+        guard targetID != activeCompID else { return true }
+        syncActiveComposition()
+        if let tid = targetID {
+            guard let target = composition(tid) else { return false }
+            videoTracks = target.videoTracks.isEmpty ? [Track(kind: .video)] : target.videoTracks
+            audioTracks = target.audioTracks.isEmpty ? [Track(kind: .audio)] : target.audioTracks
+            clips = target.clips
+            markers = target.markers
+            camera3D = target.camera3D
+            light3D = target.light3D
+            activeCompID = tid
+            return true
+        } else {
+            guard let main = mainCompSnapshot else { activeCompID = nil; return true }
+            videoTracks = main.videoTracks.isEmpty ? [Track(kind: .video)] : main.videoTracks
+            audioTracks = main.audioTracks.isEmpty ? [Track(kind: .audio)] : main.audioTracks
+            clips = main.clips
+            markers = main.markers
+            camera3D = main.camera3D
+            light3D = main.light3D
+            activeCompID = nil
+            return true
+        }
+    }
+
+    /// MOGA: Precompone (After Effects ⌘⇧C) los clips seleccionados en una nueva composición anidada
+    /// y los reemplaza por una sola capa de Precomposición en el timeline actual.
+    @discardableResult
+    mutating func precompose(clipIDs: Set<UUID>, name: String? = nil) -> (comp: Composition, clip: Clip)? {
+        let picked = clips.filter { clipIDs.contains($0.id) }
+        guard !picked.isEmpty else { return nil }
+        let minStart = picked.map(\.start).min() ?? 0
+        let maxEnd = picked.map(\.end).max() ?? (minStart + 1)
+        let dur = max(Self.minClip, maxEnd - minStart)
+
+        let usedVideoIDs = Set(picked.filter { $0.kind != .audio }.map(\.trackID))
+        let usedAudioIDs = Set(picked.filter { $0.kind == .audio }.map(\.trackID))
+        let subVideo = videoTracks.filter { usedVideoIDs.contains($0.id) }
+        let subAudio = audioTracks.filter { usedAudioIDs.contains($0.id) }
+        let shiftedClips = picked.map { c -> Clip in
+            var copy = c
+            copy.start = max(0, c.start - minStart)
+            return copy
+        }
+
+        let existingCount = (compositions?.count ?? 0) + 1
+        let compName = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Pre-comp \(existingCount)"
+        let comp = Composition(
+            name: compName,
+            width: width, height: height, fps: fps,
+            videoTracks: subVideo.isEmpty ? [Track(kind: .video)] : subVideo,
+            audioTracks: subAudio.isEmpty ? [Track(kind: .audio)] : subAudio,
+            clips: shiftedClips,
+            markers: nil, camera3D: camera3D, light3D: light3D
+        )
+        var list = compositions ?? []
+        list.append(comp)
+        compositions = list
+
+        // Determinar la pista de vídeo donde colocar la nueva capa Pre-comp (la más baja de las seleccionadas).
+        let targetTrackID: UUID = videoTracks.first(where: { usedVideoIDs.contains($0.id) })?.id
+            ?? freeTrack(.video, start: minStart, duration: dur)
+            ?? addTrack(.video)
+
+        // Quitar los clips originales y colocar la nueva capa de Precomposición.
+        clips.removeAll { clipIDs.contains($0.id) }
+        var precompClip = Clip(trackID: targetTrackID, kind: .solid, start: minStart, duration: dur)
+        precompClip.color = RGBA(r: 0, g: 0, b: 0, a: 0)
+        precompClip.precompID = comp.id
+        clips.append(precompClip)
+        return (comp, precompClip)
+    }
+
     func track(_ id: UUID) -> Track? {
         videoTracks.first { $0.id == id } ?? audioTracks.first { $0.id == id }
     }
@@ -645,7 +781,11 @@ extension Project {
         case .text:
             let s = clip.text.string.replacingOccurrences(of: "\n", with: " ")
             return s.isEmpty ? "Text" : s
-        case .solid: return "Solid"
+        case .solid:
+            if let pid = clip.precompID, let comp = composition(pid) { return comp.name }
+            if clip.vectorMasks?.isEmpty == false { return "Shape Layer" }
+            if let sh = clip.shape { return sh.kind.label }
+            return "Solid"
         case .camera:
             let fov = Int((clip.camera3D?.fov ?? 50).rounded())
             return "Camera · \(fov)°"

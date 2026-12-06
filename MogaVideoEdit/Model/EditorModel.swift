@@ -248,6 +248,66 @@ final class EditorModel: ObservableObject {
             return newID
         }
     }
+
+    // MARK: - After Effects Compositions & Pre-compose (⌘⇧C)
+
+    /// Precompone los clips seleccionados (o `clipIDs`) en una nueva composición anidada y la coloca como una sola capa.
+    @discardableResult
+    func precomposeSelected(clipIDs: Set<UUID>? = nil, name: String? = nil) -> (comp: Composition, clip: Clip)? {
+        let ids = clipIDs ?? selection
+        guard !ids.isEmpty else { return nil }
+        pause()
+        var created: (comp: Composition, clip: Clip)?
+        mutate(action: "Pre-compose") { p in
+            created = p.precompose(clipIDs: ids, name: name)
+        }
+        if let res = created {
+            selection = [res.clip.id]
+        }
+        return created
+    }
+
+    /// Cambia la composición activa en el timeline (`nil` = Main Comp, o UUID de una precomposición).
+    func openComposition(_ id: UUID?) {
+        guard project.activeCompID != id else { return }
+        pause()
+        penToolActive = false
+        selection = []
+        view.expandedTracks = []
+        mutate(action: id == nil ? "Main Comp" : "Open Pre-comp") { p in
+            _ = p.switchComposition(to: id)
+        }
+        seek(to: 0)
+        fitRows()
+    }
+
+    /// Crea una nueva composición vacía estilo After Effects y la abre en el timeline.
+    @discardableResult
+    func createComposition(name: String? = nil) -> Composition {
+        pause()
+        let count = (project.compositions?.count ?? 0) + 1
+        let title = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Comp \(count)"
+        let comp = Composition(
+            name: title,
+            width: project.width, height: project.height, fps: project.fps,
+            videoTracks: [Track(kind: .video), Track(kind: .video)],
+            audioTracks: [Track(kind: .audio)],
+            clips: []
+        )
+        mutate(action: "New Composition") { p in
+            p.syncActiveComposition()
+            var list = p.compositions ?? []
+            list.append(comp)
+            p.compositions = list
+            _ = p.switchComposition(to: comp.id)
+        }
+        selection = []
+        view.expandedTracks = []
+        seek(to: 0)
+        fitRows()
+        return comp
+    }
     /// Playback starts over from the beginning when it reaches the end.
     @Published var loop = UserDefaults.standard.bool(forKey: "loopPlayback") {
         didSet { UserDefaults.standard.set(loop, forKey: "loopPlayback") }
