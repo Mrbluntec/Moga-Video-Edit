@@ -16,7 +16,17 @@ enum MCPApp {
             return ["id": c.id.uuidString, "name": p.name(of: c), "kind": c.kind.rawValue,
                     "track": MCPTools.trackName(c.trackID, p)]
         }
+        // La caché de cuadros del visor (la barra verde).
+        let cache = model.engine.frameCache
+        let previewCache: [String: Any] = [
+            "frames": cache?.count ?? 0,
+            "total_frames": Int((p.duration * p.fps).rounded(.up)),
+            "ranges": (cache?.ranges() ?? []).map { [($0.start * 1000).rounded() / 1000, ($0.end * 1000).rounded() / 1000] },
+            "disk_frames": cache?.diskCount ?? 0,
+            "disk_ranges": (cache?.ranges(onDisk: true) ?? []).map { [($0.start * 1000).rounded() / 1000, ($0.end * 1000).rounded() / 1000] },
+        ]
         return [
+            "preview_cache": previewCache,
             "left_tab": layout.leftTab.rawValue,
             "show_library": layout.showLibrary,
             "show_inspector": layout.showInspector,

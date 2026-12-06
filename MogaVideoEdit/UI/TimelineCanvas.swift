@@ -195,6 +195,12 @@ final class TimelineCanvas: NSView {
             if stage != nil { self?.clearHover() }
         }.store(in: &bag)
         model.media.onVisualUpdate = { [weak self] in self?.needsDisplay = true }
+        NotificationCenter.default.publisher(for: .frameCacheChanged)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.setNeedsDisplay(CGRect(x: 0, y: 0, width: self.bounds.width, height: TimelineLayout.ruler))
+            }
+            .store(in: &bag)
         model.tickHandlers.append { [weak self] in self?.tick() }
 
         // The track headers sit beside this view; scrolling over them should scroll the timeline too.
@@ -1949,6 +1955,16 @@ final class TimelineCanvas: NSView {
             break
         }
         let (major, subdivisions) = step
+        // MOGA: las barras de After Effects: verde lo compuesto que está en memoria, azul lo que está en disco.
+        if let cache = model.engine.frameCache {
+            for (onDisk, color) in [(true, NSColor(srgbRed: 0.25, green: 0.52, blue: 0.96, alpha: 1)),
+                                    (false, NSColor(srgbRed: 0.24, green: 0.76, blue: 0.33, alpha: 1))] {
+                ctx.setFillColor(color.cgColor)
+                for r in cache.ranges(onDisk: onDisk) {
+                    ctx.fill(CGRect(x: x(r.start), y: ruler - 3, width: max(1, x(r.end) - x(r.start)), height: 2))
+                }
+            }
+        }
         let t0 = time(atX: 0), t1 = time(atX: bounds.width)
         var k = Int(floor(t0 / major))
         let showFrames = major < 1

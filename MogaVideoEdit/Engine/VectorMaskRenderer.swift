@@ -14,6 +14,7 @@ import Foundation
 enum VectorMaskRenderer {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cache: [Key: CGImage] = [:]
+    nonisolated(unsafe) private static var strokeCache: [Key: CGImage] = [:]
     private struct SampleKey: Hashable {
         let path: VectorMaskPath
         let w: Int, h: Int
@@ -271,8 +272,20 @@ enum VectorMaskRenderer {
         let col = mask.strokeColor ?? RGBA.white
         let alphaMul = min(max(mask.opacity * mask.strokeOpacity * col.a, 0), 1)
         guard alphaMul > 0.001 else { return nil }
-        guard let cg = renderFastSingleMask(mask, width: w, height: h, track: track,
-                                            color: col, alphaMul: alphaMul, fillAllowed: false) else { return nil }
+        // Un trazo quieto en una capa que se mueve se rasteriza una vez, no en cada muestra del desenfoque.
+        let key = Key(masks: [mask], w: w, h: h, tx: (Double(track.x) * 1000).rounded() / 1000,
+                      ty: (Double(track.y) * 1000).rounded() / 1000)
+        lock.lock()
+        let hit = strokeCache[key]
+        lock.unlock()
+        guard let cg = hit ?? renderFastSingleMask(mask, width: w, height: h, track: track,
+                                                   color: col, alphaMul: alphaMul, fillAllowed: false) else { return nil }
+        if hit == nil {
+            lock.lock()
+            if strokeCache.count > 16 { strokeCache.removeAll() }
+            strokeCache[key] = cg
+            lock.unlock()
+        }
         var ci = CIImage(cgImage: cg)
         let extent = CGRect(x: 0, y: 0, width: w, height: h)
         let scale = Double(h) / 1080.0

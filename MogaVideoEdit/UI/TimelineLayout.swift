@@ -6,7 +6,7 @@ struct TimelineLayout {
     static let zone: CGFloat = 26
     static let gap: CGFloat = 1
     static let divider: CGFloat = 9
-    static let headerWidth: CGFloat = 280
+    static let headerWidth: CGFloat = 304
     static let propRowHeight: CGFloat = 22
 
     struct Row {

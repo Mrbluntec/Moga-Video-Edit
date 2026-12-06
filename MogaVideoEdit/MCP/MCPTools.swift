@@ -123,7 +123,11 @@ enum MCPTools {
                   "width": num("The proxy's width in pixels (default 640).")], required: []),
             tool("add_track", "Add track", "Adds an empty track on top of the others of its kind.", ["kind": ["type": "string", "enum": ["video", "audio"]]], required: ["kind"]),
             tool("set_sequence", "Set sequence", "The frame size, frame rate and dynamic range of the cut.", ["width": ["type": "integer"], "height": ["type": "integer"], "fps": num("23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 100, 119.88 or 120."),
-                 "hdr": ["type": "boolean", "description": "true: HDR (HLG): HDR footage keeps its highlights in the viewer and the export (10-bit HEVC); false: SDR (Rec.709)."]]),
+                 "hdr": ["type": "boolean", "description": "true: HDR (HLG): HDR footage keeps its highlights in the viewer and the export (10-bit HEVC); false: SDR (Rec.709)."],
+                 "motion_blur": ["type": "boolean", "description": "The composition's motion blur master switch (After Effects). Layers also need their own switch: set_transform motion_blur."],
+                 "shutter_angle": num("Motion blur shutter angle in degrees, 0…720 (default 180)."),
+                 "shutter_phase": num("Motion blur shutter phase in degrees, -360…360 (default -90)."),
+                 "motion_blur_samples": ["type": "integer", "description": "Motion blur samples per frame, 2…64 (default 16)."]]),
             tool("playback", "Playback", "Play, pause or move the playhead.", ["action": ["type": "string", "enum": ["play", "pause", "seek"]], "time": num("For seek.")], required: ["action"]),
             tool("history", "Undo or redo", "Undoes or redoes the last change (each tool call is one change).", ["action": ["type": "string", "enum": ["undo", "redo"]]], required: ["action"]),
             tool("auto_edit", "Auto edit", "Builds a whole cut from the library on its own: best moments, cut to the beat of a song if there is one, titled. Replaces what's on the timeline (one undo brings it back)."),
@@ -607,20 +611,37 @@ enum MCPTools {
             }
             let fps = (args["fps"] as? Double).map(EditorModel.standardFPS)
             let hdr = args["hdr"] as? Bool
+            let blurOn = args["motion_blur"] as? Bool
+            let angle = double(args["shutter_angle"]), phase = double(args["shutter_phase"])
+            let samples = double(args["motion_blur_samples"]).map { Int($0.rounded().clamped(to: 2...64)) }
+            let setsBlur = blurOn != nil || angle != nil || phase != nil || samples != nil
+            let blur: (inout Project) -> Void = { proj in
+                guard setsBlur else { return }
+                var m = proj.motionBlur ?? MotionBlur(enabled: false)
+                if let blurOn { m.enabled = blurOn }
+                if let angle { m.shutterAngle = angle.clamped(to: MotionBlur.angleRange) }
+                if let phase { m.shutterPhase = phase.clamped(to: MotionBlur.phaseRange) }
+                if let samples { m.samples = samples }
+                proj.motionBlur = m
+            }
             if let draft {
                 draft.apply([.change(nil, "Sequence") { proj in
                     if let size { proj.width = size.0; proj.height = size.1 }
                     if let fps { proj.fps = fps }
                     if let hdr { proj.hdr = hdr ? true : nil }
-                    proj.settingsLocked = true
+                    blur(&proj)
+                    if size != nil || fps != nil || hdr != nil { proj.settingsLocked = true }
                 }])
             } else {
                 if let size { model.setSequence(width: size.0, height: size.1) }
                 if let fps { model.setFPS(fps) }
                 if let hdr { model.setHDR(hdr) }
+                if setsBlur { model.mutate { blur(&$0) } }
             }
             let q = now()
-            return json(["width": q.width, "height": q.height, "fps": q.fps, "hdr": q.isHDR])
+            var reply: [String: Any] = ["width": q.width, "height": q.height, "fps": q.fps, "hdr": q.isHDR]
+            if let m = q.motionBlur { reply["motion_blur"] = motionBlurJSON(m) }
+            return json(reply)
 
         case "playback":
             if let draft {
@@ -684,6 +705,10 @@ enum MCPTools {
 
     /// Plays edits with the agent's cursor and waits until they're done; during a Magic edit, just
     /// makes them in the draft.
+    private static func motionBlurJSON(_ m: MotionBlur) -> [String: Any] {
+        ["enabled": m.enabled, "shutter_angle": m.shutterAngle, "shutter_phase": m.shutterPhase, "samples": m.samples]
+    }
+
     private static func perform(_ edits: [MagicEdit], _ model: EditorModel, _ who: String, _ draft: MCPDraft?) async throws {
         if let draft { return draft.apply(edits) }
         reveal(edits, model)
@@ -899,6 +924,7 @@ enum MCPTools {
             if !tr.cuts.isEmpty { t["cuts"] = tr.cuts.map { round3($0) } }
             d["tracking"] = t
         }
+        if c.motionBlur == true { d["motion_blur"] = true }
         // MOGA: el 3D de la capa (su profundidad y sus giros).
         if let l3 = c.layer3D, l3.is3D {
             d["3d"] = ["depth": round3(l3.posZ), "rotation_x": round3(l3.rotX), "rotation_y": round3(l3.rotY),
@@ -1031,7 +1057,8 @@ enum MCPTools {
         }.map { clipJSON($0, p) }
         return [
             "name": title,
-            "sequence": ["width": p.width, "height": p.height, "fps": p.fps, "hdr": p.isHDR, "duration": round3(p.duration)],
+            "sequence": ["width": p.width, "height": p.height, "fps": p.fps, "hdr": p.isHDR, "duration": round3(p.duration),
+                         "motion_blur": motionBlurJSON(p.motionBlur ?? MotionBlur(enabled: false))],
             "playhead": round3(playhead),
             "tracks": tracks,
             "clips": clips,
@@ -1123,6 +1150,7 @@ extension MCPTools {
                   "y_seconds": num("Duration of the Y move in seconds."),
                   "y_start": num("Seconds into the clip when the Y move starts."),
                   "y_smooth": ["type": "boolean", "description": "Eased Y move (default true), or false for constant-speed linear motion."],
+                  "motion_blur": ["type": "boolean", "description": "The layer's motion blur switch (After Effects): blurs its own movement (animated transform, parent, 3D camera, animated masks and trim paths), not what moves inside the footage. Works on video, photo, solid, shape, title, pre-comp and 3D model clips. Shutter settings are in set_sequence."],
                   "is_3d": ["type": "boolean", "description": "Put the clip in 3D space. With the sequence's camera or a 3D camera layer on, it is drawn in perspective."],
                   "pos_z": num("Depth in 3D, in pixels of the frame (0 is at the camera's plane, positive is farther)."),
                   "rot_x": num("Rotation around the horizontal axis, in degrees (tilting the top toward or away from the camera)."),
@@ -1276,7 +1304,7 @@ extension MCPTools {
             tool("list_stylize", "List stylize looks", "The stylize looks: the six one-click styles of the Effects panel (kind \"style\") and the presets that set several at once (kind \"preset\"), each with the values it sets — vignette, grain, chromatic_aberration, pixelate and glitch (0...100) and mirror (none, left or top). In set_effects the chromatic aberration is called chroma.", readOnly: true),
             tool("list_blend_modes", "List blend modes", "The blend modes set_effects blend takes: the kind (normal, darken, multiply…) and what it's called.", readOnly: true),
             tool("list_export_formats", "List export formats and codecs", "All export formats/containers, extensions, available video/audio codecs and alpha channel support for the export tool.", readOnly: true),
-            tool("get_ui", "Get the window", "What the window shows: panels, workspace preset, safe margins/guides, 3D viewport view, Pen Tool state, theme, selection, playhead, tabs and Magic status.", readOnly: true),
+            tool("get_ui", "Get the window", "What the window shows: panels, workspace preset, safe margins/guides, 3D viewport view, Pen Tool state, theme, selection, playhead, tabs and Magic status. preview_cache says which stretches of the timeline are already rendered for real-time playback (the green bar, in memory; disk_ranges is the blue bar, on disk).", readOnly: true),
             tool("set_ui", "Set the window", "Changes window state: left tab, workspace preset, safe margins/guides, 3D viewport camera view, Pen Tool, selection and time style. Doesn't touch the project.",
                  ["tab": str("The panel on the left: media, effects, textShape or color."),
                   "show_library": ["type": "boolean", "description": "Whether the media library is open."],
@@ -1938,7 +1966,9 @@ extension MCPTools {
                 args["anchor_z"] != nil || args["extrusion_depth"] != nil || args["casts_shadows"] != nil ||
                 args["accepts_lights"] != nil || args["mat_ambient"] != nil || args["mat_diffuse"] != nil ||
                 args["mat_specular"] != nil || args["mat_shininess"] != nil
-            guard c.isTransformable || (c.kind == .text && has3DArgs) else {
+            let wantsBlur = args["motion_blur"] as? Bool
+            // Un título sólo admite aquí el 3D y el desenfoque de movimiento.
+            guard c.isTransformable || (c.kind == .text && (has3DArgs || wantsBlur != nil)) else {
                 throw MCPToolError(c.kind == .text ? "Titles are placed with set_title_style (or pass 3D/material arguments)." : "Sound has no picture to move.")
             }
             var tf = args["reset"] as? Bool == true ? ClipTransform() : (c.transform ?? ClipTransform())
@@ -2075,6 +2105,9 @@ extension MCPTools {
             if let v = double(args["mat_shininess"]) { set3D.matShininess = v.clamped(to: 0.05...3); cambia3D = true }
             let tres = set3D
             var edits: [MagicEdit] = []
+            if let wantsBlur, wantsBlur != (c.motionBlur == true) {
+                edits.append(.change(c.id, "Motion blur") { q in q.setMotionBlur(wantsBlur, clips: [c.id]) })
+            }
             if c.isTransformable {
                 edits.append(.change(c.id, "Transform") { q in if let i = q.index(of: c.id) { q.clips[i].transform = set.isIdentity ? nil : set } })
             }

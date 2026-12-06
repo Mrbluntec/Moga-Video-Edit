@@ -673,6 +673,21 @@ struct TrackHeaders: View {
                         .frame(width: 48, alignment: .center)
                     Text("3D")
                         .frame(width: 26, alignment: .center)
+                    // El maestro de la composición, como el botón del timeline de After Effects.
+                    Button {
+                        model.mutate { p in
+                            var m = p.motionBlur ?? MotionBlur(enabled: false)
+                            m.enabled.toggle()
+                            p.motionBlur = m
+                        }
+                    } label: {
+                        Text("MB")
+                            .foregroundStyle(model.project.motionBlur?.enabled == true ? Theme.accent : Theme.textFaint)
+                            .frame(width: 24, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Composition Motion Blur (master switch)")
                     Text("MODE")
                         .frame(width: 62, alignment: .leading)
                     Text("PARENT")
@@ -894,6 +909,25 @@ struct TrackHeader: View {
                 .buttonStyle(.plain)
                 .disabled(rep == nil || rep?.kind == .camera || rep?.kind == .light || rep?.kind == .model3D)
                 .help(is3D ? "3D Layer ON (click to toggle)" : "Enable 3D Layer (After Effects)")
+
+                // AE Motion Blur switch (por capa)
+                let blurred = rep?.hasMotionBlur == true
+                Button {
+                    guard let c = rep, c.canMotionBlur else { return }
+                    let targetIDs = model.selection.intersection(Set(trackClips.map(\.id)))
+                    let ids = targetIDs.isEmpty ? Set(trackClips.map(\.id)) : targetIDs
+                    model.mutate { $0.setMotionBlur(!blurred, clips: ids) }
+                } label: {
+                    Image(systemName: "wind")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(blurred ? Theme.accent : (rep?.canMotionBlur == true ? Theme.textDim : Theme.textFaint.opacity(0.35)))
+                        .frame(width: 20, height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(blurred ? Theme.accent.opacity(0.16) : Theme.field))
+                }
+                .buttonStyle(.plain)
+                .disabled(rep?.canMotionBlur != true)
+                .help(blurred ? "Motion Blur ON (click to toggle)" : "Enable Motion Blur (After Effects)")
 
                 // AE Blend Mode dropdown inline
                 if let c = rep, c.isTransformable {

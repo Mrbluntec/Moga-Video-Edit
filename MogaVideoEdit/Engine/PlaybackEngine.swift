@@ -128,6 +128,9 @@ final class PlaybackEngine {
             videoKey = nil
             duration = 0
             isSeeking = false
+            cacheTask?.cancel()
+            frameCache = nil
+            cacheSource = nil
             // Nothing to show: the last picture goes too, so a viewer that appears now (Magic starting, full
             // screen) is black rather than showing what was there before.
             lastFrame = nil
@@ -149,7 +152,7 @@ final class PlaybackEngine {
         guard let built = CompositionBuilder.build(project: project, media: media,
                                                    renderSize: CompositionBuilder.previewSize(for: project, scale: previewScale),
                                                    includeAudio: false, keepAllTracks: true,
-                                                   transparentBackground: transparentBackground) else {
+                                                   transparentBackground: transparentBackground, preview: true) else {
             abandonHandoff()
             audio.stop()
             player.replaceCurrentItem(with: nil)
@@ -168,6 +171,10 @@ final class PlaybackEngine {
         duration = built.duration
         instruction = built.scrubInstruction
         renderSize = built.videoComposition.renderSize
+        frameCache = built.scrubInstruction.frameCache
+        cacheSource = (built.composition, built.videoComposition, built.duration)
+        NotificationCenter.default.post(name: .frameCacheChanged, object: nil)
+        fillCacheWhenIdle()
 
         if handingOff {
             // The edit waiting to take over changed again: a tweak goes to it, anything else starts over.
@@ -296,6 +303,9 @@ final class PlaybackEngine {
                 }
             }
         }
+        h.combine(project.motionBlur)
+        h.combine(project.camera3D)
+        h.combine(project.light3D)
         h.combine(project.captions)
         if let cap = project.captions, !cap.hidden {
             h.combine(project.captionFixes)
@@ -330,7 +340,40 @@ final class PlaybackEngine {
     }
 
     /// Picture and sound start together, a moment from now (time for the sound to be read and queued).
+    // MARK: - Caché de cuadros (RAM preview)
+
+    /// La caché del montaje que se está viendo.
+    private(set) var frameCache: FrameCache?
+    private var cacheSource: (asset: AVAsset, composition: AVVideoComposition, duration: Double)?
+    private var cacheTask: Task<Void, Never>?
+
+    /// Como «Cache Frames When Idle» de After Effects: en reposo, va componiendo desde el cabezal los cuadros
+    /// que faltan. El generador usa el mismo compositor, que es quien los guarda.
+    func fillCacheWhenIdle() {
+        cacheTask?.cancel()
+        guard let cache = frameCache, let source = cacheSource else { return }
+        cacheTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled, let self, !self.isPlaying else { return }
+            let total = Int((source.duration * cache.fps).rounded(.up))
+            guard total > 0 else { return }
+            let first = min(max(0, cache.index(at: self.currentTime.isFinite ? self.currentTime : 0)), total - 1)
+            let generator = AVAssetImageGenerator(asset: source.asset)
+            generator.videoComposition = source.composition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            defer { generator.cancelAllCGImageGeneration() }
+            for step in 0..<total {
+                let i = (first + step) % total
+                if Task.isCancelled || self.isPlaying || cache.isFull { return }
+                if cache.contains(i) { continue }
+                _ = try? await generator.image(at: CMTimeMultiply(source.composition.frameDuration, multiplier: Int32(i)))
+            }
+        }
+    }
+
     func play() {
+        cacheTask?.cancel()
         guard player.currentItem != nil else { return }
         endScrubFrames()
         if isSeeking {
@@ -351,6 +394,7 @@ final class PlaybackEngine {
     }
 
     func pause() {
+        defer { fillCacheWhenIdle() }
         player.pause()
         // Where it stopped is where the picture belongs now (frames from elsewhere are kept off; see `take`).
         if !isSeeking { targetTime = clamp(currentTime) }

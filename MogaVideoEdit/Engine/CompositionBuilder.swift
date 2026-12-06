@@ -79,7 +79,8 @@ enum CompositionBuilder {
     /// each track's sound itself (AudioStream), at once.
     static func build(project: Project, media: MediaStore, renderSize: CGSize,
                       includeVideo: Bool = true, includeAudio: Bool = true, reframe: CGPoint? = nil,
-                      keepAllTracks: Bool = false, upscale: Bool = false, transparentBackground: Bool = false) -> BuiltTimeline? {
+                      keepAllTracks: Bool = false, upscale: Bool = false, transparentBackground: Bool = false,
+                      preview: Bool = false) -> BuiltTimeline? {
         // The sequence is laid out on `canvas`, then `offset` picks the output's window from it.
         var canvas = renderSize
         var offset = CGPoint.zero
@@ -229,7 +230,7 @@ enum CompositionBuilder {
                         if let pid = clip.precompID, let sub = project.composition(pid),
                            let subInst = Self.buildPrecompInstruction(sub, parentClip: clip, rootProject: project, media: media,
                                                                       comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
-                                                                      requiredTracks: &requiredTracks, hasher: &hasher, depth: 1) {
+                                                                      requiredTracks: &requiredTracks, hasher: &hasher, depth: 1, preview: preview) {
                             layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(subInst),
                                                       cube: GradeBaker.cube(for: clip.grade), plan: plan,
                                                       fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
@@ -461,19 +462,24 @@ enum CompositionBuilder {
             l.posZ *= Double(unitScale)
             return l
         }
+        let frameCache = preview ? FrameCache(fps: project.fps) : nil
         let orderedCameras = Array(cameraLayers.reversed())
         let orderedLights = Array(lightLayers.reversed())
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: canvas, offset: offset,
                                                   captions: captions, upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
                                                   light3D: luz, cameraLayers: orderedCameras, lightLayers: orderedLights,
-                                                  transparentBackground: transparentBackground)
+                                                  transparentBackground: transparentBackground,
+                                                  motionBlur: MotionBlurPlan(project.motionBlur, fps: project.fps, preview: preview),
+                                                  frameCache: frameCache)
         // Split instructions by active composition tracks when multiple tracks exist, so AVFoundation only
         // decodes tracks visible at the current time instead of keeping every track's decoder running.
         vc.instructions = Self.buildInstructions(range: range, layers: layers, requiredTracks: requiredTracks,
                                                  canvas: canvas, offset: offset, captions: captions,
                                                  upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
                                                  light3D: luz, cameraLayers: orderedCameras, lightLayers: orderedLights,
-                                                 transparentBackground: transparentBackground, fallback: fullInstruction)
+                                                 transparentBackground: transparentBackground, motionBlur: fullInstruction.motionBlur,
+                                                 frameCache: frameCache,
+                                                 fallback: fullInstruction)
 
         var mix: AVMutableAudioMix?
         if !mixParams.isEmpty {
@@ -503,7 +509,8 @@ enum CompositionBuilder {
                                           canvas: CGSize, offset: CGPoint, captions: [CaptionLayer],
                                           upscale: Bool, hdr: Bool, camera3D: Camera3DData?, unitScale: Double,
                                           light3D: Light3DData?, cameraLayers: [Clip], lightLayers: [Clip],
-                                          transparentBackground: Bool, fallback: TimelineInstruction) -> [TimelineInstruction] {
+                                          transparentBackground: Bool, motionBlur: MotionBlurPlan?, frameCache: FrameCache?,
+                                          fallback: TimelineInstruction) -> [TimelineInstruction] {
         guard requiredTracks.count > 1, range.duration > .zero else { return [fallback] }
         let start = range.start, end = range.end
         var cuts: [CMTime] = [start, end]
@@ -546,7 +553,7 @@ enum CompositionBuilder {
                                        trackIDs: s.tracks, canvas: canvas, offset: offset,
                                        captions: subCaptions, upscale: upscale, hdr: hdr, camera3D: camera3D, unitScale: unitScale,
                                        light3D: light3D, cameraLayers: cameraLayers, lightLayers: lightLayers,
-                                       transparentBackground: transparentBackground)
+                                       transparentBackground: transparentBackground, motionBlur: motionBlur, frameCache: frameCache)
         }
     }
 
@@ -571,7 +578,7 @@ enum CompositionBuilder {
     private static func buildPrecompInstruction(
         _ sub: Composition, parentClip: Clip, rootProject: Project, media: MediaStore,
         comp: AVMutableComposition, canvas: CGSize, frame: CGRect, hdr: Bool, upscale: Bool,
-        requiredTracks: inout [CMPersistentTrackID], hasher: inout Hasher, depth: Int
+        requiredTracks: inout [CMPersistentTrackID], hasher: inout Hasher, depth: Int, preview: Bool
     ) -> TimelineInstruction? {
         guard depth <= 4 else { return nil }
         hasher.combine(sub.id)
@@ -640,7 +647,7 @@ enum CompositionBuilder {
                        let nested = rootProject.composition(nestedID),
                        let nestedInst = buildPrecompInstruction(nested, parentClip: clip, rootProject: rootProject, media: media,
                                                                 comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
-                                                                requiredTracks: &requiredTracks, hasher: &hasher, depth: depth + 1) {
+                                                                requiredTracks: &requiredTracks, hasher: &hasher, depth: depth + 1, preview: preview) {
                         subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(nestedInst),
                                                      cube: GradeBaker.cube(for: clip.grade), plan: plan,
                                                      fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
@@ -679,7 +686,9 @@ enum CompositionBuilder {
             captions: [], upscale: upscale && !hdr, hdr: hdr,
             camera3D: sub.camera3D, unitScale: unitScale, light3D: sub.light3D,
             cameraLayers: Array(subCams.reversed()), lightLayers: Array(subLights.reversed()),
-            transparentBackground: true
+            transparentBackground: true,
+            // Como en After Effects, el maestro y el obturador son los de la composición que se está viendo.
+            motionBlur: MotionBlurPlan(rootProject.motionBlur, fps: rootProject.fps, preview: preview)
         )
     }
 

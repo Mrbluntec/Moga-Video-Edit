@@ -214,6 +214,8 @@ struct Clip: Identifiable, Codable, Hashable {
     var light3D: Light3DData?
     /// MOGA: si no es nil, este clip es una **Precomposición** (After Effects) que renderiza `Project.composition(precompID)`.
     var precompID: UUID?
+    /// MOGA: interruptor de desenfoque de movimiento de la capa (nil: apagado).
+    var motionBlur: Bool?
 
     var isPrecomp: Bool { precompID != nil }
     var isFreeze: Bool { freeze == true }
@@ -579,6 +581,8 @@ struct Project: Codable, Equatable {
     var camera3D: Camera3DData?
     /// MOGA: la luz 3D de la composición. Nil: no hay luz y las capas 3D se ven sin sombrear.
     var light3D: Light3DData?
+    /// MOGA: desenfoque de movimiento de la composición (nil: nunca se ha usado).
+    var motionBlur: MotionBlur?
     /// MOGA: composiciones anidadas (Pre-comps y composiciones adicionales al estilo After Effects).
     var compositions: [Composition]?
     /// MOGA: composición abierta actualmente en el timeline (`nil` = Main Comp).
@@ -600,6 +604,7 @@ struct Composition: Identifiable, Codable, Equatable {
     var markers: [Marker]?
     var camera3D: Camera3DData?
     var light3D: Light3DData?
+    var motionBlur: MotionBlur?
 
     var duration: Double { clips.reduce(0) { max($0, $1.end) } }
 }
@@ -658,7 +663,7 @@ extension Project {
             name: activeCompositionName,
             width: width, height: height, fps: fps,
             videoTracks: videoTracks, audioTracks: audioTracks, clips: clips,
-            markers: markers, camera3D: camera3D, light3D: light3D
+            markers: markers, camera3D: camera3D, light3D: light3D, motionBlur: motionBlur
         )
         if let aid = activeCompID {
             var list = compositions ?? []
@@ -687,6 +692,7 @@ extension Project {
             markers = target.markers
             camera3D = target.camera3D
             light3D = target.light3D
+            motionBlur = target.motionBlur
             activeCompID = tid
             return true
         } else {
@@ -697,6 +703,7 @@ extension Project {
             markers = main.markers
             camera3D = main.camera3D
             light3D = main.light3D
+            motionBlur = main.motionBlur
             activeCompID = nil
             return true
         }
@@ -731,7 +738,7 @@ extension Project {
             videoTracks: subVideo.isEmpty ? [Track(kind: .video)] : subVideo,
             audioTracks: subAudio.isEmpty ? [Track(kind: .audio)] : subAudio,
             clips: shiftedClips,
-            markers: nil, camera3D: camera3D, light3D: light3D
+            markers: nil, camera3D: camera3D, light3D: light3D, motionBlur: motionBlur
         )
         var list = compositions ?? []
         list.append(comp)

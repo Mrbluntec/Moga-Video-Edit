@@ -374,6 +374,8 @@ struct InspectorView: View {
         cameraSection()
         // MOGA: la luz 3D, que sombrea las capas con 3D.
         lightSection()
+        // MOGA: el maestro y el obturador del desenfoque de movimiento.
+        motionBlurSettingsSection()
         // Folded unless opened (it stays as left): most work is SDR, and HDR is picked here on purpose. Folded, a
         // dot says the project is HDR.
         InspectorSection("Dynamic range", collapsedByDefault: true, marked: p.isHDR) {
@@ -595,6 +597,7 @@ struct InspectorView: View {
                 if movable.count == 1 { keyframeSection(movable[0]) }
                 if movable.count == 1, movable[0].kind == .video { trackSection(movable[0]) }
                 layer3DSection(movable)
+                motionBlurSection(movable)
             }
             if showColor || showEffects { blendSection(movable) }
             if showEffects { matteSection(movable) }
@@ -603,6 +606,7 @@ struct InspectorView: View {
             // MOGA: un titulo tambien lleva claves (las escribe el estabilizador) y soporte 3D + extrusión.
             keyframeSection(visual[0])
             layer3DSection([visual[0]])
+            motionBlurSection([visual[0]])
         }
         if showMotion, !visual.isEmpty { transitionSection(visual) }
         if showMotion, !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
@@ -1612,6 +1616,66 @@ struct InspectorView: View {
     }
 
     /// MOGA: el 3D de la capa: su profundidad y sus giros. Se ve en perspectiva con la cámara de la secuencia.
+    /// MOGA: el interruptor de desenfoque de movimiento de las capas elegidas.
+    @ViewBuilder private func motionBlurSection(_ clips: [Clip]) -> some View {
+        let capable = clips.filter(\.canMotionBlur)
+        if !capable.isEmpty {
+            let on = capable.allSatisfy { $0.motionBlur == true }
+            let master = model.project.motionBlur?.enabled == true
+            InspectorSection("Motion blur", collapsedByDefault: true, marked: capable.contains { $0.motionBlur == true }) {
+                titleRow("Blur its movement", icon: "wind") {
+                    Toggle("", isOn: Binding(get: { on }, set: { v in
+                        model.mutate { $0.setMotionBlur(v, clips: Set(capable.map(\.id))) }
+                    }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                }
+                if on && !master {
+                    Text("Off for the whole composition: turn it on in the sequence settings.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textFaint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    /// MOGA: los ajustes de la composición (como Composition Settings → Advanced en After Effects).
+    @ViewBuilder private func motionBlurSettingsSection() -> some View {
+        let mb = model.project.motionBlur ?? MotionBlur(enabled: false)
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let live: (@escaping (inout MotionBlur) -> Void) -> Void = { body in
+            model.live { p in
+                var m = p.motionBlur ?? MotionBlur(enabled: false)
+                body(&m)
+                p.motionBlur = m
+            }
+        }
+        InspectorSection("Motion blur", collapsedByDefault: true, marked: mb.enabled) {
+            titleRow("Enable", icon: "wind") {
+                Toggle("", isOn: Binding(get: { mb.enabled }, set: { v in
+                    model.mutate { p in
+                        var m = p.motionBlur ?? MotionBlur(enabled: false)
+                        m.enabled = v
+                        p.motionBlur = m
+                    }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+            if mb.enabled {
+                ParamRow(icon: .symbol("camera.aperture"), label: "Angle", value: mb.shutterAngle,
+                         range: MotionBlur.angleRange, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in live { $0.shutterAngle = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("timer"), label: "Phase", value: mb.shutterPhase,
+                         range: MotionBlur.phaseRange, step: 1, format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in live { $0.shutterPhase = v.rounded() } }, labelWidth: 66)
+                ParamRow(icon: .symbol("square.stack.3d.down.right"), label: "Samples", value: Double(mb.samples),
+                         range: Double(MotionBlur.sampleRange.lowerBound)...Double(MotionBlur.sampleRange.upperBound), step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in live { $0.samples = Int(v.rounded()) } }, labelWidth: 66)
+            }
+        }
+    }
+
     @ViewBuilder private func layer3DSection(_ clips: [Clip]) -> some View {
         let ids = Set(clips.map(\.id))
         let l3 = clips.first?.layer3D ?? Layer3D()

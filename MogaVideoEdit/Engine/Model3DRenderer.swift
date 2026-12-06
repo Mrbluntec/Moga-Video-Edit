@@ -44,9 +44,25 @@ final class Model3DRenderer: @unchecked Sendable {
     // MARK: - Carga de modelos (OBJ, USDZ, DAE, STL vía ModelIO/SceneKit + GLB/glTF 2.0 nativo)
 
     /// Carga y normaliza el nodo raíz del modelo 3D (cacheado por ruta + fecha de modificación).
-    func loadTemplate(url: URL) -> SCNNode? {
+    /// La huella del archivo, preguntada al disco como mucho cada 2 s: en un disco externo preguntarlo en
+    /// cada cuadro (y en cada muestra del desenfoque) cuesta varios milisegundos.
+    private func fileStamp(_ url: URL) -> String {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let known = stamps[url.path]
+        lock.unlock()
+        if let known, now - known.at < 2 { return known.stamp }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let stamp = "\(url.path)|\(attrs?[.size] ?? 0)|\(attrs?[.modificationDate] ?? Date.distantPast)"
+        lock.lock()
+        stamps[url.path] = (stamp, now)
+        lock.unlock()
+        return stamp
+    }
+    private var stamps: [String: (stamp: String, at: Double)] = [:]
+
+    func loadTemplate(url: URL) -> SCNNode? {
+        let stamp = fileStamp(url)
         lock.lock()
         if let cached = sceneCache[stamp] {
             lock.unlock()
@@ -63,6 +79,11 @@ final class Model3DRenderer: @unchecked Sendable {
         }
         guard let node = rawNode else { return nil }
         let normalized = Self.normalize(node)
+        // Con la caja ya escrita, SceneKit no la vuelve a medir (vértice a vértice) cada vez que un clon
+        // entra en la escena de un cuadro.
+        normalized.enumerateHierarchy { child, _ in
+            if let g = child.geometry { g.boundingBox = g.boundingBox }
+        }
 
         lock.lock()
         if sceneCache.count > 24 { sceneCache.removeAll() }
