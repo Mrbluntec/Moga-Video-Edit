@@ -820,7 +820,7 @@ private struct PenToolEmptyCanvas: View {
                 )
             HStack(spacing: 8) {
                 Image(systemName: "pencil.tip").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(hex: 0x38BDF8))
-                Text("Pen Tool — Click anywhere to create a freeform shape layer")
+                Text("Pen Tool — Click to create a new Line / Shape Layer (no layer selected)")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.white)
                 Spacer(minLength: 4)
                 Button("Done") { model.penToolActive = false }

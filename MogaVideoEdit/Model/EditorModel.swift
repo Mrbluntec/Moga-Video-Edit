@@ -202,20 +202,14 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    /// Crea una nueva máscara de trazado libre (`.freeform`) en el clip indicado (o crea un Shape Layer Solid
-    /// en el cabezal si no hay ningún clip transformable seleccionado) y activa la Pen Tool.
+    /// Crea una nueva máscara de trazado libre (`.freeform`) en el clip indicado/seleccionado,
+    /// o crea una **nueva capa Shape/Line independiente** encima del timeline si no hay ninguna capa seleccionada (filosofía After Effects).
     @discardableResult
     func startNewPenMask(on clipID: UUID? = nil, firstVertex: VectorMaskVertex? = nil) -> UUID? {
         pause()
-        var targetID = clipID ?? selection.first(where: { id in
+        let targetID = clipID ?? selection.first(where: { id in
             project.clips.first(where: { $0.id == id })?.isTransformable == true
         })
-        if targetID == nil {
-            let t = playhead
-            if let under = project.clips.last(where: { $0.isTransformable && t >= $0.start && t <= $0.end }) {
-                targetID = under.id
-            }
-        }
         var mask = VectorMask(shape: .freeform)
         mask.path = VectorMaskPath(vertices: firstVertex.map { [$0] } ?? [], closed: false)
         if let id = targetID {
@@ -232,18 +226,18 @@ final class EditorModel: ObservableObject {
             penToolActive = true
             return id
         } else {
-            // Sin clip en el cabezal: crear un Shape Layer (Solid) con trazo activo (8 px) para ver líneas/curvas al instante.
+            // Sin capa seleccionada: crear SIEMPRE una capa Shape/Line propia en una pista libre superior (como After Effects).
             mask.strokeWidth = 8.0
             mask.fillEnabled = true
             let t = project.snapFrame(playhead)
             let dur = 5.0
-            let existingTrack = project.freeTrack(.video, start: t, duration: dur) ?? project.videoTracks.last?.id
-            var solid = Clip(trackID: existingTrack ?? UUID(), kind: .solid, start: t, duration: dur)
+            let freeTrack = project.freeTrack(.video, start: t, duration: dur)
+            var solid = Clip(trackID: freeTrack ?? UUID(), kind: .solid, start: t, duration: dur)
             solid.color = RGBA(r: 0.96, g: 0.96, b: 0.98, a: 1)
             solid.vectorMasks = [mask]
             let newID = solid.id
-            mutate(action: "Pen Shape") { p in
-                if existingTrack == nil {
+            mutate(action: "Pen Shape Layer") { p in
+                if freeTrack == nil {
                     solid.trackID = p.addTrack(.video)
                 }
                 p.clips.append(solid)
