@@ -482,7 +482,15 @@ private struct VectorMaskHandles: View {
                 Button(m.strokeWidth > 0 ? "Stroke \(Int(m.strokeWidth.rounded()))px" : "Stroke Off") {
                     model.mutate(action: "Toggle Path Stroke") { p in
                         guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, idx < list.count else { return }
-                        list[idx].strokeWidth = list[idx].strokeWidth > 0 ? 0 : 8
+                        if list[idx].strokeWidth > 0 {
+                            list[idx].strokeWidth = 0
+                        } else {
+                            list[idx].strokeWidth = 8
+                            if p.clips[i].kind != .solid && list[idx].paintStyle == "reveal" {
+                                list[idx].paintStyle = "onOriginal"
+                                if list[idx].strokeColor == nil { list[idx].strokeColor = RGBA.white }
+                            }
+                        }
                         p.clips[i].vectorMasks = list
                     }
                 }
@@ -491,7 +499,7 @@ private struct VectorMaskHandles: View {
                 .foregroundStyle(m.strokeWidth > 0 ? Color.black : Color.white.opacity(0.85))
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(Capsule().fill(m.strokeWidth > 0 ? Theme.accent : Color.white.opacity(0.14)))
-                .help("Toggle vector line/stroke width (adjust exact px in Inspector)")
+                .help("Toggle vector line/stroke width (open or closed paths — full AE Stroke controls in Inspector)")
 
                 Button(m.fillEnabled ? "Fill On" : "Fill Off") {
                     model.mutate(action: "Toggle Path Fill") { p in
@@ -506,6 +514,28 @@ private struct VectorMaskHandles: View {
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(Capsule().fill(Color.white.opacity(m.fillEnabled ? 0.22 : 0.1)))
                 .help("Toggle interior fill for closed shapes")
+            }
+            if let idx = activeMaskIdx, !masks[idx].path.closed, masks[idx].path.vertices.count >= 2 {
+                Button("Finish Open") {
+                    model.mutate(action: "Finish Open Path") { p in
+                        guard let i = p.index(of: clip.id), var list = p.clips[i].vectorMasks, idx < list.count else { return }
+                        if list[idx].strokeWidth <= 0 {
+                            list[idx].strokeWidth = 8
+                            if p.clips[i].kind != .solid && list[idx].paintStyle == "reveal" {
+                                list[idx].paintStyle = "onOriginal"
+                                if list[idx].strokeColor == nil { list[idx].strokeColor = RGBA.white }
+                            }
+                        }
+                        p.clips[i].vectorMasks = list
+                    }
+                    model.penToolActive = false
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.black)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Theme.accent))
+                .help("Keep this line/curve open with Stroke and exit Pen Tool")
             }
             if let idx = activeMaskIdx, !masks[idx].path.closed, masks[idx].path.vertices.count >= 3 {
                 Button("Close Path") { closeMask(idx) }

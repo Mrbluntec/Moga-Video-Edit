@@ -703,6 +703,13 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                         if let v = a.value("vmask.\(idx).opacity", at: u) ?? o { masks[idx].opacity = min(max(v, 0), 1) }
                         if let v = a.value("vmask.\(idx).offsetX", at: u) { masks[idx].offsetX = v }
                         if let v = a.value("vmask.\(idx).offsetY", at: u) { masks[idx].offsetY = v }
+                        if let v = a.value("vmask.\(idx).strokeWidth", at: u) { masks[idx].strokeWidth = max(0, v) }
+                        if let v = a.value("vmask.\(idx).strokeOpacity", at: u) { masks[idx].strokeOpacity = min(max(v, 0), 1) }
+                        if let v = a.value("vmask.\(idx).dashOffset", at: u) { masks[idx].dashOffset = v }
+                        if let v = a.value("vmask.\(idx).trimStart", at: u) { masks[idx].trimStart = min(max(v, 0), 100) }
+                        if let v = a.value("vmask.\(idx).trimEnd", at: u) { masks[idx].trimEnd = min(max(v, 0), 100) }
+                        if let v = a.value("vmask.\(idx).trimOffset", at: u) { masks[idx].trimOffset = v }
+                        if let v = a.value("vmask.\(idx).wavePhase", at: u) { masks[idx].wavePhase = v }
                     }
                 }
                 // MOGA: la mascara que persigue al punto se mueve con el.

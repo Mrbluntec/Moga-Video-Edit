@@ -27,17 +27,63 @@ enum VectorMaskRenderer {
     /// se mueven con él (la rotoscopia).
     static func apply(_ image: CIImage, _ masks: [VectorMask], canvas: CGSize, track: CGPoint = .zero) -> CIImage {
         // MOGA: trazados abiertos sin trazo no recortan hasta cerrarse; si tienen strokeWidth > 0 (líneas/curvas),
-        // se renderizan desde 2 vértices igual que un Shape Layer de After Effects.
+        // se renderizan desde 2 vértices igual que un Shape Layer / Stroke de After Effects.
         let active = masks.filter { m in
             if m.strokeWidth > 0 && m.path.vertices.count >= 2 { return true }
             return !(m.shape == .freeform && (!m.path.closed || m.path.vertices.count < 3))
         }
         guard !active.isEmpty else { return image }
-        guard let cg = coverage(active, canvas: canvas, track: track) else { return image }
-        return image.applyingFilter("CIBlendWithAlphaMask", parameters: [
-            kCIInputBackgroundImageKey: CIImage.empty(),
-            kCIInputMaskImageKey: CIImage(cgImage: cg),
-        ])
+
+        // 1. Separar máscaras de recorte/relleno ("reveal") de trazos pintados encima ("onOriginal" / "onTransparent" o con strokeColor propio).
+        let revealMasks = active.filter { m in
+            let style = m.paintStyle.lowercased()
+            if style == "ontransparent" { return false }
+            if style == "onoriginal" { return m.fillEnabled && m.path.closed && m.path.vertices.count >= 3 }
+            // "reveal": recorta el clip/sólido (si tiene strokeColor propio, el relleno recorta y el trazo se pinta encima)
+            if m.strokeColor != nil { return m.fillEnabled && m.path.closed && m.path.vertices.count >= 3 }
+            return true
+        }
+        let paintedStrokes = active.filter { m in
+            guard m.strokeWidth > 0, m.path.vertices.count >= 2 else { return false }
+            let style = m.paintStyle.lowercased()
+            return style == "onoriginal" || style == "ontransparent" || m.strokeColor != nil
+        }
+
+        var result: CIImage
+        let onlyTransparent = active.allSatisfy { $0.paintStyle.lowercased() == "ontransparent" }
+        if onlyTransparent {
+            result = CIImage.empty().cropped(to: CGRect(origin: .zero, size: canvas))
+        } else if !revealMasks.isEmpty {
+            // Para las revealMasks con strokeColor propio, desactivamos el stroke en la fase de máscara para que no recorte el color del clip.
+            let maskPass = revealMasks.map { m -> VectorMask in
+                var copy = m
+                if copy.strokeColor != nil || copy.paintStyle.lowercased() == "onoriginal" {
+                    copy.strokeWidth = 0
+                }
+                return copy
+            }
+            if let cg = coverage(maskPass, canvas: canvas, track: track) {
+                result = image.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                    kCIInputBackgroundImageKey: CIImage.empty(),
+                    kCIInputMaskImageKey: CIImage(cgImage: cg),
+                ])
+            } else {
+                result = image
+            }
+        } else {
+            result = image
+        }
+
+        // 2. Componer los trazos pintados (color propio o Paint Style On Original / On Transparent).
+        if !paintedStrokes.isEmpty {
+            let w = max(1, Int(canvas.width.rounded())), h = max(1, Int(canvas.height.rounded()))
+            for strokeMask in paintedStrokes {
+                guard let strokeCG = renderColoredStroke(strokeMask, width: w, height: h, track: track) else { continue }
+                let strokeCI = CIImage(cgImage: strokeCG)
+                result = strokeCI.composited(over: result)
+            }
+        }
+        return result
     }
     /// La cobertura de las máscaras: blanca, con el valor en el alfa (1 dentro, 0 fuera).
     static func coverage(_ masks: [VectorMask], canvas: CGSize, track: CGPoint = .zero) -> CGImage? {
@@ -151,21 +197,276 @@ enum VectorMaskRenderer {
             ctx.fillPath()
         }
         if mask.strokeWidth > 0 && vs.count >= 2 {
-            let lineW = CGFloat(mask.strokeWidth * Double(h) / 1080.0)
-            ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 1)
-            ctx.setLineWidth(max(1, lineW))
-            switch mask.strokeCap.lowercased() {
-            case "butt", "flat": ctx.setLineCap(.butt)
-            case "square": ctx.setLineCap(.square)
-            default: ctx.setLineCap(.round)
-            }
-            ctx.setLineJoin(.round)
-            ctx.addPath(cg)
-            ctx.strokePath()
+            drawAEStroke(into: ctx, mask: mask, path: path, point: point, width: w, height: h)
         }
         var cover = [UInt8](repeating: 0, count: w * h)
         for i in 0..<(w * h) { cover[i] = buffer[i * 4 + 3] }
+        // Brush Hardness (AE Generate > Stroke): suaviza el borde del trazo cuando < 100 %.
+        if mask.strokeWidth > 0 && mask.brushHardness < 99 {
+            let lineW = mask.strokeWidth * Double(h) / 1080.0
+            let softPx = (1.0 - max(0, min(100, mask.brushHardness)) / 100.0) * lineW * 0.45
+            if softPx >= 1 {
+                boxBlur(&cover, w, h, radius: max(1, Int(softPx.rounded())))
+            }
+        }
         return cover
+    }
+
+    /// Renderiza un trazo coloreado premultiplicado (para Paint Style On Original / On Transparent o `strokeColor` propio).
+    private static func renderColoredStroke(_ mask: VectorMask, width w: Int, height h: Int, track: CGPoint) -> CGImage? {
+        var strokeOnly = mask
+        strokeOnly.fillEnabled = false
+        var cover = rasterize(strokeOnly, width: w, height: h, track: track)
+        let scale = Double(h) / 1080
+        let featherPx = max(0, mask.feather) * scale
+        if featherPx >= 1 {
+            boxBlur(&cover, w, h, radius: max(1, Int((featherPx / 2).rounded())))
+        }
+        let col = mask.strokeColor ?? RGBA.white
+        let alphaMul = min(max(mask.opacity * mask.strokeOpacity * col.a, 0), 1)
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        for i in 0..<(w * h) {
+            let cov = Double(cover[i]) / 255.0
+            let a = min(max(cov * alphaMul, 0), 1)
+            let a8 = UInt8((a * 255).rounded())
+            rgba[i * 4]     = UInt8((col.r * a * 255).rounded())
+            rgba[i * 4 + 1] = UInt8((col.g * a * 255).rounded())
+            rgba[i * 4 + 2] = UInt8((col.b * a * 255).rounded())
+            rgba[i * 4 + 3] = a8
+        }
+        guard let ctx = CGContext(data: &rgba, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        return ctx.makeImage()
+    }
+
+    /// Dibuja el trazo estilo After Effects (Trim Paths, Dashes, Line Cap/Join/Miter, Taper y Wave).
+    private static func drawAEStroke(into ctx: CGContext, mask: VectorMask, path: VectorMaskPath,
+                                     point: (Double, Double) -> CGPoint, width w: Int, height h: Int) {
+        let scale = CGFloat(h) / 1080.0
+        let lineW = max(1, CGFloat(mask.strokeWidth) * scale)
+        let sampled = samplePath(path, point: point)
+        guard sampled.count >= 2, let totalLen = sampled.last?.dist, totalLen > 0.5 else { return }
+
+        // Trim Paths (Start, End, Offset en grados)
+        let trimmedPieces = trimPolyline(sampled, totalLength: totalLen,
+                                         startPct: mask.trimStart, endPct: mask.trimEnd,
+                                         offsetDeg: mask.trimOffset, closed: path.closed)
+        guard !trimmedPieces.isEmpty else { return }
+
+        let cap: CGLineCap = switch mask.strokeCap.lowercased() {
+        case "butt", "flat": .butt
+        case "square": .square
+        default: .round
+        }
+        let join: CGLineJoin = switch mask.strokeJoin.lowercased() {
+        case "miter": .miter
+        case "bevel": .bevel
+        default: .round
+        }
+
+        let hasTaper = mask.taperStartLength > 0.01 || mask.taperEndLength > 0.01
+        let hasWave = mask.waveAmount > 0.01
+        let hasDash = mask.dashLength > 0.25
+
+        if !hasTaper && !hasWave {
+            // Ruta rápida CoreGraphics (nítida con Cap, Join, Miter Limit y Dashes nativos).
+            ctx.saveGState()
+            ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.setLineWidth(lineW)
+            ctx.setLineCap(cap)
+            ctx.setLineJoin(join)
+            ctx.setMiterLimit(CGFloat(max(1, mask.miterLimit)))
+            if hasDash {
+                let dLen = max(1, CGFloat(mask.dashLength) * scale)
+                let dGap = max(1, CGFloat(mask.dashGap > 0.25 ? mask.dashGap : mask.dashLength) * scale)
+                let phase = CGFloat(mask.dashOffset) * scale
+                ctx.setLineDash(phase: phase, lengths: [dLen, dGap])
+            }
+            for piece in trimmedPieces where piece.count >= 2 {
+                let sub = CGMutablePath()
+                sub.move(to: piece[0].pt)
+                for k in 1..<piece.count { sub.addLine(to: piece[k].pt) }
+                let fullClosed = path.closed && abs(mask.trimStart) < 0.01 && abs(mask.trimEnd - 100) < 0.01 && trimmedPieces.count == 1
+                if fullClosed { sub.closeSubpath() }
+                ctx.addPath(sub)
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+            return
+        }
+
+        // Ruta AE avanzada: grosor variable (Taper + Wave) con soporte de Dashes y Trim Paths.
+        ctx.saveGState()
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let tStartLen = min(max(mask.taperStartLength, 0), 100) / 100.0
+        let tEndLen   = min(max(mask.taperEndLength, 0), 100) / 100.0
+        let tStartW   = min(max(mask.taperStartWidth, 0), 100) / 100.0
+        let tEndW     = min(max(mask.taperEndWidth, 0), 100) / 100.0
+        let wAmp      = min(max(mask.waveAmount, 0), 100) / 100.0
+        let wLenPx    = max(4, CGFloat(mask.waveLength) * scale)
+        let wPhaseRad = CGFloat(mask.wavePhase * .pi / 180.0)
+        let dLen      = max(1, CGFloat(mask.dashLength) * scale)
+        let dGap      = max(1, CGFloat(mask.dashGap > 0.25 ? mask.dashGap : mask.dashLength) * scale)
+        let dPeriod   = dLen + dGap
+        let dOff      = CGFloat(mask.dashOffset) * scale
+
+        for piece in trimmedPieces where piece.count >= 2 {
+            let pieceStartDist = piece[0].dist
+            let pieceLen = max(1, (piece.last?.dist ?? pieceStartDist) - pieceStartDist)
+            for k in 0..<(piece.count - 1) {
+                let a = piece[k], b = piece[k + 1]
+                let midDist = ((a.dist + b.dist) * 0.5) - pieceStartDist
+                if hasDash {
+                    var m = (midDist + dOff).truncatingRemainder(dividingBy: dPeriod)
+                    if m < 0 { m += dPeriod }
+                    if m > dLen { continue }
+                }
+                func halfWidth(at d: CGFloat) -> CGFloat {
+                    let u = Double(min(max((d - pieceStartDist) / pieceLen, 0), 1))
+                    var factor = 1.0
+                    if tStartLen > 0.001 && u < tStartLen {
+                        let t = u / tStartLen
+                        let smooth = t * t * (3 - 2 * t)
+                        factor *= tStartW + (1 - tStartW) * smooth
+                    }
+                    if tEndLen > 0.001 && u > (1 - tEndLen) {
+                        let t = (1 - u) / tEndLen
+                        let smooth = t * t * (3 - 2 * t)
+                        factor *= tEndW + (1 - tEndW) * smooth
+                    }
+                    if wAmp > 0.001 {
+                        let wave = sin(Double((d - pieceStartDist) / wLenPx) * 2 * .pi + Double(wPhaseRad))
+                        factor *= max(0.05, 1.0 + wAmp * 0.65 * wave)
+                    }
+                    return max(0.35, lineW * 0.5 * CGFloat(factor))
+                }
+                let rA = halfWidth(at: a.dist)
+                let rB = halfWidth(at: b.dist)
+                let dx = b.pt.x - a.pt.x, dy = b.pt.y - a.pt.y
+                let segLen = hypot(dx, dy)
+                guard segLen > 0.01 else { continue }
+                let nx = -dy / segLen, ny = dx / segLen
+                let quad = CGMutablePath()
+                quad.move(to: CGPoint(x: a.pt.x + nx * rA, y: a.pt.y + ny * rA))
+                quad.addLine(to: CGPoint(x: b.pt.x + nx * rB, y: b.pt.y + ny * rB))
+                quad.addLine(to: CGPoint(x: b.pt.x - nx * rB, y: b.pt.y - ny * rB))
+                quad.addLine(to: CGPoint(x: a.pt.x - nx * rA, y: a.pt.y - ny * rA))
+                quad.closeSubpath()
+                ctx.addPath(quad)
+                ctx.fillPath()
+                // Uniones suaves entre segmentos
+                if rA >= 0.75 {
+                    ctx.fillEllipse(in: CGRect(x: a.pt.x - rA, y: a.pt.y - rA, width: rA * 2, height: rA * 2))
+                }
+            }
+            if cap == .round, let last = piece.last {
+                let rEnd = max(0.5, lineW * 0.5 * CGFloat(tEndLen > 0.001 ? tEndW : 1))
+                ctx.fillEllipse(in: CGRect(x: last.pt.x - rEnd, y: last.pt.y - rEnd, width: rEnd * 2, height: rEnd * 2))
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private struct SamplePoint {
+        let pt: CGPoint
+        let dist: CGFloat
+    }
+
+    /// Muestrea cada tramo Bézier cúbico del trazado a polilínea con distancia acumulada exacta.
+    private static func samplePath(_ path: VectorMaskPath, point: (Double, Double) -> CGPoint) -> [SamplePoint] {
+        let vs = path.vertices
+        guard vs.count >= 2 else { return [] }
+        let segCount = path.closed && vs.count > 2 ? vs.count : vs.count - 1
+        var out: [SamplePoint] = []
+        var total: CGFloat = 0
+        for s in 0..<segCount {
+            let a = vs[s]
+            let b = vs[(s + 1) % vs.count]
+            let p0 = point(a.x, a.y)
+            let p1 = point(a.x + a.outX, a.y + a.outY)
+            let p2 = point(b.x + b.inX, b.y + b.inY)
+            let p3 = point(b.x, b.y)
+            let chord = hypot(p3.x - p0.x, p3.y - p0.y)
+            let ctrl  = hypot(p1.x - p0.x, p1.y - p0.y) + hypot(p2.x - p1.x, p2.y - p1.y) + hypot(p3.x - p2.x, p3.y - p2.y)
+            let steps = max(8, min(96, Int((max(chord, ctrl) / 6).rounded())))
+            for j in 0...steps {
+                if s > 0 && j == 0 { continue }
+                let t = CGFloat(j) / CGFloat(steps)
+                let mt = 1 - t
+                let x = mt*mt*mt*p0.x + 3*mt*mt*t*p1.x + 3*mt*t*t*p2.x + t*t*t*p3.x
+                let y = mt*mt*mt*p0.y + 3*mt*mt*t*p1.y + 3*mt*t*t*p2.y + t*t*t*p3.y
+                let pt = CGPoint(x: x, y: y)
+                if let prev = out.last { total += hypot(pt.x - prev.pt.x, pt.y - prev.pt.y) }
+                out.append(SamplePoint(pt: pt, dist: total))
+            }
+        }
+        return out
+    }
+
+    /// Recorta una polilínea muestreada según Trim Paths (Start %, End %, Offset °).
+    private static func trimPolyline(_ pts: [SamplePoint], totalLength: CGFloat,
+                                     startPct: Double, endPct: Double, offsetDeg: Double,
+                                     closed: Bool) -> [[SamplePoint]] {
+        let a = min(max(startPct, 0), 100) / 100.0
+        let b = min(max(endPct, 0), 100) / 100.0
+        let lo = min(a, b), hi = max(a, b)
+        guard hi - lo > 0.0005 else { return [] }
+        let off = (offsetDeg / 360.0).truncatingRemainder(dividingBy: 1.0)
+
+        func slice(_ u0: Double, _ u1: Double) -> [SamplePoint] {
+            let d0 = CGFloat(min(max(u0, 0), 1)) * totalLength
+            let d1 = CGFloat(min(max(u1, 0), 1)) * totalLength
+            guard d1 > d0 + 0.05 else { return [] }
+            var res: [SamplePoint] = []
+            for i in 0..<(pts.count - 1) {
+                let pA = pts[i], pB = pts[i + 1]
+                if pB.dist < d0 { continue }
+                if pA.dist > d1 { break }
+                let span = max(0.0001, pB.dist - pA.dist)
+                if pA.dist < d0 && pB.dist >= d0 {
+                    let f = (d0 - pA.dist) / span
+                    res.append(SamplePoint(pt: CGPoint(x: pA.pt.x + (pB.pt.x - pA.pt.x) * f,
+                                                       y: pA.pt.y + (pB.pt.y - pA.pt.y) * f), dist: d0))
+                } else if res.isEmpty {
+                    res.append(pA)
+                }
+                if pB.dist <= d1 {
+                    res.append(pB)
+                } else {
+                    let f = (d1 - pA.dist) / span
+                    res.append(SamplePoint(pt: CGPoint(x: pA.pt.x + (pB.pt.x - pA.pt.x) * f,
+                                                       y: pA.pt.y + (pB.pt.y - pA.pt.y) * f), dist: d1))
+                    break
+                }
+            }
+            return res
+        }
+
+        if closed {
+            var s0 = lo + off
+            var s1 = hi + off
+            if s1 - s0 >= 0.999 { return [pts] }
+            s0 = s0.truncatingRemainder(dividingBy: 1.0); if s0 < 0 { s0 += 1 }
+            s1 = s1.truncatingRemainder(dividingBy: 1.0); if s1 < 0 { s1 += 1 }
+            if s0 < s1 {
+                let p = slice(s0, s1)
+                return p.count >= 2 ? [p] : []
+            } else {
+                // Envuelve alrededor del origen (0/1) en trazados cerrados.
+                let p1 = slice(s0, 1.0)
+                let p2 = slice(0.0, s1)
+                var out: [[SamplePoint]] = []
+                if p1.count >= 2 { out.append(p1) }
+                if p2.count >= 2 { out.append(p2) }
+                return out
+            }
+        } else {
+            let s0 = min(max(lo + off, 0), 1)
+            let s1 = min(max(hi + off, 0), 1)
+            let p = slice(s0, s1)
+            return p.count >= 2 ? [p] : []
+        }
     }
     /// Un desenfoque de caja separable sobre la cobertura (el de `mask_render.cpp` de Deathcore).
     private static func boxBlur(_ buffer: inout [UInt8], _ w: Int, _ h: Int, radius: Int) {

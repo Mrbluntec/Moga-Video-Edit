@@ -1297,18 +1297,173 @@ struct InspectorView: View {
                 }
                 .frame(width: 120)
             }
-            ParamRow(icon: .symbol("scribble.variable"), label: "Stroke", value: m.strokeWidth, range: 0...120, step: 1,
+            let vmSW = singleClip.map { $0.animValue("vmask.\(index).strokeWidth", base: m.strokeWidth, at: t) } ?? m.strokeWidth
+            ParamRow(icon: .symbol("scribble.variable"), label: "Stroke", value: vmSW, range: 0...120, step: 1,
                      format: { $0 < 0.5 ? "Off" : "\(Int($0.rounded())) px" }, onEditing: done,
-                     onChange: { v in vectorMaskEdit(ids, index) { $0.strokeWidth = v.clamped(to: 0...200) } },
+                     onChange: { v in
+                         let r = v.clamped(to: 0...200)
+                         vectorMaskEdit(ids, index) { $0.strokeWidth = r }
+                         if let sc = singleClip, sc.hasTrack("vmask.\(index).strokeWidth") {
+                             model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).strokeWidth", r, at: t) } }
+                         }
+                     },
+                     trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).strokeWidth", currentValue: vmSW) },
                      labelWidth: 66)
-            if m.strokeWidth > 0 {
+            if m.strokeWidth > 0 || vmSW > 0 {
+                // Paint Style (AE Generate > Stroke)
+                let styleIdx = m.paintStyle.lowercased() == "onoriginal" ? 1 : (m.paintStyle.lowercased() == "ontransparent" ? 2 : 0)
+                titleRow("Paint", icon: "paintbrush") {
+                    Segments(options: ["Reveal", "Over", "Only"], selected: styleIdx) { i in
+                        let st = i == 1 ? "onOriginal" : (i == 2 ? "onTransparent" : "reveal")
+                        vectorMaskEdit(ids, index, live: false) { $0.paintStyle = st }
+                    }
+                    .frame(width: 156)
+                }
+                // Stroke Color (propio del trazo)
+                titleRow("Stroke Color", icon: "paintpalette") {
+                    HStack(spacing: 6) {
+                        ColorPicker("", selection: Binding(
+                            get: { (m.strokeColor ?? RGBA.white).color },
+                            set: { c in vectorMaskEdit(ids, index, live: false) { $0.strokeColor = RGBA(c) } }
+                        ), supportsOpacity: true)
+                        .labelsHidden()
+                        if m.strokeColor != nil {
+                            Button("Clip") {
+                                vectorMaskEdit(ids, index, live: false) { $0.strokeColor = nil }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.textDim)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.field))
+                            .help("Inherit color from clip")
+                        }
+                    }
+                }
+                let vmSOp = singleClip.map { $0.animValue("vmask.\(index).strokeOpacity", base: m.strokeOpacity, at: t) } ?? m.strokeOpacity
+                ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Stroke Op", value: vmSOp * 100, range: 0...100, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in
+                             let r = (v / 100).clamped(to: 0...1)
+                             vectorMaskEdit(ids, index) { $0.strokeOpacity = r }
+                             if let sc = singleClip, sc.hasTrack("vmask.\(index).strokeOpacity") {
+                                 model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).strokeOpacity", r, at: t) } }
+                             }
+                         },
+                         trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).strokeOpacity", currentValue: vmSOp) },
+                         labelWidth: 66)
                 let capIdx = m.strokeCap == "butt" ? 1 : (m.strokeCap == "square" ? 2 : 0)
-                titleRow("Cap", icon: "line.diagonal") {
-                    Segments(options: ["Round", "Flat", "Square"], selected: capIdx) { i in
+                titleRow("Line Cap", icon: "line.diagonal") {
+                    Segments(options: ["Round", "Butt", "Square"], selected: capIdx) { i in
                         let cap = i == 1 ? "butt" : (i == 2 ? "square" : "round")
                         vectorMaskEdit(ids, index, live: false) { $0.strokeCap = cap }
                     }
-                    .frame(width: 150)
+                    .frame(width: 156)
+                }
+                let joinIdx = m.strokeJoin == "miter" ? 1 : (m.strokeJoin == "bevel" ? 2 : 0)
+                titleRow("Line Join", icon: "chevron.up.chevron.down") {
+                    Segments(options: ["Round", "Miter", "Bevel"], selected: joinIdx) { i in
+                        let j = i == 1 ? "miter" : (i == 2 ? "bevel" : "round")
+                        vectorMaskEdit(ids, index, live: false) { $0.strokeJoin = j }
+                    }
+                    .frame(width: 156)
+                }
+                ParamRow(icon: .symbol("aqi.medium"), label: "Hardness", value: m.brushHardness, range: 0...100, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.brushHardness = v.clamped(to: 0...100) } },
+                         labelWidth: 66)
+
+                // Trim Paths (AE)
+                let vmTS = singleClip.map { $0.animValue("vmask.\(index).trimStart", base: m.trimStart, at: t) } ?? m.trimStart
+                ParamRow(icon: .symbol("scissors"), label: "Trim Start", value: vmTS, range: 0...100, step: 0.5,
+                         format: { String(format: "%.1f%%", $0) }, onEditing: done,
+                         onChange: { v in
+                             let r = v.clamped(to: 0...100)
+                             vectorMaskEdit(ids, index) { $0.trimStart = r }
+                             if let sc = singleClip, sc.hasTrack("vmask.\(index).trimStart") {
+                                 model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).trimStart", r, at: t) } }
+                             }
+                         },
+                         trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).trimStart", currentValue: vmTS) },
+                         labelWidth: 66)
+                let vmTE = singleClip.map { $0.animValue("vmask.\(index).trimEnd", base: m.trimEnd, at: t) } ?? m.trimEnd
+                ParamRow(icon: .symbol("scissors"), label: "Trim End", value: vmTE, range: 0...100, step: 0.5,
+                         format: { String(format: "%.1f%%", $0) }, onEditing: done,
+                         onChange: { v in
+                             let r = v.clamped(to: 0...100)
+                             vectorMaskEdit(ids, index) { $0.trimEnd = r }
+                             if let sc = singleClip, sc.hasTrack("vmask.\(index).trimEnd") {
+                                 model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).trimEnd", r, at: t) } }
+                             }
+                         },
+                         trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).trimEnd", currentValue: vmTE) },
+                         labelWidth: 66)
+                let vmTO = singleClip.map { $0.animValue("vmask.\(index).trimOffset", base: m.trimOffset, at: t) } ?? m.trimOffset
+                ParamRow(icon: .symbol("arrow.triangle.2.circlepath"), label: "Trim Off", value: vmTO, range: -360...360, step: 1,
+                         format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in
+                             vectorMaskEdit(ids, index) { $0.trimOffset = v }
+                             if let sc = singleClip, sc.hasTrack("vmask.\(index).trimOffset") {
+                                 model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).trimOffset", v, at: t) } }
+                             }
+                         },
+                         trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).trimOffset", currentValue: vmTO) },
+                         labelWidth: 66)
+
+                // Dashes (AE)
+                ParamRow(icon: .symbol("line.3.horizontal.decrease"), label: "Dash", value: m.dashLength, range: 0...120, step: 1,
+                         format: { $0 < 0.5 ? "Solid" : "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.dashLength = v.clamped(to: 0...200) } },
+                         labelWidth: 66)
+                if m.dashLength > 0.25 {
+                    ParamRow(icon: .symbol("space"), label: "Dash Gap", value: m.dashGap, range: 0...120, step: 1,
+                             format: { $0 < 0.5 ? "Auto" : "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in vectorMaskEdit(ids, index) { $0.dashGap = v.clamped(to: 0...200) } },
+                             labelWidth: 66)
+                    let vmDO = singleClip.map { $0.animValue("vmask.\(index).dashOffset", base: m.dashOffset, at: t) } ?? m.dashOffset
+                    ParamRow(icon: .symbol("arrow.left.and.right"), label: "Dash Off", value: vmDO, range: -400...400, step: 1,
+                             format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in
+                                 vectorMaskEdit(ids, index) { $0.dashOffset = v }
+                                 if let sc = singleClip, sc.hasTrack("vmask.\(index).dashOffset") {
+                                     model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).dashOffset", v, at: t) } }
+                                 }
+                             },
+                             trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).dashOffset", currentValue: vmDO) },
+                             labelWidth: 66)
+                }
+
+                // Taper (AE)
+                ParamRow(icon: .symbol("triangle"), label: "Taper St", value: m.taperStartLength, range: 0...100, step: 1,
+                         format: { $0 < 0.5 ? "Off" : "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.taperStartLength = v.clamped(to: 0...100) } },
+                         labelWidth: 66)
+                ParamRow(icon: .symbol("triangle"), label: "Taper End", value: m.taperEndLength, range: 0...100, step: 1,
+                         format: { $0 < 0.5 ? "Off" : "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.taperEndLength = v.clamped(to: 0...100) } },
+                         labelWidth: 66)
+
+                // Wave (AE)
+                ParamRow(icon: .symbol("waveform.path"), label: "Wave", value: m.waveAmount, range: 0...100, step: 1,
+                         format: { $0 < 0.5 ? "Off" : "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in vectorMaskEdit(ids, index) { $0.waveAmount = v.clamped(to: 0...100) } },
+                         labelWidth: 66)
+                if m.waveAmount > 0.5 {
+                    ParamRow(icon: .symbol("ruler"), label: "Wave Len", value: m.waveLength, range: 6...240, step: 1,
+                             format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in vectorMaskEdit(ids, index) { $0.waveLength = v.clamped(to: 4...300) } },
+                             labelWidth: 66)
+                    let vmWP = singleClip.map { $0.animValue("vmask.\(index).wavePhase", base: m.wavePhase, at: t) } ?? m.wavePhase
+                    ParamRow(icon: .symbol("dial.low"), label: "Wave Ph", value: vmWP, range: -360...360, step: 1,
+                             format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                             onChange: { v in
+                                 vectorMaskEdit(ids, index) { $0.wavePhase = v }
+                                 if let sc = singleClip, sc.hasTrack("vmask.\(index).wavePhase") {
+                                     model.live(autoCommit: false) { p in if let i = p.index(of: sc.id) { p.clips[i].setKey("vmask.\(index).wavePhase", v, at: t) } }
+                                 }
+                             },
+                             trailing: singleClip.map { animKeyDiamond(for: $0, key: "vmask.\(index).wavePhase", currentValue: vmWP) },
+                             labelWidth: 66)
                 }
             }
             titleRow("Follows the tracker", icon: "viewfinder") {

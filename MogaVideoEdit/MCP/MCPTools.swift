@@ -914,8 +914,27 @@ enum MCPTools {
                  "follows_track": m.followsTrack,
                  "closed": m.path.closed,
                  "stroke_width": round3(m.strokeWidth),
+                 "stroke_color": m.strokeColor.map(hex) ?? NSNull(),
+                 "stroke_opacity": round3(m.strokeOpacity * 100),
                  "fill_enabled": m.fillEnabled,
                  "stroke_cap": m.strokeCap,
+                 "stroke_join": m.strokeJoin,
+                 "miter_limit": round3(m.miterLimit),
+                 "dash_length": round3(m.dashLength),
+                 "dash_gap": round3(m.dashGap),
+                 "dash_offset": round3(m.dashOffset),
+                 "trim_start": round3(m.trimStart),
+                 "trim_end": round3(m.trimEnd),
+                 "trim_offset": round3(m.trimOffset),
+                 "taper_start_length": round3(m.taperStartLength),
+                 "taper_end_length": round3(m.taperEndLength),
+                 "taper_start_width": round3(m.taperStartWidth),
+                 "taper_end_width": round3(m.taperEndWidth),
+                 "wave_amount": round3(m.waveAmount),
+                 "wave_length": round3(m.waveLength),
+                 "wave_phase": round3(m.wavePhase),
+                 "brush_hardness": round3(m.brushHardness),
+                 "paint_style": m.paintStyle,
                  "nodes": m.path.vertices.count] as [String: Any]
             }
         }
@@ -1058,7 +1077,7 @@ extension MCPTools {
                   "hue_saturation": ["type": "object", "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."],
                   "levels": ["type": "object", "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white), midtones (on the same 0...255 scale, between black and white: halfway leaves the midtones, nearer black brightens them, nearer white darkens them; it keeps them in proportion if black or white move after). Give black and white first when changing them too."],
                   "mask": ["type": "object", "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."],
-                  "vector_masks": ["type": "array", "items": ["type": "object"], "description": "Vector masks & Pen Tool shapes/lines (Bézier paths like After Effects). An entry without index adds one; with index (0...n-1) edits it; {index: 0, remove: true} removes it. Fields: shape (rectangle, ellipse, star, polygon or freeform), mode (add, subtract, intersect, difference), x, y, width, height, corner (0...100), points (3...12), inner (10...90), feather (0...200), expansion (-100...100), opacity (0...100), inverted (bool), offset_x, offset_y, closed (bool: false for open Pen Tool lines/curves), stroke_width (0...200 px for open lines or shape outlines), fill_enabled (bool: false for outline-only shapes), stroke_cap (round, butt, square), vertices ([{x, y, in_x, in_y, out_x, out_y}] in 0...1 frame coords for freeform Pen paths)."],
+                  "vector_masks": ["type": "array", "items": ["type": "object"], "description": "Vector masks & After Effects Pen Tool shapes/strokes (open or closed Bézier paths). An entry without index adds one; with index (0...n-1) edits it; {index: 0, remove: true} removes it. Fields: shape (rectangle, ellipse, star, polygon or freeform), mode (add, subtract, intersect, difference), x, y, width, height, corner (0...100), points (3...12), inner (10...90), feather (0...200), expansion (-100...100), opacity (0...100), inverted (bool), offset_x, offset_y, closed (bool: false for open Pen Tool lines/curves), stroke_width (0...200 px), stroke_color (#RRGGBB or null to inherit clip), stroke_opacity (0...100), fill_enabled (bool), stroke_cap (round, butt, square), stroke_join (round, miter, bevel), miter_limit (1...20), dash_length (0...200 px), dash_gap (0...200 px), dash_offset (px), trim_start (0...100%), trim_end (0...100%), trim_offset (deg), taper_start_length (0...100%), taper_end_length (0...100%), taper_start_width (0...100%), taper_end_width (0...100%), wave_amount (0...100%), wave_length (4...300 px), wave_phase (deg), brush_hardness (0...100%), paint_style (reveal, onOriginal, onTransparent), vertices ([{x, y, in_x, in_y, out_x, out_y}] in 0...1 frame coords). Keyframeable via set_keyframes: vmask.<i>.strokeWidth, strokeOpacity, trimStart, trimEnd, trimOffset, dashOffset, wavePhase."],
                   "green_screen": ["type": "object", "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."],
                   "fx": ["type": "object", "description": "Catalogue effects, one entry per kind: {\"glow\": {\"intensity\": 80}, \"invert\": {\"remove\": true}}. Each takes remove (true), on (boolean), amount (0...100, how much of the effect shows; default 100) and its own controls. Kinds and controls (each 0...100 unless noted): \(FXLibrary.all.map { d in d.kind + " (" + (d.params.map { $0.key + ($0.range.lowerBound < 0 || $0.range.upperBound > 100 ? " \(Int($0.range.lowerBound))...\(Int($0.range.upperBound))" : "") }.joined(separator: ", ")) + ")" }.joined(separator: "; "))."],
                   "particles": ["type": "object", "description": "For a solid: make it a particle emitter, or change it ({remove: true} to make it a plain card). Fields: sprite (soft, dot, spark, square), rate (per second), life (seconds), speed (0-150), angle (degrees, 0 is up), spread (degrees), gravity (-150...150), size (percent of the short side), size_end (percent), x, y (percent from the top-left), width (percent), end_color (hex), fade_color (bool), prewarm (bool), seed. The solid's colour is the birth colour. Or preset: sparks, snow, embers, fireflies, stars, confetti."],
@@ -1678,10 +1697,41 @@ extension MCPTools {
                     if let v = double(o["offset_y"]) { m.offsetY = v.clamped(to: -2...2) }
                     if let b = o["follows_track"] as? Bool { m.followsTrack = b }
                     if let v = double(o["stroke_width"]) { m.strokeWidth = v.clamped(to: 0...200) }
+                    if o["stroke_color"] is NSNull {
+                        m.strokeColor = nil
+                    } else if let hexStr = o["stroke_color"] as? String {
+                        if hexStr.isEmpty || hexStr.lowercased() == "none" { m.strokeColor = nil }
+                        else { m.strokeColor = try colorArg(hexStr) }
+                    }
+                    if let v = double(o["stroke_opacity"]) { m.strokeOpacity = (v / 100).clamped(to: 0...1) }
                     if let b = o["fill_enabled"] as? Bool { m.fillEnabled = b }
                     if let s = o["stroke_cap"] as? String {
                         let low = s.lowercased()
                         m.strokeCap = (low == "butt" || low == "flat") ? "butt" : (low == "square" ? "square" : "round")
+                    }
+                    if let s = o["stroke_join"] as? String {
+                        let low = s.lowercased()
+                        m.strokeJoin = low == "miter" ? "miter" : (low == "bevel" ? "bevel" : "round")
+                    }
+                    if let v = double(o["miter_limit"]) { m.miterLimit = v.clamped(to: 1...20) }
+                    if let v = double(o["dash_length"]) { m.dashLength = v.clamped(to: 0...200) }
+                    if let v = double(o["dash_gap"]) { m.dashGap = v.clamped(to: 0...200) }
+                    if let v = double(o["dash_offset"]) { m.dashOffset = v }
+                    if let v = double(o["trim_start"]) { m.trimStart = v.clamped(to: 0...100) }
+                    if let v = double(o["trim_end"]) { m.trimEnd = v.clamped(to: 0...100) }
+                    if let v = double(o["trim_offset"]) { m.trimOffset = v }
+                    if let v = double(o["taper_start_length"]) { m.taperStartLength = v.clamped(to: 0...100) }
+                    if let v = double(o["taper_end_length"]) { m.taperEndLength = v.clamped(to: 0...100) }
+                    if let v = double(o["taper_start_width"]) { m.taperStartWidth = v.clamped(to: 0...100) }
+                    if let v = double(o["taper_end_width"]) { m.taperEndWidth = v.clamped(to: 0...100) }
+                    if let v = double(o["wave_amount"]) { m.waveAmount = v.clamped(to: 0...100) }
+                    if let v = double(o["wave_length"]) { m.waveLength = v.clamped(to: 4...300) }
+                    if let v = double(o["wave_phase"]) { m.wavePhase = v }
+                    if let v = double(o["brush_hardness"]) { m.brushHardness = v.clamped(to: 0...100) }
+                    if let s = o["paint_style"] as? String {
+                        let low = s.lowercased()
+                        m.paintStyle = (low == "onoriginal" || low == "over") ? "onOriginal"
+                            : ((low == "ontransparent" || low == "only") ? "onTransparent" : "reveal")
                     }
                     // MOGA: trazado libre con vértices Bézier (Pen Tool por MCP: líneas abiertas o figuras cerradas).
                     if let verts = o["vertices"] as? [[String: Any]], !verts.isEmpty {

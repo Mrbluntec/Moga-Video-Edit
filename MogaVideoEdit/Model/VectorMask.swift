@@ -101,15 +101,51 @@ struct VectorMask: Codable, Hashable {
     /// MOGA: grosor del trazo/línea (en puntos de un cuadro de 1080 de alto; 0 = sin trazo).
     /// Permite dibujar líneas/curvas abiertas con el Pen Tool o contornos en figuras cerradas.
     var strokeWidth = 0.0
+    /// MOGA: color propio del trazo (nil = usa el color/imagen del clip; definido = pinta el trazo con este color).
+    var strokeColor: RGBA? = nil
+    /// MOGA: opacidad del trazo, 0...1.
+    var strokeOpacity = 1.0
     /// MOGA: si se rellena el interior cuando el trazado está cerrado (desactivar para figuras solo contorno).
     var fillEnabled = true
     /// MOGA: remate de las puntas del trazo: "round", "butt" o "square".
     var strokeCap = "round"
+    /// MOGA: unión de esquinas del trazo: "round", "miter" o "bevel".
+    var strokeJoin = "round"
+    /// MOGA: límite de inglete para strokeJoin == "miter".
+    var miterLimit = 4.0
+    /// MOGA: Dashes estilo After Effects (longitud de guion y espacio en px a 1080p; 0 = línea continua).
+    var dashLength = 0.0
+    var dashGap = 0.0
+    var dashOffset = 0.0
+    /// MOGA: Trim Paths estilo After Effects (start/end en 0...100 %, offset en grados -360...360).
+    var trimStart = 0.0
+    var trimEnd = 100.0
+    var trimOffset = 0.0
+    /// MOGA: Taper estilo After Effects (estrechamiento de puntas: longitud y ancho inicial/final en 0...100 %).
+    var taperStartLength = 0.0
+    var taperEndLength = 0.0
+    var taperStartWidth = 0.0
+    var taperEndWidth = 0.0
+    /// MOGA: Wave estilo After Effects (ondulación sobre el trazo: amount 0...100 %, length en px, phase en grados).
+    var waveAmount = 0.0
+    var waveLength = 40.0
+    var wavePhase = 0.0
+    /// MOGA: dureza del pincel (AE Generate > Stroke: 0...100 %, 100 = borde nítido).
+    var brushHardness = 100.0
+    /// MOGA: Paint Style (AE Generate > Stroke): "reveal" (recorta el clip/sólido), "onOriginal" (pinta encima), "onTransparent" (solo trazo).
+    var paintStyle = "reveal"
     init(shape: Shape = .rectangle, x: Double = 0.5, y: Double = 0.5, width: Double = 0.5, height: Double = 0.5,
          corner: Double = 0, points: Int = 5, inner: Double = 0.45, mode: Mode = .add,
          feather: Double = 0, expansion: Double = 0, opacity: Double = 1, inverted: Bool = false,
          offsetX: Double = 0, offsetY: Double = 0, followsTrack: Bool = false,
-         strokeWidth: Double = 0, fillEnabled: Bool = true, strokeCap: String = "round") {
+         strokeWidth: Double = 0, strokeColor: RGBA? = nil, strokeOpacity: Double = 1,
+         fillEnabled: Bool = true, strokeCap: String = "round", strokeJoin: String = "round",
+         miterLimit: Double = 4, dashLength: Double = 0, dashGap: Double = 0, dashOffset: Double = 0,
+         trimStart: Double = 0, trimEnd: Double = 100, trimOffset: Double = 0,
+         taperStartLength: Double = 0, taperEndLength: Double = 0,
+         taperStartWidth: Double = 0, taperEndWidth: Double = 0,
+         waveAmount: Double = 0, waveLength: Double = 40, wavePhase: Double = 0,
+         brushHardness: Double = 100, paintStyle: String = "reveal") {
         self.shape = shape
         self.x = x
         self.y = y
@@ -127,8 +163,27 @@ struct VectorMask: Codable, Hashable {
         self.offsetY = offsetY
         self.followsTrack = followsTrack
         self.strokeWidth = strokeWidth
+        self.strokeColor = strokeColor
+        self.strokeOpacity = strokeOpacity
         self.fillEnabled = fillEnabled
         self.strokeCap = strokeCap
+        self.strokeJoin = strokeJoin
+        self.miterLimit = miterLimit
+        self.dashLength = dashLength
+        self.dashGap = dashGap
+        self.dashOffset = dashOffset
+        self.trimStart = trimStart
+        self.trimEnd = trimEnd
+        self.trimOffset = trimOffset
+        self.taperStartLength = taperStartLength
+        self.taperEndLength = taperEndLength
+        self.taperStartWidth = taperStartWidth
+        self.taperEndWidth = taperEndWidth
+        self.waveAmount = waveAmount
+        self.waveLength = waveLength
+        self.wavePhase = wavePhase
+        self.brushHardness = brushHardness
+        self.paintStyle = paintStyle
         path = VectorMaskPath.generated(shape: shape, x: x, y: y, width: width, height: height,
                                         corner: corner, points: points, inner: inner)
     }
@@ -395,7 +450,11 @@ extension VectorMask {
     enum CodingKeys: String, CodingKey {
         case shape, path, x, y, width, height, corner, points, inner
         case mode, feather, expansion, opacity, inverted, offsetX, offsetY, followsTrack
-        case strokeWidth, fillEnabled, strokeCap
+        case strokeWidth, strokeColor, strokeOpacity, fillEnabled, strokeCap, strokeJoin, miterLimit
+        case dashLength, dashGap, dashOffset
+        case trimStart, trimEnd, trimOffset
+        case taperStartLength, taperEndLength, taperStartWidth, taperEndWidth
+        case waveAmount, waveLength, wavePhase, brushHardness, paintStyle
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -418,7 +477,26 @@ extension VectorMask {
         offsetY = try c.value(.offsetY, d.offsetY)
         followsTrack = try c.value(.followsTrack, d.followsTrack)
         strokeWidth = try c.value(.strokeWidth, d.strokeWidth)
+        strokeColor = try c.decodeIfPresent(RGBA.self, forKey: .strokeColor)
+        strokeOpacity = try c.value(.strokeOpacity, d.strokeOpacity)
         fillEnabled = try c.value(.fillEnabled, d.fillEnabled)
         strokeCap = try c.value(.strokeCap, d.strokeCap)
+        strokeJoin = try c.value(.strokeJoin, d.strokeJoin)
+        miterLimit = try c.value(.miterLimit, d.miterLimit)
+        dashLength = try c.value(.dashLength, d.dashLength)
+        dashGap = try c.value(.dashGap, d.dashGap)
+        dashOffset = try c.value(.dashOffset, d.dashOffset)
+        trimStart = try c.value(.trimStart, d.trimStart)
+        trimEnd = try c.value(.trimEnd, d.trimEnd)
+        trimOffset = try c.value(.trimOffset, d.trimOffset)
+        taperStartLength = try c.value(.taperStartLength, d.taperStartLength)
+        taperEndLength = try c.value(.taperEndLength, d.taperEndLength)
+        taperStartWidth = try c.value(.taperStartWidth, d.taperStartWidth)
+        taperEndWidth = try c.value(.taperEndWidth, d.taperEndWidth)
+        waveAmount = try c.value(.waveAmount, d.waveAmount)
+        waveLength = try c.value(.waveLength, d.waveLength)
+        wavePhase = try c.value(.wavePhase, d.wavePhase)
+        brushHardness = try c.value(.brushHardness, d.brushHardness)
+        paintStyle = try c.value(.paintStyle, d.paintStyle)
     }
 }
