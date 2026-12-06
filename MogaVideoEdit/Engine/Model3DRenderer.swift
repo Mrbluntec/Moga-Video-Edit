@@ -159,7 +159,7 @@ final class Model3DRenderer: @unchecked Sendable {
         var rotZ: Double = 0      // grados
         var time: Double = 0      // segundos locales del clip (para animaciones embebidas)
         var camera: Camera3DData?
-        var light: Light3DData?
+        var lights: [Light3DData] = []
     }
 
     /// Renderiza el modelo 3D en Metal sobre fondo transparente y devuelve una `CIImage` de tamaño `size`.
@@ -212,13 +212,22 @@ final class Model3DRenderer: @unchecked Sendable {
             let cy = -cam.posY * worldScale
             let cz = -cam.posZ * worldScale
             camNode.position = SCNVector3(cx, cy, cz)
-            let lookTarget = SCNVector3(cam.poiX * worldScale, -cam.poiY * worldScale, -cam.poiZ * worldScale)
-            let dx = lookTarget.x - camNode.position.x
-            let dy = lookTarget.y - camNode.position.y
-            let dz = lookTarget.z - camNode.position.z
-            if (dx * dx + dy * dy + dz * dz) > 1e-6 {
-                camNode.look(at: lookTarget)
+            if cam.effectiveTwoNode {
+                let lookTarget = SCNVector3(cam.poiX * worldScale, -cam.poiY * worldScale, -cam.poiZ * worldScale)
+                let dx = lookTarget.x - camNode.position.x
+                let dy = lookTarget.y - camNode.position.y
+                let dz = lookTarget.z - camNode.position.z
+                if (dx * dx + dy * dy + dz * dz) > 1e-6 {
+                    camNode.look(at: lookTarget)
+                    if abs(cam.rotX) > 1e-4 || abs(cam.rotY) > 1e-4 || abs(cam.rotZ) > 1e-4 {
+                        let q = Transform3D.quatFromEuler(cam.rotX * deg, cam.rotY * deg, -cam.rotZ * deg)
+                        camNode.localRotate(by: SCNQuaternion(x: q.x, y: q.y, z: q.z, w: q.w))
+                    }
+                } else {
+                    camNode.eulerAngles = SCNVector3(cam.rotX * deg, cam.rotY * deg, -cam.rotZ * deg)
+                }
             } else {
+                // One-Node Camera (After Effects): orientación libre X/Y/Z sin Point of Interest.
                 camNode.eulerAngles = SCNVector3(cam.rotX * deg, cam.rotY * deg, -cam.rotZ * deg)
             }
         } else {
@@ -227,8 +236,8 @@ final class Model3DRenderer: @unchecked Sendable {
         }
         scene.rootNode.addChildNode(camNode)
 
-        // Iluminación de estudio (o sincronizada con la luz 3D de la composición).
-        Self.addLighting(to: scene.rootNode, light: params.light, worldScale: worldScale)
+        // Iluminación de estudio (o múltiples luces 3D activas estilo After Effects).
+        Self.addLighting(to: scene.rootNode, lights: params.lights, worldScale: worldScale)
 
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = colorTex
@@ -260,6 +269,304 @@ final class Model3DRenderer: @unchecked Sendable {
         return flipped.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
     }
 
+    // MARK: - Unified 3D Scene Engine (After Effects Advanced 3D — Shared Z-Buffer & Shadows)
+
+    enum UnifiedItem {
+        case model3D(url: URL, posX: Double, posY: Double, posZ: Double, scale: Double,
+                     rotX: Double, rotY: Double, rotZ: Double, time: Double, opacity: Double, material: Layer3D)
+        case plane(image: CIImage, worldMatrix: Transform3D.Mat4, opacity: Double, material: Layer3D)
+        case extrudedText(style: TextStyle, depth: Double, worldMatrix: Transform3D.Mat4, opacity: Double, material: Layer3D)
+    }
+
+    /// Convierte una matriz 4×4 de mundo de `Transform3D` (píxeles, +Y abajo, +Z adentro)
+    /// a `SCNMatrix4` de SceneKit (+Y arriba, +Z afuera, alto de lienzo = 4.0 unidades).
+    private static func scnMatrix(from m: Transform3D.Mat4, worldScale: Double) -> SCNMatrix4 {
+        let s: [Double] = [1, -1, -1]
+        var r = SCNMatrix4Identity
+        // Column 0
+        r.m11 = CGFloat(m[0, 0] * s[0] * s[0]); r.m12 = CGFloat(m[0, 1] * s[1] * s[0]); r.m13 = CGFloat(m[0, 2] * s[2] * s[0]); r.m14 = 0
+        // Column 1
+        r.m21 = CGFloat(m[1, 0] * s[0] * s[1]); r.m22 = CGFloat(m[1, 1] * s[1] * s[1]); r.m23 = CGFloat(m[1, 2] * s[2] * s[1]); r.m24 = 0
+        // Column 2
+        r.m31 = CGFloat(m[2, 0] * s[0] * s[2]); r.m32 = CGFloat(m[2, 1] * s[1] * s[2]); r.m33 = CGFloat(m[2, 2] * s[2] * s[2]); r.m34 = 0
+        // Column 3 (translation)
+        r.m41 = CGFloat(m[3, 0] * worldScale)
+        r.m42 = CGFloat(-m[3, 1] * worldScale)
+        r.m43 = CGFloat(-m[3, 2] * worldScale)
+        r.m44 = 1
+        return r
+    }
+
+    /// Renderiza un bloque contiguo de capas 3D (modelos `.obj`/`.glb`/`.usdz`, planos de video/imagen/sólido/texto
+    /// y texto extruido en 3D) dentro de UNA SOLA escena Metal/SceneKit con Z-buffer de 32 bits compartido,
+    /// intersección real píxel a píxel y sombras proyectadas entre capas (After Effects Unified 3D).
+    func renderUnifiedScene(items: [UnifiedItem], size: CGSize, context: CIContext,
+                            camera: Camera3DData?, lights: [Light3DData],
+                            viewportOverride: Viewport3DState.Snapshot? = nil,
+                            unitScale: Double = 1.0) -> CIImage? {
+        let w = Int(size.width.rounded()), h = Int(size.height.rounded())
+        guard w > 1, h > 1, !items.isEmpty, let device, let queue = commandQueue, let renderer else { return nil }
+
+        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        colorDesc.usage = [.renderTarget, .shaderRead]
+        colorDesc.storageMode = .private
+        guard let colorTex = device.makeTexture(descriptor: colorDesc) else { return nil }
+
+        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
+        depthDesc.usage = .renderTarget
+        depthDesc.storageMode = .private
+        guard let depthTex = device.makeTexture(descriptor: depthDesc) else { return nil }
+
+        let scene = SCNScene()
+        scene.background.contents = NSColor.clear
+
+        let worldScale = 4.0 / max(Double(h), 1.0)
+        let deg = Double.pi / 180.0
+        let planeW = CGFloat(Double(w) * worldScale)
+        let planeH = CGFloat(Double(h) * worldScale)
+        let renderRect = CGRect(x: 0, y: 0, width: w, height: h)
+        var maxAnimTime = 0.0
+
+        for item in items {
+            switch item {
+            case .model3D(let url, let posX, let posY, let posZ, let scale, let rotX, let rotY, let rotZ, let time, let opacity, let mat):
+                guard let template = loadTemplate(url: url) else { continue }
+                let node = template.clone()
+                node.position = SCNVector3(posX * Double(w) * worldScale, -posY * Double(h) * worldScale, -posZ * worldScale)
+                let s = max(0.01, scale)
+                node.scale = SCNVector3(s, s, s)
+                node.eulerAngles = SCNVector3(rotX * deg, rotY * deg, -rotZ * deg)
+                node.opacity = CGFloat(min(1, max(0, opacity)))
+                node.castsShadow = mat.effectiveCastsShadows
+                scene.rootNode.addChildNode(node)
+                maxAnimTime = max(maxAnimTime, time)
+
+            case .plane(let ciImage, let worldMatrix, let opacity, let mat):
+                guard let cg = context.createCGImage(ciImage.cropped(to: renderRect), from: renderRect) else { continue }
+                let geom = SCNPlane(width: planeW, height: planeH)
+                let scnMat = SCNMaterial()
+                scnMat.diffuse.contents = cg
+                scnMat.isDoubleSided = true
+                scnMat.transparencyMode = .aOne
+                if mat.effectiveAcceptsLights && !lights.isEmpty {
+                    scnMat.lightingModel = .blinn
+                    let amb = min(1, max(0, mat.effectiveMatAmbient))
+                    scnMat.ambient.contents = NSColor(white: amb, alpha: 1)
+                    scnMat.diffuse.intensity = CGFloat(max(0, mat.effectiveMatDiffuse))
+                    scnMat.specular.contents = NSColor(white: min(1, max(0, mat.effectiveMatSpecular * 0.5)), alpha: 1)
+                    scnMat.shininess = CGFloat(min(1, max(0.05, mat.effectiveMatShininess * 0.25)))
+                } else {
+                    scnMat.lightingModel = .constant
+                }
+                geom.materials = [scnMat]
+                let node = SCNNode(geometry: geom)
+                node.transform = Self.scnMatrix(from: worldMatrix, worldScale: worldScale)
+                node.opacity = CGFloat(min(1, max(0, opacity)))
+                node.castsShadow = mat.effectiveCastsShadows
+                scene.rootNode.addChildNode(node)
+
+            case .extrudedText(let style, let depth, let worldMatrix, let opacity, let mat):
+                let str = style.string.isEmpty ? "Text" : style.string
+                let scnText = SCNText(string: str, extrusionDepth: CGFloat(max(1, depth) * worldScale))
+                let ptSize = CGFloat(style.size * (Double(h) / 1080.0) * worldScale)
+                let baseFont: NSFont = {
+                    if !style.fontName.isEmpty, let f = NSFont(name: style.fontName, size: ptSize) { return f }
+                    return NSFont.systemFont(ofSize: ptSize, weight: style.bold ? .bold : .regular)
+                }()
+                let font = style.bold ? NSFontManager.shared.convert(baseFont, toHaveTrait: .boldFontMask) : baseFont
+                scnText.font = font
+                scnText.flatness = 0.08
+                scnText.chamferRadius = CGFloat(min(depth * 0.08, 4.0) * worldScale)
+
+                let frontMat = SCNMaterial()
+                frontMat.diffuse.contents = style.color.nsColor
+                frontMat.lightingModel = (mat.effectiveAcceptsLights && !lights.isEmpty) ? .blinn : .constant
+                frontMat.specular.contents = NSColor(white: min(1, max(0, mat.effectiveMatSpecular * 0.6)), alpha: 1)
+                let sideMat = SCNMaterial()
+                sideMat.diffuse.contents = NSColor(srgbRed: style.color.r * 0.72, green: style.color.g * 0.72, blue: style.color.b * 0.72, alpha: style.color.a)
+                sideMat.lightingModel = (mat.effectiveAcceptsLights && !lights.isEmpty) ? .blinn : .constant
+                sideMat.specular.contents = NSColor(white: min(1, max(0, mat.effectiveMatSpecular * 0.8)), alpha: 1)
+                scnText.materials = [frontMat, frontMat, sideMat, sideMat, sideMat]
+
+                let textNode = SCNNode(geometry: scnText)
+                let (bMin, bMax) = scnText.boundingBox
+                textNode.pivot = SCNMatrix4MakeTranslation(
+                    (bMin.x + bMax.x) * 0.5,
+                    (bMin.y + bMax.y) * 0.5,
+                    (bMin.z + bMax.z) * 0.5
+                )
+                textNode.castsShadow = mat.effectiveCastsShadows
+
+                let holder = SCNNode()
+                holder.addChildNode(textNode)
+                // Alinear posición base del título (style.x / style.y en 0...1) antes de aplicar la matriz 3D
+                let offsetX = CGFloat((style.x - 0.5) * Double(w) * worldScale)
+                let offsetY = CGFloat(-(style.y - 0.5) * Double(h) * worldScale)
+                textNode.position = SCNVector3(offsetX, offsetY, 0)
+                holder.transform = Self.scnMatrix(from: worldMatrix, worldScale: worldScale)
+                holder.opacity = CGFloat(min(1, max(0, opacity)))
+                scene.rootNode.addChildNode(holder)
+            }
+        }
+
+        // Cámara (Active Camera o Viewport 3D Inspection Camera en preview)
+        let camNode = SCNNode()
+        let scnCam = SCNCamera()
+        scnCam.zNear = 0.05
+        scnCam.zFar = 600.0
+        let inspectView = viewportOverride?.view ?? .active
+        if inspectView == .active {
+            let fov = min(max(camera?.fov ?? 50.0, 5.0), 160.0)
+            scnCam.fieldOfView = fov
+            let defaultCamZ = 2.0 / tan(fov * 0.5 * deg)
+            if let cam = camera, cam.enabled {
+                camNode.position = SCNVector3(cam.posX * worldScale, -cam.posY * worldScale, -cam.posZ * worldScale)
+                if cam.effectiveTwoNode {
+                    let lookTarget = SCNVector3(cam.poiX * worldScale, -cam.poiY * worldScale, -cam.poiZ * worldScale)
+                    let dx = lookTarget.x - camNode.position.x
+                    let dy = lookTarget.y - camNode.position.y
+                    let dz = lookTarget.z - camNode.position.z
+                    if (dx * dx + dy * dy + dz * dz) > 1e-6 {
+                        camNode.look(at: lookTarget)
+                        if abs(cam.rotX) > 1e-4 || abs(cam.rotY) > 1e-4 || abs(cam.rotZ) > 1e-4 {
+                            let q = Transform3D.quatFromEuler(cam.rotX * deg, cam.rotY * deg, -cam.rotZ * deg)
+                            camNode.localRotate(by: SCNQuaternion(x: q.x, y: q.y, z: q.z, w: q.w))
+                        }
+                    } else {
+                        camNode.eulerAngles = SCNVector3(cam.rotX * deg, cam.rotY * deg, -cam.rotZ * deg)
+                    }
+                } else {
+                    camNode.eulerAngles = SCNVector3(cam.rotX * deg, cam.rotY * deg, -cam.rotZ * deg)
+                }
+                if cam.dofEnabled {
+                    scnCam.wantsDepthOfField = true
+                    scnCam.focusDistance = CGFloat(max(0.1, cam.effectiveFocusDistance * worldScale))
+                    scnCam.fStop = CGFloat(max(0.8, 32.0 / max(1.0, cam.dofAperture * 0.35)))
+                }
+            } else {
+                camNode.position = SCNVector3(0, 0, defaultCamZ)
+                camNode.look(at: SCNVector3(0, 0, 0))
+            }
+        } else if let snap = viewportOverride {
+            scnCam.fieldOfView = 45.0
+            let dist = max(1.0, snap.distance * unitScale * worldScale)
+            let panX = snap.panX * unitScale * worldScale
+            let panY = -snap.panY * unitScale * worldScale
+            let target = SCNVector3(panX, panY, 0)
+            switch snap.view {
+            case .front:
+                camNode.position = SCNVector3(panX, panY, dist)
+            case .top:
+                camNode.position = SCNVector3(panX, panY + dist, 0.001)
+            case .left:
+                camNode.position = SCNVector3(panX - dist, panY, 0)
+            case .right:
+                camNode.position = SCNVector3(panX + dist, panY, 0)
+            case .customOrbit, .active:
+                let yaw = snap.yaw * deg
+                let pitch = snap.pitch * deg
+                let cx = panX + dist * cos(pitch) * sin(yaw)
+                let cy = panY + dist * sin(pitch)
+                let cz = dist * cos(pitch) * cos(yaw)
+                camNode.position = SCNVector3(cx, cy, cz)
+            }
+            camNode.look(at: target)
+
+            // Rejilla de referencia 3D + marcadores de Cámara y Luces en vistas de inspección (como AE).
+            if snap.showGrid {
+                Self.addReferenceGrid(to: scene.rootNode)
+            }
+            Self.addSceneGizmos(to: scene.rootNode, camera: camera, lights: lights, worldScale: worldScale)
+        }
+        camNode.camera = scnCam
+        scene.rootNode.addChildNode(camNode)
+
+        // Iluminación unificada (múltiples luces con color, Spot, Falloff y Sombras reales).
+        Self.addLighting(to: scene.rootNode, lights: lights, worldScale: worldScale)
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = colorTex
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.depthAttachment.texture = depthTex
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.storeAction = .dontCare
+        pass.depthAttachment.clearDepth = 1.0
+
+        lock.lock()
+        renderer.scene = scene
+        renderer.pointOfView = camNode
+        guard let cmd = queue.makeCommandBuffer() else {
+            lock.unlock()
+            return nil
+        }
+        renderer.render(atTime: maxAnimTime, viewport: CGRect(x: 0, y: 0, width: w, height: h),
+                        commandBuffer: cmd, passDescriptor: pass)
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        lock.unlock()
+
+        let ciOpts: [CIImageOption: Any] = [.colorSpace: NSNull()]
+        guard let ci = CIImage(mtlTexture: colorTex, options: ciOpts) else { return nil }
+        let flipped = ci.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h)))
+        return flipped.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+
+    /// Rejilla de suelo 3D sutil para vistas de inspección (Custom Orbit / Top / Front / Left / Right).
+    private static func addReferenceGrid(to root: SCNNode) {
+        let floorY: Float = -2.02
+        let half: Float = 8.0
+        let step: Float = 1.0
+        var verts: [SCNVector3] = []
+        var indices: [Int32] = []
+        var idx: Int32 = 0
+        var v = -half
+        while v <= half + 0.001 {
+            verts.append(SCNVector3(v, floorY, -half)); verts.append(SCNVector3(v, floorY, half))
+            indices.append(idx); indices.append(idx + 1); idx += 2
+            verts.append(SCNVector3(-half, floorY, v)); verts.append(SCNVector3(half, floorY, v))
+            indices.append(idx); indices.append(idx + 1); idx += 2
+            v += step
+        }
+        let src = SCNGeometrySource(vertices: verts)
+        let elem = SCNGeometryElement(indices: indices, primitiveType: .line)
+        let geom = SCNGeometry(sources: [src], elements: [elem])
+        let mat = SCNMaterial()
+        mat.lightingModel = .constant
+        mat.diffuse.contents = NSColor(srgbRed: 0.65, green: 0.55, blue: 0.98, alpha: 0.25)
+        geom.materials = [mat]
+        let node = SCNNode(geometry: geom)
+        node.castsShadow = false
+        root.addChildNode(node)
+    }
+
+    /// Marcadores visuales de Cámara (cian) y Luces (ámbar/color real) visibles en vistas de inspección 3D.
+    private static func addSceneGizmos(to root: SCNNode, camera: Camera3DData?, lights: [Light3DData], worldScale: Double) {
+        if let cam = camera, cam.enabled {
+            let box = SCNBox(width: 0.22, height: 0.14, length: 0.28, chamferRadius: 0.02)
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            m.diffuse.contents = NSColor(hex: 0x22D3EE)
+            box.materials = [m]
+            let n = SCNNode(geometry: box)
+            n.position = SCNVector3(cam.posX * worldScale, -cam.posY * worldScale, -cam.posZ * worldScale)
+            n.castsShadow = false
+            root.addChildNode(n)
+        }
+        for l in lights where l.enabled && l.effectiveKind != .ambient {
+            let sph = SCNSphere(radius: 0.12)
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            m.diffuse.contents = l.effectiveColor.nsColor
+            sph.materials = [m]
+            let n = SCNNode(geometry: sph)
+            n.position = SCNVector3(l.posX * worldScale, -l.posY * worldScale, -l.posZ * worldScale)
+            n.castsShadow = false
+            root.addChildNode(n)
+        }
+    }
+
     /// Genera una miniatura 3D con ángulo tres cuartos para el panel Media.
     func thumbnail(url: URL, size: CGSize = CGSize(width: 480, height: 270)) -> NSImage? {
         let params = RenderParams(posX: 0, posY: 0, posZ: 0, scale: 1.0, rotX: 12, rotY: 28, rotZ: 0)
@@ -270,34 +577,27 @@ final class Model3DRenderer: @unchecked Sendable {
         return NSImage(cgImage: cg, size: size)
     }
 
-    private static func addLighting(to root: SCNNode, light: Light3DData?, worldScale: Double) {
-        let ambNode = SCNNode()
-        let amb = SCNLight()
-        amb.type = .ambient
-        let ambStrength = light?.enabled == true ? max(0.12, light!.ambient) : 0.28
-        amb.intensity = ambStrength * 650
-        amb.color = NSColor(white: 1.0, alpha: 1.0)
-        ambNode.light = amb
-        root.addChildNode(ambNode)
+    private static func addLighting(to root: SCNNode, lights: [Light3DData], worldScale: Double) {
+        let active = lights.filter(\.enabled)
+        if active.isEmpty {
+            // Iluminación de estudio por defecto (3 puntos) cuando no hay capas de luz activas.
+            let ambNode = SCNNode()
+            let amb = SCNLight()
+            amb.type = .ambient
+            amb.intensity = 180
+            amb.color = NSColor(white: 1.0, alpha: 1.0)
+            ambNode.light = amb
+            root.addChildNode(ambNode)
 
-        // Luz principal (Key)
-        let keyNode = SCNNode()
-        let key = SCNLight()
-        if let l = light, l.enabled {
-            key.type = .omni
-            key.intensity = max(0.1, l.intensity) * 1100
-            keyNode.position = SCNVector3(l.posX * worldScale, -l.posY * worldScale, -l.posZ * worldScale)
-        } else {
+            let keyNode = SCNNode()
+            let key = SCNLight()
             key.type = .directional
             key.intensity = 820
             keyNode.eulerAngles = SCNVector3(-0.55, 0.55, 0)
-        }
-        key.color = NSColor(srgbRed: 1.0, green: 0.98, blue: 0.95, alpha: 1.0)
-        keyNode.light = key
-        root.addChildNode(keyNode)
+            key.color = NSColor(srgbRed: 1.0, green: 0.98, blue: 0.95, alpha: 1.0)
+            keyNode.light = key
+            root.addChildNode(keyNode)
 
-        // Luz de relleno (Fill) suave fría y contraluz (Rim) para separar el volumen del fondo.
-        if light?.enabled != true {
             let fillNode = SCNNode()
             let fill = SCNLight()
             fill.type = .directional
@@ -315,6 +615,72 @@ final class Model3DRenderer: @unchecked Sendable {
             rimNode.light = rim
             rimNode.eulerAngles = SCNVector3(-0.35, Double.pi - 0.4, 0)
             root.addChildNode(rimNode)
+            return
+        }
+
+        // Luz ambiente base derivada del promedio de `ambient` para evitar caras totalmente negras.
+        let avgAmb = active.map(\.ambient).reduce(0, +) / Double(active.count)
+        if avgAmb > 0.01 && !active.contains(where: { $0.effectiveKind == .ambient }) {
+            let ambNode = SCNNode()
+            let amb = SCNLight()
+            amb.type = .ambient
+            amb.intensity = max(0.05, avgAmb) * 550
+            amb.color = NSColor(white: 1.0, alpha: 1.0)
+            ambNode.light = amb
+            root.addChildNode(ambNode)
+        }
+
+        // Añadir TODAS las luces activas (estilo After Effects: Key + Fill + Rim + Ambient).
+        for l in active {
+            let node = SCNNode()
+            let scn = SCNLight()
+            let tint = l.effectiveColor
+            scn.color = NSColor(srgbRed: tint.r, green: tint.g, blue: tint.b, alpha: 1.0)
+            scn.intensity = max(0.02, l.intensity) * (l.effectiveKind == .ambient ? 650 : 1100)
+            node.position = SCNVector3(l.posX * worldScale, -l.posY * worldScale, -l.posZ * worldScale)
+            let tgt = l.effectiveTarget
+            let targetVec = SCNVector3(tgt.x * worldScale, -tgt.y * worldScale, -tgt.z * worldScale)
+
+            switch l.effectiveKind {
+            case .point:
+                scn.type = .omni
+            case .spot:
+                scn.type = .spot
+                let outer = min(175, max(5, l.effectiveCone))
+                let feather = min(100, max(0, l.effectiveConeFeather)) / 100.0
+                scn.spotOuterAngle = outer
+                scn.spotInnerAngle = max(1, outer * (1.0 - feather))
+                node.look(at: targetVec)
+            case .directional:
+                scn.type = .directional
+                node.look(at: targetVec)
+            case .ambient:
+                scn.type = .ambient
+            }
+
+            // Falloff de After Effects
+            switch l.effectiveFalloff {
+            case .none:
+                scn.attenuationFalloffExponent = 0
+            case .smooth:
+                scn.attenuationStartDistance = l.effectiveFalloffRadius * worldScale
+                scn.attenuationEndDistance = (l.effectiveFalloffRadius + l.effectiveFalloffDistance) * worldScale
+                scn.attenuationFalloffExponent = 1
+            case .inverseSquareClamped:
+                scn.attenuationStartDistance = l.effectiveFalloffRadius * worldScale
+                scn.attenuationEndDistance = (l.effectiveFalloffRadius + l.effectiveFalloffDistance * 2) * worldScale
+                scn.attenuationFalloffExponent = 2
+            }
+
+            if l.effectiveCastsShadows && (l.effectiveKind == .spot || l.effectiveKind == .directional) {
+                scn.castsShadow = true
+                let dark = min(1, max(0, l.effectiveShadowDarkness / 100.0))
+                scn.shadowColor = NSColor(white: 0, alpha: dark)
+                scn.shadowRadius = 4.0
+            }
+
+            node.light = scn
+            root.addChildNode(node)
         }
     }
 }

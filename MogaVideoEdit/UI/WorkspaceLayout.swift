@@ -294,16 +294,20 @@ struct DockTabBar: View {
                             }
                         }
                         .foregroundStyle(selected ? Theme.text : Theme.textDim)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(selected ? Theme.accent.opacity(0.16) : Color.clear)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? Color(hex: 0xA78BFA).opacity(0.18) : Color.clear)
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(selected ? Theme.accent.opacity(0.45) : Color.clear, lineWidth: 0.75)
-                        )
+                        .overlay(alignment: .bottom) {
+                            if selected {
+                                Rectangle()
+                                    .fill(Color(hex: 0xB794F4))
+                                    .frame(height: 2)
+                                    .padding(.horizontal, 4)
+                            }
+                        }
                         .contentShape(Rectangle())
                         .onTapGesture {
                             if showDualToggle && ws.dualMonitor { ws.dualMonitor = false }

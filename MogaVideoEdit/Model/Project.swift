@@ -42,7 +42,7 @@ struct Track: Identifiable, Codable, Hashable {
 }
 
 enum ClipKind: String, Codable {
-    case video, audio, image, solid, text, model3D
+    case video, audio, image, solid, text, model3D, camera, light
     var trackKind: TrackKind { self == .audio ? .audio : .video }
     var usesSource: Bool { self == .video || self == .audio }
 }
@@ -208,6 +208,10 @@ struct Clip: Identifiable, Codable, Hashable {
     var particles: ParticleSpec?
     /// MOGA: seguimiento de un punto (objetivo y recorrido); nil sin seguir.
     var track: TrackData?
+    /// MOGA: capa de cámara 3D animable en la línea de tiempo (estilo After Effects).
+    var camera3D: Camera3DData?
+    /// MOGA: capa de luz 3D animable en la línea de tiempo (estilo After Effects).
+    var light3D: Light3DData?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
@@ -642,6 +646,12 @@ extension Project {
             let s = clip.text.string.replacingOccurrences(of: "\n", with: " ")
             return s.isEmpty ? "Text" : s
         case .solid: return "Solid"
+        case .camera:
+            let fov = Int((clip.camera3D?.fov ?? 50).rounded())
+            return "Camera · \(fov)°"
+        case .light:
+            let k = clip.light3D?.effectiveKind.label ?? "Point"
+            return "\(k) Light"
         default: return asset(clip.assetID)?.name ?? "Missing"
         }
     }

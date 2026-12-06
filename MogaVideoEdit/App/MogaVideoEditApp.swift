@@ -290,6 +290,41 @@ struct MogaVideoEditApp: App {
                     .disabled(!model.canReverse)
                 Button(model.penToolActive ? "Exit Pen Tool" : "Pen Tool") { model.togglePenTool() }
                     .keyboardShortcut("g", modifiers: [])
+                Menu("New 3D Camera") {
+                    ForEach(Camera3DData.LensPreset.allCases) { preset in
+                        Button("\(preset.label) (\(Int(preset.fov))°)") { model.addCameraLayer(preset: preset) }
+                    }
+                }
+                Menu("New 3D Light") {
+                    ForEach(Light3DData.LightKind.allCases) { kind in
+                        Button("\(kind.label) Light") { model.addLightLayer(kind: kind) }
+                    }
+                }
+                Button("New 3D Null Object") { model.addNullObject3D() }
+                Button(model.showSafeMargins ? "Hide Safe Margins" : "Show Safe Margins") { model.showSafeMargins.toggle() }
+                    .keyboardShortcut("'", modifiers: [])
+                Menu("Align") {
+                    Button("Align Left") { model.alignSelected(.left) }
+                    Button("Center Horizontally") { model.alignSelected(.centerH) }
+                    Button("Align Right") { model.alignSelected(.right) }
+                    Divider()
+                    Button("Align Top") { model.alignSelected(.top) }
+                    Button("Center Vertically") { model.alignSelected(.centerV) }
+                    Button("Align Bottom") { model.alignSelected(.bottom) }
+                    Divider()
+                    Button("Center in Frame") { model.alignSelected(.centerBoth) }
+                    if model.canDistributeSelection {
+                        Divider()
+                        Button("Distribute Horizontally") { model.distributeClips(Array(model.selection), .horizontal) }
+                        Button("Distribute Vertically") { model.distributeClips(Array(model.selection), .vertical) }
+                    }
+                    Divider()
+                    Toggle("Align to Safe Margin (80%)", isOn: Binding(
+                        get: { model.alignToSafeMargin },
+                        set: { model.alignToSafeMargin = $0 }
+                    ))
+                }
+                .disabled(!model.canAlignSelection)
                 Divider()
                 Button("Copy Properties") { model.copyProperties() }
                     .keyboardShortcut(keys.menu(.copyProperties))

@@ -87,6 +87,8 @@ struct RenderLayer {
     let matteClipID: UUID?
     /// MOGA: cómo se usa el mate.
     let matteMode: MatteMode?
+    /// MOGA: estilo de texto original (para extrusión 3D real en Unified 3D).
+    let textStyle: TextStyle?
 
     init(clip: Clip, ancestors: [ParentChain.Node] = [], source: Source, cube: Data? = nil, color: SourceColor = .standard,
          plan: TransitionPlan = TransitionPlan(), scrub: ScrubSource? = nil, fillsCanvas: Bool = false, isMatte: Bool = false) {
@@ -96,6 +98,7 @@ struct RenderLayer {
         self.isMatte = isMatte
         matteClipID = clip.matteClipID
         matteMode = clip.matteMode
+        textStyle = clip.kind == .text ? clip.text : nil
         self.ancestors = ancestors
         self.cube = cube
         self.color = color
@@ -228,6 +231,10 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let camera3D: Camera3DData?
     /// MOGA: la luz 3D, también en las unidades del lienzo.
     let light3D: Light3DData?
+    /// MOGA: capas animables de cámara 3D en la línea de tiempo (estilo After Effects), ordenadas de arriba hacia abajo.
+    let cameraLayers: [Clip]
+    /// MOGA: capas animables de luz 3D en la línea de tiempo (estilo After Effects), ordenadas de arriba hacia abajo.
+    let lightLayers: [Clip]
     /// MOGA: cuánto smaller es el lienzo que el proyecto (el visor y la exportación renderizan más pequeño).
     let unitScale: Double
     /// MOGA: exportar con fondo transparente (ProRes 4444, HEVC con Alpha, WebM Alpha, PNG sequence).
@@ -235,11 +242,14 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
 
     init(timeRange: CMTimeRange, layers: [RenderLayer], trackIDs: [CMPersistentTrackID], canvas: CGSize, offset: CGPoint = .zero,
          captions: [CaptionLayer] = [], upscale: Bool = false, hdr: Bool = false, camera3D: Camera3DData? = nil,
-         unitScale: Double = 1, light3D: Light3DData? = nil, transparentBackground: Bool = false) {
+         unitScale: Double = 1, light3D: Light3DData? = nil, cameraLayers: [Clip] = [], lightLayers: [Clip] = [],
+         transparentBackground: Bool = false) {
         self.upscale = upscale
         self.hdr = hdr
         self.camera3D = camera3D
         self.light3D = light3D
+        self.cameraLayers = cameraLayers
+        self.lightLayers = lightLayers
         self.unitScale = unitScale
         self.transparentBackground = transparentBackground
         self.timeRange = timeRange
@@ -248,6 +258,66 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
         self.layers = layers
         self.captions = captions
         self.requiredSourceTrackIDs = trackIDs.map { NSNumber(value: $0) }
+    }
+
+    /// Transforma un punto 3D (px del lienzo) por la matriz del mundo de una capa padre (`parentID`).
+    private func transformPoint(_ pt: (Double, Double, Double), byParent parentID: UUID, at t: Double) -> (Double, Double, Double) {
+        guard let parent = layers.first(where: { $0.clipID == parentID }) else { return pt }
+        let cx = Double(canvas.width / 2), cy = Double(canvas.height / 2)
+        let tf = parent.framing(at: t) ?? ClipTransform()
+        var l3d = parent.layer3DResolved(at: t) ?? Layer3D(is3D: true)
+        l3d.posZ *= unitScale
+        l3d.anchorZ *= unitScale
+        let turn = parent.rotation(at: t)
+        let mat = Transform3D.worldMatrix(ancestors: parent.ancestors, layer3D: l3d, tf: tf, turn: turn,
+                                          at: t, halfW: cx, halfH: cy, flat: false)
+        let x = mat[0, 0] * pt.0 + mat[1, 0] * pt.1 + mat[2, 0] * pt.2 + mat[3, 0]
+        let y = mat[0, 1] * pt.0 + mat[1, 1] * pt.1 + mat[2, 1] * pt.2 + mat[3, 1]
+        let z = mat[0, 2] * pt.0 + mat[1, 2] * pt.1 + mat[2, 2] * pt.2 + mat[3, 2]
+        return (x, y, z)
+    }
+
+    /// Devuelve la cámara 3D activa en `t`: primero la capa `.camera` más alta que cubra `t`, y si no hay, la cámara global del proyecto.
+    /// Si la cámara está emparentada (`parentID`), hereda la transformación 3D del padre (estilo After Effects).
+    func activeCamera(at t: Double) -> Camera3DData? {
+        for clip in cameraLayers where t >= clip.start - 1e-4 && t <= clip.end + 1e-4 {
+            if var cam = clip.resolvedCamera(at: t, unitScale: unitScale) {
+                if let pid = cam.parentID {
+                    let wp = transformPoint((cam.posX, cam.posY, cam.posZ), byParent: pid, at: t)
+                    cam.posX = wp.0; cam.posY = wp.1; cam.posZ = wp.2
+                    if cam.effectiveTwoNode {
+                        let wpoi = transformPoint((cam.poiX, cam.poiY, cam.poiZ), byParent: pid, at: t)
+                        cam.poiX = wpoi.0; cam.poiY = wpoi.1; cam.poiZ = wpoi.2
+                    }
+                }
+                return cam
+            }
+        }
+        return camera3D
+    }
+
+    /// Devuelve TODAS las luces 3D activas en `t` (estilo After Effects: Key + Fill + Rim + Ambient simultáneas).
+    /// Si una luz está emparentada (`parentID`), hereda la transformación 3D del padre.
+    func activeLights(at t: Double) -> [Light3DData] {
+        var out: [Light3DData] = []
+        for clip in lightLayers where t >= clip.start - 1e-4 && t <= clip.end + 1e-4 {
+            if var luz = clip.resolvedLight(at: t, unitScale: unitScale) {
+                if let pid = luz.parentID {
+                    let wp = transformPoint((luz.posX, luz.posY, luz.posZ), byParent: pid, at: t)
+                    luz.posX = wp.0; luz.posY = wp.1; luz.posZ = wp.2
+                    if luz.effectiveKind == .spot || luz.effectiveKind == .directional {
+                        let tgt = luz.effectiveTarget
+                        let wt = transformPoint((tgt.x, tgt.y, tgt.z), byParent: pid, at: t)
+                        luz.targetX = wt.0; luz.targetY = wt.1; luz.targetZ = wt.2
+                    }
+                }
+                out.append(luz)
+            }
+        }
+        if out.isEmpty, let global = light3D, global.enabled {
+            out.append(global)
+        }
+        return out
     }
 }
 
@@ -467,17 +537,77 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 break
             }
         }
-        // MOGA: si hay mates, no se puede descartar lo de debajo: la imagen del mate puede estar
-        // entre las capas que se quitan.
-        if active.contains(where: { $0.layer.isMatte }) { startAt = 0 }
+        // MOGA: si hay mates o capas 3D activas, no descartar lo de debajo para que el Z-buffer 3D unificado vea toda la escena.
+        let activeCamGlobal = instruction.activeCamera(at: t)
+        let activeLightsGlobal = instruction.activeLights(at: t)
+        let viewportSnap: Viewport3DState.Snapshot? = instruction.upscale ? nil : Viewport3DState.shared.snapshot()
+        let inspecting3D = (viewportSnap?.view ?? .active) != .active
+        if active.contains(where: { $0.layer.isMatte || $0.layer.layer3D != nil }) || inspecting3D { startAt = 0 }
 
         var out: CIImage?
         // MOGA: las imagenes de los mates, por clip.
         var matteImages: [UUID: CIImage] = [:]
+        // MOGA: 3D Binning unificado (After Effects Advanced 3D): las capas 3D contiguas comparten un único Z-buffer Metal y sombras reales.
+        var unifiedBin: [Model3DRenderer.UnifiedItem] = []
+        func flushUnified3D() {
+            guard !unifiedBin.isEmpty else { return }
+            let items = unifiedBin
+            unifiedBin.removeAll(keepingCapacity: true)
+            if let rendered = Model3DRenderer.shared.renderUnifiedScene(
+                items: items, size: size, context: context,
+                camera: activeCamGlobal, lights: activeLightsGlobal,
+                viewportOverride: viewportSnap, unitScale: instruction.unitScale
+            ) {
+                if let base = out {
+                    out = rendered.composited(over: base)
+                } else {
+                    let bg = CIImage(color: instruction.transparentBackground ? .clear : .black).cropped(to: frame)
+                    out = rendered.composited(over: bg)
+                }
+            }
+        }
+
         for i in startAt..<active.count {
             let index = active[i].index
             let layer = active[i].layer
             let opacity = active[i].opacity
+            let isReal3DLayer: Bool = { if case .model3D = layer.source { return true }; return false }()
+            let resolvedL3D = layer.layer3DResolved(at: t)
+            let joinsUnified3D = !layer.isMatte && layer.matteClipID == nil && layer.blend == nil
+                && (isReal3DLayer || (resolvedL3D != nil && (activeCamGlobal?.enabled == true || inspecting3D)))
+
+            if !joinsUnified3D {
+                // Una capa 2D o con modo de fusión cierra el bin 3D actual (regla exacta de 3D Binning de After Effects).
+                flushUnified3D()
+            }
+
+            // Modelos 3D y Texto Extruido 3D entran directamente al bin unificado sin pasar por 2D.
+            if joinsUnified3D, case .model3D(let url) = layer.source {
+                let tf = layer.framing(at: t) ?? ClipTransform()
+                let l3d = resolvedL3D ?? Layer3D(is3D: true)
+                let turn = layer.rotation(at: t)
+                unifiedBin.append(.model3D(
+                    url: url, posX: tf.x, posY: tf.y, posZ: l3d.posZ * instruction.unitScale,
+                    scale: tf.scale, rotX: l3d.rotX, rotY: l3d.rotY, rotZ: l3d.rotZ + turn,
+                    time: max(0, t - layer.fadeStart), opacity: opacity, material: l3d
+                ))
+                continue
+            }
+            if joinsUnified3D, let style = layer.textStyle, var l3d = resolvedL3D, l3d.effectiveExtrusionDepth > 0.5 {
+                let cx = size.width / 2, cy = size.height / 2
+                let tf = layer.framing(at: t) ?? ClipTransform()
+                let turn = layer.rotation(at: t)
+                l3d.posZ *= instruction.unitScale
+                l3d.anchorZ *= instruction.unitScale
+                let model = Transform3D.worldMatrix(ancestors: layer.ancestors, layer3D: l3d, tf: tf, turn: turn,
+                                                    at: t, halfW: cx, halfH: cy, flat: false)
+                unifiedBin.append(.extrudedText(
+                    style: style, depth: l3d.effectiveExtrusionDepth * instruction.unitScale,
+                    worldMatrix: model, opacity: opacity, material: l3d
+                ))
+                continue
+            }
+
             var image: CIImage
             switch layer.source {
             case .track(_, let orientation), .reversed(_, let orientation, _, _, _), .decoded(_, let orientation, _, _):
@@ -527,8 +657,8 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     rotY: l3d.rotY,
                     rotZ: l3d.rotZ + turn,
                     time: max(0, t - layer.fadeStart),
-                    camera: instruction.camera3D,
-                    light: instruction.light3D
+                    camera: instruction.activeCamera(at: t),
+                    lights: instruction.activeLights(at: t)
                 )
                 guard let rendered = Model3DRenderer.shared.render(url: url, size: size, params: params) else { continue }
                 image = rendered
@@ -569,16 +699,29 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             // con lo de abajo en el espacio de la camara (como en After Effects).
             var homografia3D: [Double]?
             var plano3D: CIImage?
+            let activeCam = activeCamGlobal
+            let activeLights = activeLightsGlobal
+            if joinsUnified3D, var l3d = resolvedL3D {
+                // Plano 3D unificado: entra al mismo Z-buffer y rig de luces/sombras que los modelos 3D.
+                let cx = size.width / 2, cy = size.height / 2
+                let tf = layer.framing(at: t) ?? ClipTransform()
+                l3d.posZ *= instruction.unitScale
+                l3d.anchorZ *= instruction.unitScale
+                let model = Transform3D.worldMatrix(ancestors: layer.ancestors, layer3D: l3d, tf: tf, turn: turn,
+                                                    at: t, halfW: cx, halfH: cy, flat: false)
+                unifiedBin.append(.plane(image: image.cropped(to: frame), worldMatrix: model, opacity: opacity, material: l3d))
+                continue
+            }
             if isReal3D {
                 // El modelo 3D ya se proyectó en Metal con su cámara, luz y transformaciones 3D; sólo aplicamos DoF si la cámara lo pide.
-                if let cam = instruction.camera3D, cam.enabled, cam.dofEnabled, let l3d = layer.layer3DResolved(at: t) {
+                if let cam = activeCam, cam.enabled, cam.dofEnabled, let l3d = layer.layer3DResolved(at: t) {
                     let z = abs(l3d.posZ * instruction.unitScale - cam.posZ)
                     let radius = cam.circleOfConfusion(z: z) / 2
                     if radius > 0.2 {
                         image = image.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
                     }
                 }
-            } else if let l3d = layer.layer3DResolved(at: t), let cam = instruction.camera3D, cam.enabled {
+            } else if let l3d = layer.layer3DResolved(at: t), let cam = activeCam, cam.enabled {
                 // MOGA: la capa es 3D. Su posición y su escala son las de siempre, pero el giro y la
                 // profundidad se ven a través de la cámara: el compositor la proyecta con una homografía.
                 let cx = size.width / 2, cy = size.height / 2
@@ -598,12 +741,15 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 plano3D = image.cropped(to: frame)
                 image = plano3D ?? image
                 image = image.cropped(to: frame)
-                // MOGA: la luz 3D sombrea la capa (difuso de Lambert y brillo de Blinn-Phong).
-                var shade = 1.0, spec = 0.0
-                if let luz = instruction.light3D, luz.enabled {
-                    (shade, spec) = luz.shading(model: model, cam: cam, halfH: cy)
+                // MOGA: múltiples luces 3D con color RGB, cono Spot y Falloff (lógica After Effects).
+                var diffRGB = (1.0, 1.0, 1.0)
+                var specRGB = (0.0, 0.0, 0.0)
+                if !activeLights.isEmpty {
+                    let s = Light3DData.compositeShading(lights: activeLights, model: model, cam: cam, halfH: cy, material: l3d)
+                    diffRGB = s.diff
+                    specRGB = s.spec
                 }
-                image = ProjectiveWarp.warp(image, with: h, canvas: size, context: context, shade: shade, spec: spec) ?? image
+                image = ProjectiveWarp.warp(image, with: h, canvas: size, context: context, diffRGB: diffRGB, specRGB: specRGB) ?? image
                 // MOGA: profundidad de campo: la capa se desenfoca segun lo lejos que este del plano enfocado.
                 if cam.dofEnabled {
                     let depth = Transform3D.depth(model, cam: cam)
@@ -689,7 +835,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             }
             if let base = out {
                 if let f = layer.blend?.filter {
-                    if let h = homografia3D, let plano = plano3D, let cam = instruction.camera3D {
+                    if let h = homografia3D, let plano = plano3D, let cam = activeCam {
                         // MOGA: la mezcla en el espacio de la cámara (como en After Effects): la capa se mezcla
                         // con lo de abajo en el espacio plano y el resultado es lo que la cámara proyecta.
                         let basePlano = TimelineCompositor.unproject(base, cam: cam, canvas: size)
@@ -711,6 +857,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 out = image.composited(over: CIImage(color: .black).cropped(to: frame))
             }
         }
+        flushUnified3D()
         let emptyBg = CIImage(color: instruction.transparentBackground ? .clear : .black).cropped(to: frame)
         var composed = out ?? emptyBg
         if instruction.offset != .zero || output != size {

@@ -111,13 +111,40 @@ struct LibraryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if model.project.assets.isEmpty && folders.isEmpty && model.incomingFiles.isEmpty {
-                        SearchField(text: $search)
-                        Text("Imported media\nappears here")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.textFaint)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 16)
+                        VStack(spacing: 12) {
+                            Image(systemName: "film.stack")
+                                .font(.system(size: 32, weight: .light))
+                                .foregroundStyle(Color(hex: 0xB794F4).opacity(0.9))
+                                .padding(.top, 36)
+                            Text("Import media")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                            Text("Bring in video, audio, images, or 3D models to start editing.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textFaint)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12)
+                            Button {
+                                model.showImportPanel()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "folder.badge.plus")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Import media")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(Color(hex: 0x0C0A12))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 7)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(hex: 0xB794F4)))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.top, 2)
+                            Text("Or drag and drop files here")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(Theme.textFaint.opacity(0.85))
+                        }
+                        .frame(maxWidth: .infinity)
                     } else {
                         if let missingRoot {
                             MissingFolder(model: model, folder: missingRoot)

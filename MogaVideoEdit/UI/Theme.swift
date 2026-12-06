@@ -93,13 +93,13 @@ struct Palette {
     /// logo). Superficies casi negras con tinte morado, acento lima, clips morados (video, título) y
     /// verde lima oscuro (audio). Es el tema por defecto; los otros cuatro siguen intactos.
     static let moga = Palette(
-        bg: 0x0B0712, panel: 0x130D1D, lane: 0x0F0A17, laneAlt: 0x0B0712, raised: 0x1D1429, field: 0x170F22,
-        ink: 0xB79CE0, strokeAlpha: 0.10, hoverAlpha: 0.08,
-        text: 0xF4F2F8, textDim: 0xA79FB8, textFaint: 0x827898, onText: 0x0B0712, accent: 0x9AC31C,
+        bg: 0x0C0A12, panel: 0x13101C, lane: 0x0F0C17, laneAlt: 0x0C0A12, raised: 0x1C1729, field: 0x171324,
+        ink: 0xC4B5FD, strokeAlpha: 0.11, hoverAlpha: 0.08,
+        text: 0xF5F3FA, textDim: 0xADA5C0, textFaint: 0x7E7594, onText: 0x0C0A12, accent: 0xA3E635,
         video: 0x4E2178, audio: 0x3E5510, textClip: 0x53337E, clipStroke: 0x7A4DB3, offline: 0x5A1F2A,
-        hint: 0x827898, well: 0x251A35, control: 0x3A2D52, button: 0x251A35, buttonHover: 0x30234A,
-        transport: 0x1A1126, outline: 0x2B1F3D, meterLow: 0xC8BEDA, chip: 0xBBB0D0,
-        sheet: 0x130D1D, sheetField: 0x1B1228, sheetFieldHover: 0x231835, sheetFieldStroke: 0x2E2142, sheetLabel: 0xA79FB8)
+        hint: 0x827898, well: 0x241D35, control: 0x3A2F54, button: 0x241D35, buttonHover: 0x31264A,
+        transport: 0x181324, outline: 0x2D2442, meterLow: 0xC8BEDA, chip: 0xC4B5FD,
+        sheet: 0x13101C, sheetField: 0x1A1527, sheetFieldHover: 0x231C35, sheetFieldStroke: 0x31264A, sheetLabel: 0xADA5C0)
 
     /// A step lighter than Dark: charcoal rather than black.
     static let grey = Palette(
@@ -179,6 +179,8 @@ enum Theme {
             case .text: return textClip
             case .solid: return solid
             case .model3D: return NSColor(hex: 0x0EA5E9)
+            case .camera: return NSColor(hex: 0x06B6D4)
+            case .light: return NSColor(hex: 0xF59E0B)
             }
         }
 
@@ -192,6 +194,8 @@ enum Theme {
             case .text: return NSColor(hex: 0x8A6FB0)
             case .solid: return NSColor(hex: 0xFF4A1C)
             case .model3D: return NSColor(hex: 0x0EA5E9)
+            case .camera: return NSColor(hex: 0x06B6D4)
+            case .light: return NSColor(hex: 0xF59E0B)
             }
         }
     }

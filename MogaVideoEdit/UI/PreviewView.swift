@@ -166,6 +166,16 @@ struct PreviewView: View {
                     if let c = clip, c.isTransformable, let m = c.mask, m.on, !model.isPlaying, source.current == nil {
                         MaskHandles(model: model, clip: c, mask: m, w: w, h: h)
                     }
+                    // MOGA: márgenes de seguridad y guías en el visor (Action/Title Safe, Social Safe, Tercios, Mira).
+                    if model.anyViewerGuideActive {
+                        SafeMarginsOverlay(
+                            w: w, h: h,
+                            safeMargins: model.showSafeMargins,
+                            socialSafe: model.showSocialSafe,
+                            thirds: model.showThirdsGrid,
+                            crosshair: model.showCenterCrosshair
+                        )
+                    }
                     // MOGA: los nodos de las máscaras vectoriales + Pen Tool interactivo para curvas Bézier.
                     if !model.isPlaying, source.current == nil {
                         if let c = clip, c.isTransformable, (model.penToolActive || !(c.vectorMasks ?? []).isEmpty) {
@@ -178,6 +188,30 @@ struct PreviewView: View {
                     if let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
                         TrackTargetHandle(model: model, clip: c, track: t, w: w, h: h)
                     }
+                    // MOGA: HUD de cámara de inspección 3D cuando no está en Active Camera.
+                    if model.viewport3DView != .active {
+                        HStack(spacing: 8) {
+                            Image(systemName: "cube.transparent.fill").font(.system(size: 10))
+                            Text(model.viewport3DView.rawValue)
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("· Drag: Orbit · ⌥ Pan · ⌘ Zoom")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.75))
+                            Button("Reset") { model.reset3DViewport() }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(hex: 0x22D3EE))
+                            Button("Active Cam") { model.viewport3DView = .active }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color(hex: 0x22D3EE).opacity(0.45), lineWidth: 1))
+                        .padding(10)
+                    }
                 }
                 .frame(width: w, height: h, alignment: .topLeading)
                 .coordinateSpace(name: "viewer")
@@ -185,6 +219,17 @@ struct PreviewView: View {
                 .gesture(
                     DragGesture(minimumDistance: 2, coordinateSpace: .named("viewer"))
                         .onChanged { v in
+                            if model.viewport3DView != .active {
+                                let last = moveStart ?? (0, 0)
+                                let curX = Double(v.translation.width)
+                                let curY = Double(v.translation.height)
+                                let dx = curX - last.x
+                                let dy = curY - last.y
+                                moveStart = (curX, curY)
+                                let mods = NSEvent.modifierFlags
+                                model.orbit3DViewport(dx: dx, dy: dy, pan: mods.contains(.option), dolly: mods.contains(.command))
+                                return
+                            }
                             guard !model.penToolActive else { return }
                             guard let c = target else { return }
                             if c.kind == .text {
@@ -852,6 +897,18 @@ struct TransportBar: View {
 
     private static let zooms: [(String, Double?)] = [("Fit", nil), ("25%", 0.25), ("50%", 0.5), ("100%", 1), ("200%", 2)]
 
+    private var aspectBadge: String {
+        let p = model.project
+        let r = Double(p.width) / Double(max(1, p.height))
+        if abs(r - 16.0 / 9.0) < 0.04 { return "16:9" }
+        if abs(r - 9.0 / 16.0) < 0.04 { return "9:16" }
+        if abs(r - 1.0) < 0.04 { return "1:1" }
+        if abs(r - 4.0 / 5.0) < 0.04 { return "4:5" }
+        if abs(r - 4.0 / 3.0) < 0.04 { return "4:3" }
+        if abs(r - 21.0 / 9.0) < 0.06 { return "21:9" }
+        return "\(p.width)×\(p.height)"
+    }
+
     var body: some View {
         let fps = model.project.fps
         ZStack {
@@ -863,8 +920,109 @@ struct TransportBar: View {
                         .foregroundStyle(Theme.textFaint)
                 }
                 Spacer()
+                // MOGA: menú y toggle de Márgenes de Seguridad (Title/Action Safe, Social Safe, Tercios, Mira) + Aspect badge.
+                Menu {
+                    Toggle("Title & Action Safe (90% / 80%)", isOn: $model.showSafeMargins)
+                    Toggle("Social Safe (Reels / TikTok / Shorts)", isOn: $model.showSocialSafe)
+                    Toggle("Rule of Thirds (3×3)", isOn: $model.showThirdsGrid)
+                    Toggle("Center Crosshair", isOn: $model.showCenterCrosshair)
+                    if model.anyViewerGuideActive {
+                        Divider()
+                        Button("Hide All Guides") {
+                            model.showSafeMargins = false
+                            model.showSocialSafe = false
+                            model.showThirdsGrid = false
+                            model.showCenterCrosshair = false
+                        }
+                    }
+                } label: {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(model.anyViewerGuideActive ? Color(hex: 0xB794F4) : Theme.textDim)
+                        .frame(width: 28, height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(model.anyViewerGuideActive ? Color(hex: 0xA78BFA).opacity(0.18) : Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Safe Margins & Guides (')")
                 IconButton(symbol: "pencil.tip", active: model.penToolActive, size: 28, help: "Pen Tool — Draw Bezier Masks & Shapes (G)") { model.togglePenTool() }
+                Menu {
+                    Section("Add 3D Camera Layer") {
+                        ForEach(Camera3DData.LensPreset.allCases) { preset in
+                            Button("\(preset.label) (\(Int(preset.fov))°)") { model.addCameraLayer(preset: preset) }
+                        }
+                    }
+                    Section("Add 3D Light Layer") {
+                        ForEach(Light3DData.LightKind.allCases) { kind in
+                            Button {
+                                model.addLightLayer(kind: kind)
+                            } label: {
+                                Label("\(kind.label) Light", systemImage: kind.symbol)
+                            }
+                        }
+                    }
+                    Section("3D Rigging") {
+                        Button {
+                            model.addNullObject3D()
+                        } label: {
+                            Label("3D Null Object (Controller)", systemImage: "cube.transparent")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "video.badge.plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textDim)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Add 3D Camera or Light Layer (After Effects style)")
+                // MOGA: Selector de vista 3D (Active Camera / 3D Orbit / Front / Top / Left / Right) estilo After Effects.
+                Menu {
+                    ForEach(Viewport3DView.allCases) { v in
+                        Button {
+                            model.viewport3DView = v
+                        } label: {
+                            if model.viewport3DView == v {
+                                Label(v.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(v.rawValue)
+                            }
+                        }
+                    }
+                    if model.viewport3DView != .active {
+                        Divider()
+                        Button("Reset 3D Orbit") { model.reset3DViewport() }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "cube.transparent")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(model.viewport3DView.shortLabel)
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(model.viewport3DView == .active ? Theme.textDim : Color(hex: 0x22D3EE))
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(model.viewport3DView == .active ? Theme.ink.opacity(0.06) : Color(hex: 0x06B6D4).opacity(0.18)))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(model.viewport3DView == .active ? Theme.ink.opacity(0.08) : Color(hex: 0x22D3EE).opacity(0.45), lineWidth: 0.75))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("3D Viewport Camera View (Active Camera, 3D Orbit, Top, Front, Left, Right)")
                 IconButton(symbol: "repeat", active: model.loop, size: 28, help: "Loop Playback (L)") { model.loop.toggle() }
+                Text(aspectBadge)
+                    .font(Theme.mono(10.5, .medium))
+                    .foregroundStyle(Theme.textDim)
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.ink.opacity(0.06)))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.ink.opacity(0.08), lineWidth: 0.75))
                 // Output level, left and right.
                 HStack(spacing: 2) {
                     LevelMeter(meters: meters, side: .left).frame(width: 4)
@@ -953,70 +1111,143 @@ private struct SourceFrame: View {
 }
 
 /// What the viewer shows on an empty timeline: a dashed drop area with a film frame and an arrow.
+/// MOGA: márgenes de seguridad profesionales y guías sobre el visor (Action/Title Safe 90%/80%,
+/// Social Safe Reels/TikTok/Shorts, Regla de tercios 3×3 y Mira central). Puramente visual, no afecta al export.
+private struct SafeMarginsOverlay: View {
+    let w: CGFloat
+    let h: CGFloat
+    let safeMargins: Bool
+    let socialSafe: Bool
+    let thirds: Bool
+    let crosshair: Bool
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { ctx, size in
+                let cw = size.width, ch = size.height
+
+                // 1. Social Safe (Reels / TikTok / Shorts): áreas ocupadas por la interfaz móvil.
+                if socialSafe {
+                    let danger = Color(hex: 0xFF4A6E).opacity(0.18)
+                    let edge = Color(hex: 0xFF4A6E).opacity(0.55)
+                    let topH = ch * 0.14
+                    let botH = ch * 0.20
+                    let rightW = cw * 0.16
+                    ctx.fill(Path(CGRect(x: 0, y: 0, width: cw, height: topH)), with: .color(danger))
+                    ctx.fill(Path(CGRect(x: 0, y: ch - botH, width: cw, height: botH)), with: .color(danger))
+                    ctx.fill(Path(CGRect(x: cw - rightW, y: topH, width: rightW, height: ch - topH - botH)), with: .color(danger))
+                    let safeRect = CGRect(x: cw * 0.04, y: topH, width: cw - rightW - cw * 0.04, height: ch - topH - botH)
+                    ctx.stroke(Path(safeRect), with: .color(edge), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                }
+
+                // 2. Regla de tercios (3×3)
+                if thirds {
+                    var grid = Path()
+                    for k in 1...2 {
+                        let gx = cw * CGFloat(k) / 3
+                        let gy = ch * CGFloat(k) / 3
+                        grid.move(to: CGPoint(x: gx, y: 0)); grid.addLine(to: CGPoint(x: gx, y: ch))
+                        grid.move(to: CGPoint(x: 0, y: gy)); grid.addLine(to: CGPoint(x: cw, y: gy))
+                    }
+                    ctx.stroke(grid, with: .color(Color.white.opacity(0.30)), lineWidth: 0.75)
+                }
+
+                // 3. Action Safe (90%) y Title Safe (80%) — estándar broadcast / After Effects / Premiere
+                if safeMargins {
+                    let actionRect = CGRect(x: cw * 0.05, y: ch * 0.05, width: cw * 0.90, height: ch * 0.90)
+                    let titleRect = CGRect(x: cw * 0.10, y: ch * 0.10, width: cw * 0.80, height: ch * 0.80)
+                    ctx.stroke(Path(actionRect), with: .color(Color(hex: 0xC4B5FD).opacity(0.55)), lineWidth: 1)
+                    ctx.stroke(Path(titleRect), with: .color(Color.white.opacity(0.72)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+
+                    // Marcas de centro en los 4 bordes del cuadro Action Safe y cruz central pequeña
+                    var ticks = Path()
+                    let tLen: CGFloat = 8
+                    ticks.move(to: CGPoint(x: cw / 2, y: actionRect.minY)); ticks.addLine(to: CGPoint(x: cw / 2, y: actionRect.minY + tLen))
+                    ticks.move(to: CGPoint(x: cw / 2, y: actionRect.maxY)); ticks.addLine(to: CGPoint(x: cw / 2, y: actionRect.maxY - tLen))
+                    ticks.move(to: CGPoint(x: actionRect.minX, y: ch / 2)); ticks.addLine(to: CGPoint(x: actionRect.minX + tLen, y: ch / 2))
+                    ticks.move(to: CGPoint(x: actionRect.maxX, y: ch / 2)); ticks.addLine(to: CGPoint(x: actionRect.maxX - tLen, y: ch / 2))
+                    let cLen: CGFloat = 7
+                    ticks.move(to: CGPoint(x: cw / 2 - cLen, y: ch / 2)); ticks.addLine(to: CGPoint(x: cw / 2 + cLen, y: ch / 2))
+                    ticks.move(to: CGPoint(x: cw / 2, y: ch / 2 - cLen)); ticks.addLine(to: CGPoint(x: cw / 2, y: ch / 2 + cLen))
+                    ctx.stroke(ticks, with: .color(Color.white.opacity(0.65)), lineWidth: 1)
+                }
+
+                // 4. Mira central y ejes X/Y completos
+                if crosshair {
+                    var axes = Path()
+                    axes.move(to: CGPoint(x: cw / 2, y: 0)); axes.addLine(to: CGPoint(x: cw / 2, y: ch))
+                    axes.move(to: CGPoint(x: 0, y: ch / 2)); axes.addLine(to: CGPoint(x: cw, y: ch / 2))
+                    ctx.stroke(axes, with: .color(Color(hex: 0xA3E635).opacity(0.45)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                    var center = Path()
+                    center.addEllipse(in: CGRect(x: cw / 2 - 5, y: ch / 2 - 5, width: 10, height: 10))
+                    ctx.stroke(center, with: .color(Color(hex: 0xA3E635).opacity(0.85)), lineWidth: 1)
+                }
+            }
+            if safeMargins {
+                Text("ACTION 90%")
+                    .font(Theme.mono(8.5, .medium))
+                    .foregroundStyle(Color(hex: 0xC4B5FD).opacity(0.7))
+                    .offset(x: w * 0.05 + 5, y: h * 0.05 + 3)
+                Text("TITLE 80%")
+                    .font(Theme.mono(8.5, .medium))
+                    .foregroundStyle(Color.white.opacity(0.78))
+                    .offset(x: w * 0.10 + 5, y: h * 0.10 + 3)
+            }
+            if socialSafe {
+                Text("SOCIAL UI ZONE")
+                    .font(Theme.mono(8.5, .semibold))
+                    .foregroundStyle(Color(hex: 0xFF7A93).opacity(0.85))
+                    .offset(x: 8, y: 6)
+            }
+        }
+        .frame(width: w, height: h, alignment: .topLeading)
+        .allowsHitTesting(false)
+    }
+}
+
 private struct EmptyViewerPrompt: View {
     let hasMedia: Bool
     let onImport: () -> Void
     @State private var hovering = false
 
-    /// The viewer is black in every theme, so on Light this uses Dark's colours, not Light's dark ones.
     private var p: Palette { Theme.current.isLight ? AppTheme.dark.palette : Theme.p }
 
     var body: some View {
         let text = Color(hex: p.text), faint = Color(hex: p.textFaint)
-        GeometryReader { g in
-            VStack(spacing: 16) {
-                // MOGA: la marca en la pantalla vacía, en transparencia. Va la variante sobre oscuro: el morado
-                // de la marca aclarado al mismo tono, porque el visor es negro y el morado no se leía.
-                if !hasMedia {
-                    Image("MogaMarkOnDark")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 150, height: 50)
-                        .padding(.bottom, 6)
-                }
-                Canvas { ctx, size in
-                    let s = size.width / 74
-                    func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x * s, y: y * s, width: w * s, height: h * s) }
-                    var frame = Path(roundedRect: r(1, 9, 58, 40), cornerRadius: 5 * s)
-                    for y: CGFloat in [17, 41] { frame.move(to: CGPoint(x: 1 * s, y: y * s)); frame.addLine(to: CGPoint(x: 59 * s, y: y * s)) }
-                    for x: CGFloat in [9, 19, 29, 39, 49] {
-                        frame.move(to: CGPoint(x: x * s, y: 9 * s)); frame.addLine(to: CGPoint(x: x * s, y: 17 * s))
-                        frame.move(to: CGPoint(x: x * s, y: 41 * s)); frame.addLine(to: CGPoint(x: x * s, y: 49 * s))
+        let lavender = Color(hex: 0xB794F4)
+        VStack(spacing: 14) {
+            Image(systemName: hasMedia ? "film.stack" : "film")
+                .font(.system(size: 38, weight: .light))
+                .foregroundStyle(lavender.opacity(0.9))
+            Text(hasMedia ? "Drag media to the timeline" : "Start with your media")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(text)
+            Text(hasMedia
+                 ? "Double-click any file to preview in Source Monitor, or drag it onto V1."
+                 : "Import video, audio, images, or 3D models to begin editing.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(faint)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+            if !hasMedia {
+                Button(action: onImport) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Import media")
+                            .font(.system(size: 12, weight: .semibold))
                     }
-                    let style = StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round)
-                    ctx.stroke(frame, with: .color(faint), style: style)
-                    var arrow = Path()
-                    arrow.move(to: CGPoint(x: 66 * s, y: 4 * s)); arrow.addLine(to: CGPoint(x: 66 * s, y: 24 * s))
-                    arrow.move(to: CGPoint(x: 59 * s, y: 17 * s)); arrow.addLine(to: CGPoint(x: 66 * s, y: 24 * s)); arrow.addLine(to: CGPoint(x: 73 * s, y: 17 * s))
-                    ctx.stroke(arrow, with: .color(text), style: style)
+                    .foregroundStyle(Color(hex: 0x0C0A12))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering ? Color(hex: 0xC4B5FD) : lavender))
                 }
-                .frame(width: 96, height: 70)
-                // Centred when they wrap (a vertical frame is narrow), and kept off the dashed edge.
-                Text(hasMedia ? "Drag media from the library to the timeline" : "Drop video, audio or images anywhere")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(text)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(hasMedia ? "or double-click it to add it at the playhead"
-                              : "or press ⌘I to import  ·  MP4, MOV, MKV, WebM, WAV, MP3, JPG, PNG")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(faint)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .padding(.top, 2)
             }
-            .padding(.horizontal, 22)
-            .frame(width: g.size.width * 0.62, height: g.size.height * 0.58)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                    .foregroundStyle(hovering ? Color(hex: p.ink).opacity(0.3) : Color(hex: p.outline))
-            )
-            .contentShape(Rectangle())
-            .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
-            .onTapGesture { if !hasMedia { onImport() } }
-            .frame(width: g.size.width, height: g.size.height)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

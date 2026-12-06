@@ -172,8 +172,22 @@ struct WindowRoot: View {
                             MagicButton(model: model)
                                 .padding(.trailing, 8)
                         }
-                        PillButton(title: "Export", prominent: true) { model.showExport = true }
-                            .help("Export (\(ShortcutStore.shared.combos(.export).first?.display ?? "⌘E"))")
+                        Button {
+                            model.showExport = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                Text("Export")
+                                    .font(.system(size: 11.5, weight: .bold))
+                            }
+                            .foregroundStyle(Color(hex: 0x0C0A12))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.accent))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Export (\(ShortcutStore.shared.combos(.export).first?.display ?? "⌘E"))")
                     }
                     .frame(width: max(560, width - 104))
                     .id(themes.look)

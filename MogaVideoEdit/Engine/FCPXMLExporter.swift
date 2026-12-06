@@ -237,6 +237,9 @@ enum FCPXMLExporter {
                 out += "\(indent)</video>\n"
                 return out
 
+            case .camera, .light:
+                return ""
+
             case .video:
                 guard let assetID = clip.assetID, let ref = assetResourceID[assetID],
                       let asset = project.asset(assetID) else {

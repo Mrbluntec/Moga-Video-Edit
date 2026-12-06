@@ -14,17 +14,168 @@ struct Layer3D: Codable, Hashable {
     /// MOGA: el clip al que esta capa está emparentada (la columna "Parent" de After Effects).
     /// Hereda su transformación —posición, escala, giro y profundidad— medida en su espacio.
     var parentID: UUID?
+    /// MOGA: Material Options de After Effects para capas 3D.
+    var acceptsLights: Bool?
+    var castsShadows: Bool?
+    var extrusionDepth: Double?
+    var matAmbient: Double?
+    var matDiffuse: Double?
+    var matSpecular: Double?
+    var matShininess: Double?
+
+    var effectiveAcceptsLights: Bool { acceptsLights ?? true }
+    var effectiveCastsShadows: Bool { castsShadows ?? true }
+    var effectiveExtrusionDepth: Double { max(0, extrusionDepth ?? 0) }
+    var effectiveMatAmbient: Double { matAmbient ?? 1.0 }
+    var effectiveMatDiffuse: Double { matDiffuse ?? 1.0 }
+    var effectiveMatSpecular: Double { matSpecular ?? 1.0 }
+    var effectiveMatShininess: Double { matShininess ?? 1.0 }
 
     var isNeutral: Bool { self == Layer3D() }
 }
 
-/// MOGA: la luz 3D de la composición (de Deathcore, `core/timeline/layer3d.h`): un punto de luz que sombrea
-/// las capas 3D con un difuso de Lambert y un brillo especular de Blinn-Phong.
+/// MOGA: vistas de cámara del visor 3D (estilo After Effects: Active Camera, Custom Orbit, Front, Top, Left, Right).
+enum Viewport3DView: String, CaseIterable, Identifiable {
+    case active = "Active Camera"
+    case customOrbit = "Custom View (Orbit)"
+    case front = "Front"
+    case top = "Top"
+    case left = "Left"
+    case right = "Right"
+
+    var id: String { rawValue }
+    var shortLabel: String {
+        switch self {
+        case .active: "Active Cam"
+        case .customOrbit: "3D Orbit"
+        case .front: "Front"
+        case .top: "Top"
+        case .left: "Left"
+        case .right: "Right"
+        }
+    }
+}
+
+/// Estado thread-safe de la cámara de inspección del visor 3D (nunca afecta a la exportación final).
+final class Viewport3DState {
+    static let shared = Viewport3DState()
+    private let lock = NSLock()
+    private var _view: Viewport3DView = .active
+    private var _yaw: Double = -28.0     // grados
+    private var _pitch: Double = 18.0    // grados
+    private var _distance: Double = 1400.0 // px
+    private var _panX: Double = 0.0
+    private var _panY: Double = 0.0
+    private var _showGrid: Bool = true
+
+    struct Snapshot {
+        let view: Viewport3DView
+        let yaw: Double
+        let pitch: Double
+        let distance: Double
+        let panX: Double
+        let panY: Double
+        let showGrid: Bool
+    }
+
+    func snapshot() -> Snapshot {
+        lock.lock(); defer { lock.unlock() }
+        return Snapshot(view: _view, yaw: _yaw, pitch: _pitch, distance: _distance, panX: _panX, panY: _panY, showGrid: _showGrid)
+    }
+
+    func setView(_ v: Viewport3DView) {
+        lock.lock(); _view = v; lock.unlock()
+    }
+
+    func orbit(dx: Double, dy: Double) {
+        lock.lock()
+        _yaw += dx * 0.45
+        _pitch = min(85, max(-85, _pitch + dy * 0.45))
+        lock.unlock()
+    }
+
+    func pan(dx: Double, dy: Double) {
+        lock.lock()
+        _panX -= dx * (_distance / 900.0)
+        _panY -= dy * (_distance / 900.0)
+        lock.unlock()
+    }
+
+    func dolly(delta: Double) {
+        lock.lock()
+        _distance = min(8000, max(120, _distance * (1.0 - delta * 0.008)))
+        lock.unlock()
+    }
+
+    func resetOrbit() {
+        lock.lock()
+        _yaw = -28.0; _pitch = 18.0; _distance = 1400.0; _panX = 0; _panY = 0
+        lock.unlock()
+    }
+}
+
+/// MOGA: la luz 3D de la composición (de Deathcore, `core/timeline/layer3d.h`): soporta Point, Spot, Parallel y Ambient
+/// con sombreado difuso de Lambert, brillo especular de Blinn-Phong y color configurable.
 struct Light3DData: Codable, Hashable {
+    enum LightKind: String, Codable, CaseIterable, Identifiable {
+        case point, spot, directional, ambient
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .point: "Point"
+            case .spot: "Spot"
+            case .directional: "Parallel"
+            case .ambient: "Ambient"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .point: "lightbulb.fill"
+            case .spot: "flashlight.on.fill"
+            case .directional: "sun.max.fill"
+            case .ambient: "circle.lefthalf.filled"
+            }
+        }
+    }
+
+    enum Falloff: String, Codable, CaseIterable, Identifiable {
+        case none, smooth, inverseSquareClamped
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .none: "None"
+            case .smooth: "Smooth"
+            case .inverseSquareClamped: "Inverse Square"
+            }
+        }
+    }
+
     var enabled = false
+    /// Tipo de luz (nil equivale a `.point` para proyectos anteriores).
+    var kind: LightKind?
+    /// Color de la luz (nil equivale a blanco puro).
+    var color: RGBA?
     /// La posición de la luz, en píxeles del lienzo (el origen en el centro).
     var posX = 400.0, posY = -400.0, posZ = -800.0
-    /// La intensidad de la luz (0...2).
+    /// Punto de interés (objetivo) para luces Spot y Parallel (nil = origen 0,0,0).
+    var targetX: Double?
+    var targetY: Double?
+    var targetZ: Double?
+    /// Ángulo del cono en grados para Spot (por defecto 60°).
+    var coneAngle: Double?
+    /// Suavidad del borde del cono Spot (0...100%, estilo After Effects Cone Feather).
+    var coneFeather: Double?
+    /// Atenuación por distancia (estilo After Effects: None, Smooth, Inverse Square Clamped).
+    var falloff: Falloff?
+    /// Radio a partir del cual empieza a atenuar (px).
+    var falloffRadius: Double?
+    /// Distancia de caída (px).
+    var falloffDistance: Double?
+    /// Si proyecta sombras (en modelos 3D SceneKit).
+    var castsShadows: Bool?
+    /// Oscuridad de la sombra (0...100%).
+    var shadowDarkness: Double?
+    /// La intensidad de la luz (0...4).
     var intensity = 1.0
     /// La luz ambiente (0...1): el suelo del sombreado, sin el que la cara en sombra es negra.
     var ambient = 0.35
@@ -32,25 +183,63 @@ struct Light3DData: Codable, Hashable {
     var specular = 0.25
     /// Lo perfilado del brillo (1...256): a más, más pequeño y brillante.
     var shininess = 32.0
+    /// MOGA: clip/Null 3D padre (estilo After Effects: mover/rotar el Null arrastra la luz).
+    var parentID: UUID?
 
-    /// El sombreado de una capa: cuánto le multiplica la luz (difuso) y cuánto de brillo especular le suma.
-    ///
-    /// La matemática está portada de `layer3DLighting` de Deathcore: la normal del plano de la capa (el producto
-    /// vectorial de sus tangentes), la luz difusa de Lambert (el coseno entre la normal y la dirección de la luz)
-    /// y el brillo de Blinn-Phong (el coseno entre la normal y el vector medio entre la luz y el observador).
-    func shading(model: Transform3D.Mat4, cam: Camera3DData, halfH: Double) -> (shade: Double, spec: Double) {
-        guard enabled else { return (1, 0) }
-        // Las tangentes del plano en el mundo (las columnas 0 y 1 del modelo) y la normal N = Ty × Tx.
+    var effectiveKind: LightKind { kind ?? .point }
+    var effectiveColor: RGBA { color ?? .white }
+    var effectiveTarget: (x: Double, y: Double, z: Double) { (targetX ?? 0, targetY ?? 0, targetZ ?? 0) }
+    var effectiveCone: Double { coneAngle ?? 60.0 }
+    var effectiveConeFeather: Double { coneFeather ?? 50.0 }
+    var effectiveFalloff: Falloff { falloff ?? .none }
+    var effectiveFalloffRadius: Double { max(1, falloffRadius ?? 500.0) }
+    var effectiveFalloffDistance: Double { max(1, falloffDistance ?? 1000.0) }
+    var effectiveCastsShadows: Bool { castsShadows ?? false }
+    var effectiveShadowDarkness: Double { shadowDarkness ?? 85.0 }
+
+    /// Factor de atenuación de After Effects según distancia `dist` (en px del espacio de composición).
+    func distanceAttenuation(_ dist: Double) -> Double {
+        switch effectiveFalloff {
+        case .none:
+            return 1.0
+        case .smooth:
+            let r = effectiveFalloffRadius
+            let d = effectiveFalloffDistance
+            if dist <= r { return 1.0 }
+            let t = min(1.0, (dist - r) / d)
+            // Smoothstep invertido (AE Smooth Falloff)
+            return 1.0 - (t * t * (3.0 - 2.0 * t))
+        case .inverseSquareClamped:
+            let r = effectiveFalloffRadius
+            let d = effectiveFalloffDistance
+            if dist <= r { return 1.0 }
+            let x = (dist - r) / d
+            return 1.0 / (1.0 + x * x)
+        }
+    }
+
+    /// Combina múltiples luces 3D activas simultáneamente con su color RGB real, cono Spot (Cone Angle + Feather),
+    /// Falloff y Material Options de la capa receptora (lógica completa de After Effects).
+    static func compositeShading(lights: [Light3DData], model: Transform3D.Mat4, cam: Camera3DData,
+                                 halfH: Double, material: Layer3D? = nil)
+        -> (diff: (r: Double, g: Double, b: Double), spec: (r: Double, g: Double, b: Double)) {
+        if let mat = material, !mat.effectiveAcceptsLights { return ((1, 1, 1), (0, 0, 0)) }
+        let active = lights.filter(\.enabled)
+        guard !active.isEmpty else { return ((1, 1, 1), (0, 0, 0)) }
+        let mAmb = material?.effectiveMatAmbient ?? 1.0
+        let mDiff = material?.effectiveMatDiffuse ?? 1.0
+        let mSpec = material?.effectiveMatSpecular ?? 1.0
+        let mShin = max(0.1, material?.effectiveMatShininess ?? 1.0)
+
+        // Tangentes y normal de la capa en el mundo
         let tx = (model[0, 0], model[0, 1], model[0, 2])
         let ty = (model[1, 0], model[1, 1], model[1, 2])
         var n = (ty.1 * tx.2 - ty.2 * tx.1, ty.2 * tx.0 - ty.0 * tx.2, ty.0 * tx.1 - ty.1 * tx.0)
         let nLen = (n.0 * n.0 + n.1 * n.1 + n.2 * n.2).squareRoot()
-        guard nLen > 1e-6 else { return (1, 0) }
+        guard nLen > 1e-6 else { return ((1, 1, 1), (0, 0, 0)) }
         n = (n.0 / nLen, n.1 / nLen, n.2 / nLen)
 
-        // El centro del plano en el mundo.
         let p = (model[3, 0], model[3, 1], model[3, 2])
-        // El observador: la cámara activa, o la de por defecto (a −D).
         let fovY = min(max(cam.fov, 5), 160)
         let d = max(1, halfH) / tan(fovY * 0.5 * Double.pi / 180)
         var eye = (0.0, 0.0, -d)
@@ -62,44 +251,142 @@ struct Light3DData: Codable, Hashable {
         let vLen = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).squareRoot()
         v = vLen > 1e-6 ? (v.0 / vLen, v.1 / vLen, v.2 / vLen) : (0, 0, -1)
 
-        // El plano tiene dos caras: la que se ve mira al observador.
         var nn = n
         if nn.0 * v.0 + nn.1 * v.1 + nn.2 * v.2 < 0 { nn = (-nn.0, -nn.1, -nn.2) }
 
-        // La dirección de la luz puntual.
-        var l = (posX - p.0, posY - p.1, posZ - p.2)
-        let lLen = (l.0 * l.0 + l.1 * l.1 + l.2 * l.2).squareRoot()
-        l = lLen > 1e-6 ? (l.0 / lLen, l.1 / lLen, l.2 / lLen) : (0, 0, -1)
+        var dr = 0.0, dg = 0.0, db = 0.0
+        var sr = 0.0, sg = 0.0, sb = 0.0
 
-        let ndotl = max(0, nn.0 * l.0 + nn.1 * l.1 + nn.2 * l.2)
-        let amb = min(max(ambient, 0), 1)
-        let inten = max(0, intensity)
-        let shade = max(1e-4, amb + (1 - amb) * inten * ndotl)
+        for luz in active {
+            let col = luz.effectiveColor
+            let inten = max(0, luz.intensity)
+            let amb = min(max(luz.ambient, 0), 1)
 
-        // El brillo especular (Blinn-Phong): el vector medio entre la luz y el observador.
-        var spec = 0.0
-        let specStrength = min(max(specular, 0), 2)
-        if ndotl > 0, specStrength > 0, inten > 0 {
-            var h = (l.0 + v.0, l.1 + v.1, l.2 + v.2)
-            let hLen = (h.0 * h.0 + h.1 * h.1 + h.2 * h.2).squareRoot()
-            if hLen > 1e-6 {
-                h = (h.0 / hLen, h.1 / hLen, h.2 / hLen)
-                let ndoth = max(0, nn.0 * h.0 + nn.1 * h.1 + nn.2 * h.2)
-                spec = specStrength * inten * pow(ndoth, min(max(shininess, 1), 256))
+            if luz.effectiveKind == .ambient {
+                let a = inten * mAmb
+                dr += col.r * a; dg += col.g * a; db += col.b * a
+                continue
+            }
+
+            // Base ambiental por luz (suelo de sombreado)
+            dr += col.r * amb * 0.5 * mAmb; dg += col.g * amb * 0.5 * mAmb; db += col.b * amb * 0.5 * mAmb
+
+            let tgt = luz.effectiveTarget
+            var l: (Double, Double, Double)
+            var dist = 0.0
+            switch luz.effectiveKind {
+            case .directional:
+                l = (luz.posX - tgt.x, luz.posY - tgt.y, luz.posZ - tgt.z)
+            case .point, .spot, .ambient:
+                l = (luz.posX - p.0, luz.posY - p.1, luz.posZ - p.2)
+            }
+            let lLen = (l.0 * l.0 + l.1 * l.1 + l.2 * l.2).squareRoot()
+            dist = lLen
+            l = lLen > 1e-6 ? (l.0 / lLen, l.1 / lLen, l.2 / lLen) : (0, 0, -1)
+
+            let atten = luz.effectiveKind == .directional ? 1.0 : luz.distanceAttenuation(dist)
+            var spotFactor = 1.0
+            if luz.effectiveKind == .spot {
+                var dir = (tgt.x - luz.posX, tgt.y - luz.posY, tgt.z - luz.posZ)
+                let dLen = (dir.0 * dir.0 + dir.1 * dir.1 + dir.2 * dir.2).squareRoot()
+                if dLen > 1e-6 {
+                    dir = (dir.0 / dLen, dir.1 / dLen, dir.2 / dLen)
+                    let cosA = (-l.0) * dir.0 + (-l.1) * dir.1 + (-l.2) * dir.2
+                    let halfCone = min(max(luz.effectiveCone, 2), 175) * 0.5 * Double.pi / 180
+                    let featherFrac = min(max(luz.effectiveConeFeather, 0), 100) / 100.0
+                    let cosOuter = cos(halfCone)
+                    let cosInner = cos(halfCone * max(0.01, 1.0 - featherFrac))
+                    if cosA <= cosOuter {
+                        spotFactor = 0
+                    } else if cosA < cosInner {
+                        let t = (cosA - cosOuter) / max(1e-5, cosInner - cosOuter)
+                        spotFactor = t * t * (3.0 - 2.0 * t)
+                    }
+                }
+            }
+
+            let ndotl = max(0, nn.0 * l.0 + nn.1 * l.1 + nn.2 * l.2) * spotFactor * atten
+            let diffContrib = (1.0 - amb * 0.5) * inten * ndotl * mDiff
+            dr += col.r * diffContrib
+            dg += col.g * diffContrib
+            db += col.b * diffContrib
+
+            let specStrength = min(max(luz.specular, 0), 2) * mSpec
+            if ndotl > 0, specStrength > 0, inten > 0 {
+                var h = (l.0 + v.0, l.1 + v.1, l.2 + v.2)
+                let hLen = (h.0 * h.0 + h.1 * h.1 + h.2 * h.2).squareRoot()
+                if hLen > 1e-6 {
+                    h = (h.0 / hLen, h.1 / hLen, h.2 / hLen)
+                    let ndoth = max(0, nn.0 * h.0 + nn.1 * h.1 + nn.2 * h.2)
+                    let expShin = min(max(luz.shininess * mShin, 1), 256)
+                    let sp = specStrength * inten * spotFactor * atten * pow(ndoth, expShin)
+                    sr += col.r * sp
+                    sg += col.g * sp
+                    sb += col.b * sp
+                }
             }
         }
-        return (shade, spec)
+        return ((max(0.02, dr), max(0.02, dg), max(0.02, db)), (sr, sg, sb))
     }
 }
 
-/// La cámara de la composición, con sus datos.
+/// La cámara de la composición, con lógica completa de After Effects (One-Node / Two-Node, lentes 36mm, DoF y Auto-Focus al POI).
 struct Camera3DData: Codable, Hashable {
+    enum LensPreset: String, CaseIterable, Identifiable {
+        case mm15, mm24, mm35, mm50, mm80, mm135
+        var id: String { rawValue }
+        var focalMM: Double {
+            switch self {
+            case .mm15: 15
+            case .mm24: 24
+            case .mm35: 35
+            case .mm50: 50
+            case .mm80: 80
+            case .mm135: 135
+            }
+        }
+        var label: String {
+            switch self {
+            case .mm15: "15mm Ultra Wide"
+            case .mm24: "24mm Wide"
+            case .mm35: "35mm Film"
+            case .mm50: "50mm Standard"
+            case .mm80: "80mm Portrait"
+            case .mm135: "135mm Telephoto"
+            }
+        }
+        var shortLabel: String { "\(Int(focalMM))mm" }
+        /// FOV vertical exacto de After Effects para un sensor de 36mm en composición 16:9 (1920×1080).
+        var fov: Double {
+            Camera3DData.fovY(forFocalLength: focalMM, compWidth: 1920, compHeight: 1080)
+        }
+    }
+
+    /// Fórmula óptica de After Effects: `zoom = compWidth * (focalMM / filmSize)` y `fovY = 2 * atan((compHeight/2) / zoom)`.
+    static func fovY(forFocalLength mm: Double, compWidth: Double = 1920, compHeight: Double = 1080, filmSize: Double = 36.0) -> Double {
+        let zoom = max(1, compWidth * (max(5, mm) / filmSize))
+        return 2.0 * atan((compHeight * 0.5) / zoom) * 180.0 / Double.pi
+    }
+
+    func zoomPixels(compHeight: Double = 1080) -> Double {
+        let rad = min(max(fov, 5), 160) * 0.5 * Double.pi / 180.0
+        return (compHeight * 0.5) / max(1e-4, tan(rad))
+    }
+
+    func focalLengthMM(compWidth: Double = 1920, compHeight: Double = 1080, filmSize: Double = 36.0) -> Double {
+        zoomPixels(compHeight: compHeight) * filmSize / max(1, compWidth)
+    }
+
     var enabled = false
+    /// Tipo de cámara de After Effects: `true` (por defecto) = Two-Node Camera (mira al Point of Interest + orientación), `false` = One-Node Camera (rotación libre X/Y/Z).
+    var twoNode: Bool?
+    /// Bloquea la distancia de enfoque (DoF) a la distancia real entre Position y Point of Interest (`length(position, pointOfInterest)` en AE).
+    var autoFocusPOI: Bool?
     /// La posición, en píxeles del lienzo (el origen en el centro).
     var posX = 0.0, posY = 0.0, posZ = -1000.0
-    /// El punto de interés: hacia dónde mira la cámara. Si está en el origen, mira al centro.
+    /// El punto de interés: hacia dónde mira la cámara en modo Two-Node.
     var poiX = 0.0, poiY = 0.0, poiZ = 0.0
-    /// La orientación, en GRADOS (sólo se usa si el punto de interés está EN la cámara).
+    /// La orientación / rotación adicional, en GRADOS (en One-Node controla toda la vista; en Two-Node suma sobre el Point of Interest).
     var rotX = 0.0, rotY = 0.0, rotZ = 0.0
     /// El campo de visión vertical, en grados.
     var fov = 50.0
@@ -110,34 +397,54 @@ struct Camera3DData: Codable, Hashable {
     /// El diafragma: 0 = disco, 3...10 = polígono.
     var irisSides = 0
     var irisRotation = 0.0
+    /// MOGA: clip/Null 3D padre (estilo After Effects: emparentar la cámara a un Null para orbitar la escena).
+    var parentID: UUID?
+
+    var effectiveTwoNode: Bool { twoNode ?? true }
+    var effectiveAutoFocusPOI: Bool { autoFocusPOI ?? false }
+
+    /// Distancia real entre la cámara y el Point of Interest.
+    var distanceToPOI: Double {
+        let dx = poiX - posX, dy = poiY - posY, dz = poiZ - posZ
+        return (dx * dx + dy * dy + dz * dz).squareRoot()
+    }
+
+    var effectiveFocusDistance: Double {
+        (effectiveTwoNode && effectiveAutoFocusPOI) ? max(1, distanceToPOI) : dofFocus
+    }
 
     /// El diámetro del círculo de confusión (px del mundo) de un punto a la profundidad de cámara `z`.
     func circleOfConfusion(z: Double) -> Double {
-        guard dofEnabled, z > 1e-3, dofFocus > 0 else { return 0 }
-        return max(0, dofAperture) * abs(z - dofFocus) / z * max(0, dofBlur) / 100
+        let focus = effectiveFocusDistance
+        guard dofEnabled, z > 1e-3, focus > 0 else { return 0 }
+        return max(0, dofAperture) * abs(z - focus) / z * max(0, dofBlur) / 100
     }
 
-    /// La cámara matemática. La orientación sale de mirar al punto de interés (si no hay punto, mira al eje −Z,
-    /// como en After Effects cuando la cámara no está emparentada a nada).
+    /// La cámara matemática con lógica exacta de After Effects:
+    /// - One-Node: rotación libre por Euler (rotX, rotY, rotZ) sin Point of Interest.
+    /// - Two-Node: orienta hacia el Point of Interest y compone la rotación local (rotX, rotY, rotZ) encima.
     func camera() -> Transform3D.Camera3D {
         var c = Transform3D.Camera3D()
         c.x = posX; c.y = posY; c.z = posZ
         c.fovY = min(max(fov, 5), 160)
-        let dz0 = poiZ - c.z
-        if poiX == c.x && poiY == c.y && dz0 == 0 {
-            // El punto de interés está EN la cámara: la orientación sale de los ejes.
-            c.rot = Transform3D.quatFromEuler(rotX * Double.pi / 180, rotY * Double.pi / 180, rotZ * Double.pi / 180)
+        let deg = Double.pi / 180
+        let localRot = Transform3D.quatFromEuler(rotX * deg, rotY * deg, rotZ * deg)
+        guard effectiveTwoNode else {
+            c.rot = localRot
             return c
         }
-        // Mirar al punto de interés: el giro que lleva el eje −Z de la cámara al vector (poi − posición).
         let dx = poiX - c.x, dy = poiY - c.y, dz = poiZ - c.z
         let len = (dx * dx + dy * dy + dz * dz).squareRoot()
-        guard len > 1e-6 else { return c }
+        guard len > 1e-6 else {
+            c.rot = localRot
+            return c
+        }
         let fx = dx / len, fy = dy / len, fz = dz / len
         // Con la convención de la cámara (el Z hacia el observador), el "adelante" es −Z.
         let yaw = atan2(-fx, -fz)
         let pitch = atan2(fy, (fx * fx + fz * fz).squareRoot())
-        c.rot = Transform3D.quatFromEuler(pitch, yaw, rotZ * Double.pi / 180)
+        let lookQ = Transform3D.quatFromEuler(pitch, yaw, 0)
+        c.rot = (lookQ * localRot).normalized()
         return c
     }
 }

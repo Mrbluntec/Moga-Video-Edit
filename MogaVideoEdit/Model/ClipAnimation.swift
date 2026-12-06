@@ -99,4 +99,58 @@ extension Clip {
         let u = animLocal(t)
         return (forward ? tr.next(after: u) : tr.previous(before: u)).map { start + $0 }
     }
+
+    /// MOGA: evalúa una capa `.camera` en el instante `t` (tiempo de la línea de tiempo), aplicando keyframes si existen.
+    func resolvedCamera(at t: Double, unitScale: Double = 1) -> Camera3DData? {
+        guard kind == .camera, var cam = camera3D, cam.enabled else { return nil }
+        let u = animLocal(t)
+        if let a = anim {
+            if let v = a.value("cam.posX", at: u) { cam.posX = v }
+            if let v = a.value("cam.posY", at: u) { cam.posY = v }
+            if let v = a.value("cam.posZ", at: u) { cam.posZ = v }
+            if let v = a.value("cam.poiX", at: u) { cam.poiX = v }
+            if let v = a.value("cam.poiY", at: u) { cam.poiY = v }
+            if let v = a.value("cam.poiZ", at: u) { cam.poiZ = v }
+            if let v = a.value("cam.rotX", at: u) { cam.rotX = v }
+            if let v = a.value("cam.rotY", at: u) { cam.rotY = v }
+            if let v = a.value("cam.rotZ", at: u) { cam.rotZ = v }
+            if let v = a.value("cam.fov", at: u) { cam.fov = v }
+            if let v = a.value("cam.dofFocus", at: u) { cam.dofFocus = v }
+            if let v = a.value("cam.dofAperture", at: u) { cam.dofAperture = v }
+        }
+        if unitScale != 1 {
+            cam.posX *= unitScale; cam.posY *= unitScale; cam.posZ *= unitScale
+            cam.poiX *= unitScale; cam.poiY *= unitScale; cam.poiZ *= unitScale
+            cam.dofFocus *= unitScale; cam.dofAperture *= unitScale
+        }
+        return cam
+    }
+
+    /// MOGA: evalúa una capa `.light` en el instante `t` (tiempo de la línea de tiempo), aplicando keyframes si existen.
+    func resolvedLight(at t: Double, unitScale: Double = 1) -> Light3DData? {
+        guard kind == .light, var luz = light3D, luz.enabled else { return nil }
+        let u = animLocal(t)
+        if let a = anim {
+            if let v = a.value("light.posX", at: u) { luz.posX = v }
+            if let v = a.value("light.posY", at: u) { luz.posY = v }
+            if let v = a.value("light.posZ", at: u) { luz.posZ = v }
+            if let v = a.value("light.intensity", at: u) { luz.intensity = v }
+            if let v = a.value("light.ambient", at: u) { luz.ambient = v }
+            if let v = a.value("light.specular", at: u) { luz.specular = v }
+            if let v = a.value("light.coneAngle", at: u) { luz.coneAngle = v }
+            if let v = a.value("light.coneFeather", at: u) { luz.coneFeather = v }
+            if let v = a.value("light.targetX", at: u) { luz.targetX = v }
+            if let v = a.value("light.targetY", at: u) { luz.targetY = v }
+            if let v = a.value("light.targetZ", at: u) { luz.targetZ = v }
+        }
+        if unitScale != 1 {
+            luz.posX *= unitScale; luz.posY *= unitScale; luz.posZ *= unitScale
+            if let tx = luz.targetX { luz.targetX = tx * unitScale }
+            if let ty = luz.targetY { luz.targetY = ty * unitScale }
+            if let tz = luz.targetZ { luz.targetZ = tz * unitScale }
+            if let r = luz.falloffRadius { luz.falloffRadius = r * unitScale }
+            if let d = luz.falloffDistance { luz.falloffDistance = d * unitScale }
+        }
+        return luz
+    }
 }

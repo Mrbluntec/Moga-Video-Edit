@@ -136,36 +136,7 @@ enum FXLibraryDeathcore {
               }),
 
         // ---- Light
-        FXDef(kind: "deepGlow", name: "Deep Glow", category: .light, symbol: "sparkles", blurb: "A wide halo out of the brightest parts.",
-              params: [FXParam(key: "threshold", label: "Threshold", range: 0...100, def: 75),
-                       FXParam(key: "radius", label: "Radius", range: 0...100, def: 30)],
-              render: { img, v, _, box in
-                  let t = v["threshold"] / 100
-                  // La luminancia por debajo del umbral no da halo; la de encima, sí.
-                  let bright = img.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
-                      .applyingFilter("CIColorMatrix", parameters: [
-                          "inputRVector": CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0),
-                          "inputGVector": CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0),
-                          "inputBVector": CIVector(x: 0.299, y: 0.587, z: 0.114, w: 0),
-                          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                      ])
-                      .applyingFilter("CIColorMatrix", parameters: [
-                          "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-                          "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
-                          "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
-                          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                          "inputBiasVector": CIVector(x: -t, y: -t, z: -t, w: 0),
-                      ])
-                      .applyingFilter("CIColorClamp", parameters: [
-                          "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
-                          "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
-                      ])
-                  let r1 = v["radius"] / 100 * FXLibrary.short(box) * 0.05
-                  let near = bright.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r1]).cropped(to: box)
-                  let far = bright.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r1 * 2.8]).cropped(to: box)
-                  let bloom = far.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: near])
-                  return img.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: bloom]).cropped(to: box)
-              }),
+        // (deepGlow mejorado a 5 octavas inverso-cuadráticas + anamórfico + tinte + cromático vive en FXLibrary.swift)
 
         // ---- Retro
         FXDef(kind: "glitchVHS", name: "VHS", category: .retro, symbol: "tv", blurb: "Old videotape: lines that jump and colours that slip.",

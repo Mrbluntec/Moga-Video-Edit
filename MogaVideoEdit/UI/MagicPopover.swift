@@ -806,6 +806,8 @@ private struct MentionOption: Identifiable {
                 case .solid: "Solid"
                 case .text: "Text"
                 case .model3D: "3D Model"
+                case .camera: "3D Camera"
+                case .light: "3D Light"
                 }
                 return MentionOption(id: l.id.uuidString, name: "clip:" + l.name, detail: "\(l.track)  ·  \(clock(l.start))  ·  \(kind)")
             }

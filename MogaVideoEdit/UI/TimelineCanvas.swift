@@ -2136,6 +2136,13 @@ final class TimelineCanvas: NSView {
         case .model3D:
             ctx.setFillColor(NSColor(hex: 0x38BDF8).cgColor)
             ctx.fill(CGRect(x: r.minX, y: r.maxY - 5, width: r.width, height: 5))
+        case .camera:
+            ctx.setFillColor(NSColor(hex: 0x22D3EE).cgColor)
+            ctx.fill(CGRect(x: r.minX, y: r.maxY - 5, width: r.width, height: 5))
+        case .light:
+            let col = c.light3D?.effectiveColor.nsColor ?? NSColor(hex: 0xFBBF24)
+            ctx.setFillColor(col.cgColor)
+            ctx.fill(CGRect(x: r.minX, y: r.maxY - 5, width: r.width, height: 5))
         }
 
         // MOGA: keyframes — a small diamond at each key time along the clip's lower edge.
@@ -2174,6 +2181,12 @@ final class TimelineCanvas: NSView {
                     let s = c.text.string.replacingOccurrences(of: "\n", with: " ")
                     return s.isEmpty ? "Text" : s
                 case .solid: return "Solid"
+                case .camera:
+                    let fov = Int((c.camera3D?.fov ?? 50).rounded())
+                    return "Camera · \(fov)°"
+                case .light:
+                    let kind = c.light3D?.effectiveKind.label ?? "Point"
+                    return "\(kind) Light"
                 default: return asset?.name ?? "Missing"
                 }
             }()

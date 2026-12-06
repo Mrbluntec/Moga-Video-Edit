@@ -120,6 +120,8 @@ enum CompositionBuilder {
 
         // Video
         var layers: [RenderLayer] = []
+        var cameraLayers: [Clip] = []
+        var lightLayers: [Clip] = []
         var requiredTracks: [CMPersistentTrackID] = []
         let frame = CGRect(origin: .zero, size: canvas)
         // MOGA: el 3D se mide en pixeles del proyecto, y el lienzo puede ser mas pequeno (el visor, la
@@ -247,6 +249,10 @@ enum CompositionBuilder {
                             if !pieces.isEmpty { l.textAnim = TextAnimPlan(spec: a, image: img, pieces: pieces, start: clip.start, length: clip.duration, k: canvas.height / 1080) }
                         }
                         layers.append(l)
+                    case .camera:
+                        if !track.hidden { cameraLayers.append(clip) }
+                    case .light:
+                        if !track.hidden { lightLayers.append(clip) }
                     case .audio:
                         continue
                     }
@@ -446,15 +452,19 @@ enum CompositionBuilder {
             l.posZ *= Double(unitScale)
             return l
         }
+        let orderedCameras = Array(cameraLayers.reversed())
+        let orderedLights = Array(lightLayers.reversed())
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: canvas, offset: offset,
                                                   captions: captions, upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
-                                                  light3D: luz, transparentBackground: transparentBackground)
+                                                  light3D: luz, cameraLayers: orderedCameras, lightLayers: orderedLights,
+                                                  transparentBackground: transparentBackground)
         // Split instructions by active composition tracks when multiple tracks exist, so AVFoundation only
         // decodes tracks visible at the current time instead of keeping every track's decoder running.
         vc.instructions = Self.buildInstructions(range: range, layers: layers, requiredTracks: requiredTracks,
                                                  canvas: canvas, offset: offset, captions: captions,
                                                  upscale: upscale && !hdr, hdr: hdr, camera3D: camara, unitScale: unitScale,
-                                                 light3D: luz, transparentBackground: transparentBackground, fallback: fullInstruction)
+                                                 light3D: luz, cameraLayers: orderedCameras, lightLayers: orderedLights,
+                                                 transparentBackground: transparentBackground, fallback: fullInstruction)
 
         var mix: AVMutableAudioMix?
         if !mixParams.isEmpty {
@@ -483,7 +493,8 @@ enum CompositionBuilder {
     private static func buildInstructions(range: CMTimeRange, layers: [RenderLayer], requiredTracks: [CMPersistentTrackID],
                                           canvas: CGSize, offset: CGPoint, captions: [CaptionLayer],
                                           upscale: Bool, hdr: Bool, camera3D: Camera3DData?, unitScale: Double,
-                                          light3D: Light3DData?, transparentBackground: Bool, fallback: TimelineInstruction) -> [TimelineInstruction] {
+                                          light3D: Light3DData?, cameraLayers: [Clip], lightLayers: [Clip],
+                                          transparentBackground: Bool, fallback: TimelineInstruction) -> [TimelineInstruction] {
         guard requiredTracks.count > 1, range.duration > .zero else { return [fallback] }
         let start = range.start, end = range.end
         var cuts: [CMTime] = [start, end]
@@ -525,7 +536,8 @@ enum CompositionBuilder {
             return TimelineInstruction(timeRange: CMTimeRange(start: s.start, end: s.end), layers: subLayers,
                                        trackIDs: s.tracks, canvas: canvas, offset: offset,
                                        captions: subCaptions, upscale: upscale, hdr: hdr, camera3D: camera3D, unitScale: unitScale,
-                                       light3D: light3D, transparentBackground: transparentBackground)
+                                       light3D: light3D, cameraLayers: cameraLayers, lightLayers: lightLayers,
+                                       transparentBackground: transparentBackground)
         }
     }
 

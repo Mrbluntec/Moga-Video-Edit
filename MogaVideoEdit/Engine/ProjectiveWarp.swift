@@ -21,7 +21,8 @@ enum ProjectiveWarp {
             vec4 row1,
             vec4 row2,
             vec4 dims,
-            vec4 light
+            vec4 diffRGB,
+            vec4 specRGB
         ) {
             vec2 dc = destCoord();
             float fx = 2.0 * dc.x / dims.z - 1.0;
@@ -41,20 +42,18 @@ enum ProjectiveWarp {
             vec4 c = sample(src, samplerTransform(src, vec2(px, py)));
             vec2 u = vec2(qx * 0.5, qy * 0.5);
             float radial = clamp(1.0 - (u.x * u.x + u.y * u.y) * 1.6, 0.25, 1.0);
-            vec3 rgb = clamp(c.rgb * light.x + vec3(light.y * radial * c.a), 0.0, 1.0);
+            vec3 rgb = clamp(c.rgb * diffRGB.rgb + specRGB.rgb * (radial * c.a), 0.0, 1.0);
             return vec4(rgb, c.a);
         }
         """
         return CIKernel(source: src)
     }()
 
-    /// La homografía en COLUMNAS (`m(i,j) = h[j*3 + i]`): lleva el cuadro de la capa (coordenadas `fit`, de −1 a 1
-    /// con la Y hacia abajo) al lugar donde lo dibuja la cámara.
-    /// Devuelve nil si la imagen no se puede leer o la homografía no sirve.
-    /// `shade` multiplica el color de la capa (el difuso de la luz 3D) y `spec` le suma el brillo especular
-    /// con su caída radial, como el shader de Deathcore (`color.rgb * shade + spec * radial * alpha`).
+    /// La homografía en COLUMNAS (`m(i,j) = h[j*3 + i]`): lleva el cuadro de la capa al lugar donde la dibuja la cámara.
+    /// Soporta iluminación RGB multi-luz estilo After Effects (`diffRGB` y `specRGB`).
     static func warp(_ image: CIImage, with h: [Double], canvas: CGSize, context: CIContext,
-                     shade: Double = 1, spec: Double = 0) -> CIImage? {
+                     diffRGB: (Double, Double, Double) = (1, 1, 1),
+                     specRGB: (Double, Double, Double) = (0, 0, 0)) -> CIImage? {
         guard let inv = Transform3D.invert3x3(h), inv.count >= 9 else { return nil }
         let src = image.extent
         let sw = src.width.rounded(), sh = src.height.rounded()
@@ -73,12 +72,13 @@ enum ProjectiveWarp {
         let row1 = CIVector(x: inv[1], y: inv[4], z: inv[7], w: 0)
         let row2 = CIVector(x: inv[2], y: inv[5], z: inv[8], w: 0)
         let dims = CIVector(x: sw, y: sh, z: dw, w: dh)
-        let light = CIVector(x: shade, y: spec, z: 0, w: 0)
+        let diff = CIVector(x: diffRGB.0, y: diffRGB.1, z: diffRGB.2, w: 1)
+        let spec = CIVector(x: specRGB.0, y: specRGB.1, z: specRGB.2, w: 0)
 
         return k.apply(
             extent: dstRect,
             roiCallback: { _, _ in srcRect },
-            arguments: [aligned, row0, row1, row2, dims, light]
+            arguments: [aligned, row0, row1, row2, dims, diff, spec]
         )
     }
 }

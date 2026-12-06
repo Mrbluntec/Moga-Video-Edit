@@ -163,7 +163,164 @@ enum FXLibrary {
                   ]).cropped(to: box)
               }),
 
+        FXDef(kind: "radialBlur", name: "CC Radial Blur", category: .blur, symbol: "rays", blurb: "After Effects-style zoom blur radiating from a focal point.",
+              params: [FXParam(key: "amount", label: "Amount", range: 0...100, def: 35),
+                       FXParam(key: "centerX", label: "Center X", range: 0...100, def: 50, unit: .percent),
+                       FXParam(key: "centerY", label: "Center Y", range: 0...100, def: 50, unit: .percent)],
+              render: { img, v, _, box in
+                  let cx = box.minX + box.width * (v["centerX"] / 100)
+                  let cy = box.minY + box.height * (1 - v["centerY"] / 100)
+                  let amt = v["amount"] / 100 * short(box) * 0.055
+                  guard amt > 0.1 else { return img }
+                  return img.clampedToExtent().applyingFilter("CIZoomBlur", parameters: [
+                      kCIInputCenterKey: CIVector(x: cx, y: cy),
+                      kCIInputAmountKey: amt,
+                  ]).cropped(to: box)
+              }),
+
         // ---- Light & Glow
+        FXDef(kind: "deepGlow", name: "Deep Glow", category: .light, symbol: "sparkles", blurb: "Physically based multi-octave inverse-square glow (Deathcore / After Effects style).",
+              params: [FXParam(key: "radius", label: "Radius", range: 1...300, def: 85),
+                       FXParam(key: "exposure", label: "Exposure", range: 0...300, def: 100, unit: .percent),
+                       FXParam(key: "threshold", label: "Threshold", range: 0...95, def: 25, unit: .percent),
+                       FXParam(key: "aspect", label: "Aspect Ratio", range: -100...100, def: 0),
+                       FXParam(key: "tint", label: "Tint Hue", range: 0...360, def: 210, unit: .degrees, symbol: "paintpalette"),
+                       FXParam(key: "tintAmount", label: "Tint Amount", range: 0...100, def: 0, unit: .percent),
+                       FXParam(key: "chroma", label: "Chromatic", range: 0...100, def: 0, unit: .percent)],
+              render: { img, v, _, box in
+                  let exp = v["exposure"] / 100
+                  guard exp > 0.005 else { return img }
+                  let thresh = min(0.95, max(0, v["threshold"] / 100))
+                  let inv = 1.0 / max(0.05, 1.0 - thresh)
+                  var bright = img.applyingFilter("CIColorMatrix", parameters: [
+                      "inputRVector": CIVector(x: inv, y: 0, z: 0, w: 0),
+                      "inputGVector": CIVector(x: 0, y: inv, z: 0, w: 0),
+                      "inputBVector": CIVector(x: 0, y: 0, z: inv, w: 0),
+                      "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                      "inputBiasVector": CIVector(x: -thresh * inv, y: -thresh * inv, z: -thresh * inv, w: 0),
+                  ]).applyingFilter("CIColorClamp", parameters: [
+                      "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputMaxComponents": CIVector(x: 4, y: 4, z: 4, w: 1),
+                  ])
+                  let tintAmt = v["tintAmount"] / 100
+                  if tintAmt > 0.005 {
+                      let tc = color(hue: v["tint"], sat: 0.9, bri: 1.0)
+                      let mr = 1.0 + (Double(tc.red) - 1.0) * tintAmt
+                      let mg = 1.0 + (Double(tc.green) - 1.0) * tintAmt
+                      let mb = 1.0 + (Double(tc.blue) - 1.0) * tintAmt
+                      bright = bright.applyingFilter("CIColorMatrix", parameters: [
+                          "inputRVector": CIVector(x: mr, y: 0, z: 0, w: 0),
+                          "inputGVector": CIVector(x: 0, y: mg, z: 0, w: 0),
+                          "inputBVector": CIVector(x: 0, y: 0, z: mb, w: 0),
+                          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                      ])
+                  }
+                  let baseR = max(1.0, (v["radius"] / 100) * short(box) * 0.032)
+                  let asp = v["aspect"] / 100
+                  let sx: CGFloat = asp >= 0 ? CGFloat(1.0 + asp * 2.2) : CGFloat(1.0 / (1.0 - asp * 2.2))
+                  let sy: CGFloat = asp < 0 ? CGFloat(1.0 - asp * 2.2) : CGFloat(1.0 / (1.0 + asp * 2.2))
+                  let octaves: [(mult: Double, weight: Double)] = [
+                      (0.18, 0.42), (0.42, 0.28), (0.95, 0.19), (2.0, 0.12), (4.0, 0.07)
+                  ]
+                  var acc: CIImage?
+                  for oct in octaves {
+                      let r = min(220, baseR * oct.mult)
+                      var pass = bright.clampedToExtent()
+                      if abs(asp) > 0.02 {
+                          pass = pass
+                              .transformed(by: CGAffineTransform(scaleX: 1.0 / sx, y: 1.0 / sy))
+                              .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r])
+                              .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                      } else {
+                          pass = pass.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r])
+                      }
+                      let weighted = gain(pass.cropped(to: box), oct.weight * exp)
+                      acc = acc.map { weighted.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? weighted
+                  }
+                  guard var halo = acc else { return img }
+                  let chroma = v["chroma"] / 100
+                  if chroma > 0.01 {
+                      let shift = chroma * short(box) * 0.012
+                      let rCh = halo.transformed(by: CGAffineTransform(translationX: shift, y: 0))
+                          .applyingFilter("CIColorMatrix", parameters: [
+                              "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                              "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                              "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                              "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                          ])
+                      let gCh = halo.applyingFilter("CIColorMatrix", parameters: [
+                          "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                          "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+                          "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                      ])
+                      let bCh = halo.transformed(by: CGAffineTransform(translationX: -shift, y: 0))
+                          .applyingFilter("CIColorMatrix", parameters: [
+                              "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                              "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                              "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
+                              "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                          ])
+                      halo = rCh
+                          .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: gCh])
+                          .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: bCh])
+                          .cropped(to: box)
+                  }
+                  return halo.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: img]).cropped(to: box)
+              }),
+
+        FXDef(kind: "lightWrap", name: "Light Wrap", category: .light, symbol: "sun.haze", blurb: "Wraps soft rim light around alpha edges for seamless compositing.",
+              params: [FXParam(key: "intensity", label: "Intensity", range: 0...100, def: 55, unit: .percent),
+                       FXParam(key: "width", label: "Width", range: 1...100, def: 35),
+                       FXParam(key: "hue", label: "Colour", range: 0...360, def: 40, unit: .degrees, symbol: "paintpalette"),
+                       FXParam(key: "saturation", label: "Saturation", range: 0...100, def: 25, unit: .percent)],
+              render: { img, v, _, box in
+                  let strength = v["intensity"] / 100
+                  guard strength > 0.005 else { return img }
+                  let invAlpha = img.applyingFilter("CIColorMatrix", parameters: [
+                      "inputRVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                      "inputGVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                      "inputBVector": CIVector(x: 0, y: 0, z: 0, w: -1),
+                      "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 1),
+                  ])
+                  let rad = max(1, v["width"] / 100 * short(box) * 0.04)
+                  let blurred = invAlpha.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: rad]).cropped(to: box)
+                  let tint = color(hue: v["hue"], sat: v["saturation"] / 100, bri: 1.0)
+                  let tinted = blurred.applyingFilter("CIColorMatrix", parameters: [
+                      "inputRVector": CIVector(x: Double(tint.red) * strength, y: 0, z: 0, w: 0),
+                      "inputGVector": CIVector(x: 0, y: Double(tint.green) * strength, z: 0, w: 0),
+                      "inputBVector": CIVector(x: 0, y: 0, z: Double(tint.blue) * strength, w: 0),
+                      "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                  ])
+                  let masked = tinted.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: img])
+                  return masked.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: img]).cropped(to: box)
+              }),
+
+        FXDef(kind: "lightRays", name: "CC Light Rays", category: .light, symbol: "sun.max.trianglebadge.exclamationmark", blurb: "Volumetric rays bursting from bright areas around a point.",
+              params: [FXParam(key: "intensity", label: "Intensity", range: 0...100, def: 65, unit: .percent),
+                       FXParam(key: "radius", label: "Radius", range: 5...100, def: 45),
+                       FXParam(key: "centerX", label: "Center X", range: 0...100, def: 50, unit: .percent),
+                       FXParam(key: "centerY", label: "Center Y", range: 0...100, def: 50, unit: .percent)],
+              render: { img, v, _, box in
+                  let inten = v["intensity"] / 100
+                  guard inten > 0.005 else { return img }
+                  let cx = box.minX + box.width * (v["centerX"] / 100)
+                  let cy = box.minY + box.height * (1 - v["centerY"] / 100)
+                  let bright = img.applyingFilter("CIColorMatrix", parameters: [
+                      "inputRVector": CIVector(x: 1.8, y: 0, z: 0, w: 0),
+                      "inputGVector": CIVector(x: 0, y: 1.8, z: 0, w: 0),
+                      "inputBVector": CIVector(x: 0, y: 0, z: 1.8, w: 0),
+                      "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                      "inputBiasVector": CIVector(x: -0.6, y: -0.6, z: -0.6, w: 0),
+                  ]).applyingFilter("CIColorClamp")
+                  let rays = bright.clampedToExtent().applyingFilter("CIZoomBlur", parameters: [
+                      kCIInputCenterKey: CIVector(x: cx, y: cy),
+                      kCIInputAmountKey: v["radius"] / 100 * short(box) * 0.09,
+                  ]).cropped(to: box)
+                  return gain(rays, inten * 1.15).applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: img]).cropped(to: box)
+              }),
+
         FXDef(kind: "glow", name: "Glow", category: .light, symbol: "sun.max", blurb: "Bright areas bloom softly.",
               params: [FXParam(key: "radius", label: "Radius", range: 0...100, def: 35),
                        FXParam(key: "intensity", label: "Intensity", range: 0...100, def: 60)],
@@ -401,6 +558,348 @@ enum FXLibrary {
                       "inputColor0": color(hue: v["shadow"], sat: 0.85, bri: 0.28),
                       "inputColor1": color(hue: v["light"], sat: 0.7, bri: 1),
                   ])
+              }),
+
+        FXDef(kind: "tritone", name: "Tritone", category: .color, symbol: "swatchpalette", blurb: "After Effects Tritone: maps shadows, midtones and highlights to 3 colours.",
+              params: [FXParam(key: "shadows", label: "Shadows", range: 0...360, def: 245, unit: .degrees),
+                       FXParam(key: "midtones", label: "Midtones", range: 0...360, def: 315, unit: .degrees),
+                       FXParam(key: "highlights", label: "Highlights", range: 0...360, def: 48, unit: .degrees),
+                       FXParam(key: "blend", label: "Blend", range: 0...100, def: 100, unit: .percent)],
+              render: { img, v, _, box in
+                  let b = v["blend"] / 100
+                  guard b > 0.005 else { return img }
+                  let shadowCol = color(hue: v["shadows"], sat: 0.85, bri: 0.22)
+                  let midCol = color(hue: v["midtones"], sat: 0.75, bri: 0.62)
+                  let hiCol = color(hue: v["highlights"], sat: 0.55, bri: 1.0)
+                  let lowHalf = img.applyingFilter("CIFalseColor", parameters: ["inputColor0": shadowCol, "inputColor1": midCol])
+                  let hiHalf = img.applyingFilter("CIFalseColor", parameters: ["inputColor0": midCol, "inputColor1": hiCol])
+                  let luma = img.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
+                  let tri = hiHalf.applyingFilter("CIBlendWithMask", parameters: [
+                      kCIInputBackgroundImageKey: lowHalf,
+                      kCIInputMaskImageKey: luma,
+                  ]).cropped(to: box)
+                  return b >= 0.995 ? tri : img.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: tri, kCIInputTimeKey: b]).cropped(to: box)
+              }),
+
+        FXDef(kind: "threshold", name: "Threshold", category: .color, symbol: "circle.lefthalf.striped.horizontal", blurb: "Converts the image to crisp high-contrast black and white.",
+              params: [FXParam(key: "level", label: "Level", range: 0...100, def: 50, unit: .percent)],
+              render: { img, v, _, box in
+                  img.applyingFilter("CIColorThreshold", parameters: ["inputThreshold": v["level"] / 100]).cropped(to: box)
+              }),
+
+        // ---- After Effects Stylize & Distort Essentials
+        FXDef(kind: "dropShadow", name: "Drop Shadow", category: .stylize, symbol: "shadow", blurb: "After Effects Drop Shadow: directional soft shadow behind alpha layers.",
+              params: [FXParam(key: "opacity", label: "Opacity", range: 0...100, def: 65, unit: .percent),
+                       FXParam(key: "angle", label: "Direction", range: -180...180, def: 135, unit: .degrees, symbol: "rotate.right"),
+                       FXParam(key: "distance", label: "Distance", range: 0...200, def: 22),
+                       FXParam(key: "softness", label: "Softness", range: 0...100, def: 25)],
+              render: { img, v, _, box in
+                  let op = v["opacity"] / 100
+                  guard op > 0.005 else { return img }
+                  let rad = v["angle"] * .pi / 180
+                  let dist = v["distance"] * (short(box) / 1080.0)
+                  let dx = cos(rad) * dist
+                  let dy = -sin(rad) * dist
+                  let silhouette = img.applyingFilter("CIColorMatrix", parameters: [
+                      "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputAVector": CIVector(x: 0, y: 0, z: 0, w: op),
+                  ]).transformed(by: CGAffineTransform(translationX: dx, y: dy))
+                  let blurR = v["softness"] * (short(box) / 1080.0) * 0.45
+                  let shadow = blurR > 0.2
+                      ? silhouette.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurR])
+                      : silhouette
+                  return img.composited(over: shadow).cropped(to: box)
+              }),
+
+        FXDef(kind: "chromaticAberration", name: "Chromatic Aberration", category: .distort, symbol: "camera.filters", blurb: "Splits red and blue channels for optical prism fringes.",
+              params: [FXParam(key: "amount", label: "Amount", range: 0...100, def: 28),
+                       FXParam(key: "angle", label: "Angle", range: -180...180, def: 0, unit: .degrees, symbol: "rotate.right")],
+              render: { img, v, _, box in
+                  let px = v["amount"] / 100 * short(box) * 0.025
+                  guard px > 0.1 else { return img }
+                  let rad = v["angle"] * .pi / 180
+                  let dx = cos(rad) * px, dy = sin(rad) * px
+                  let r = img.clampedToExtent().transformed(by: CGAffineTransform(translationX: dx, y: dy))
+                      .applyingFilter("CIColorMatrix", parameters: [
+                          "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                          "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                          "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      ])
+                  let g = img.applyingFilter("CIColorMatrix", parameters: [
+                      "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+                      "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                  ])
+                  let b = img.clampedToExtent().transformed(by: CGAffineTransform(translationX: -dx, y: -dy))
+                      .applyingFilter("CIColorMatrix", parameters: [
+                          "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                          "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                          "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
+                          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      ])
+                  return r.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: g])
+                      .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: b])
+                      .cropped(to: box)
+              }),
+
+        FXDef(kind: "turbulentDisplace", name: "Turbulent Displace", category: .distort, symbol: "wind", blurb: "After Effects Turbulent Displace: organic animated fractal warp.",
+              params: [FXParam(key: "amount", label: "Amount", range: 0...100, def: 30),
+                       FXParam(key: "size", label: "Size", range: 5...100, def: 40),
+                       FXParam(key: "speed", label: "Evolution", range: 0...100, def: 25, symbol: "speedometer")],
+              render: { img, v, t, box in
+                  let amt = v["amount"] / 100 * short(box) * 0.08
+                  guard amt > 0.2, let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return img }
+                  let drift = CGFloat(t * v["speed"] * 1.4)
+                  let blurSize = max(4, v["size"] / 100 * short(box) * 0.05)
+                  let field = noise.transformed(by: CGAffineTransform(translationX: drift, y: drift * 0.6))
+                      .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurSize])
+                      .cropped(to: box)
+                  return img.clampedToExtent().applyingFilter("CIDisplacementDistortion", parameters: [
+                      "inputDisplacementImage": field,
+                      kCIInputScaleKey: amt,
+                  ]).cropped(to: box)
+              }),
+
+        FXDef(kind: "mosaic", name: "Mosaic", category: .stylize, symbol: "square.grid.3x3", blurb: "After Effects Mosaic: pixelates the image into sharp blocks.",
+              params: [FXParam(key: "size", label: "Block Size", range: 1...100, def: 20)],
+              render: { img, v, _, box in
+                  let px = max(2, v["size"] / 100 * short(box) * 0.09)
+                  return img.clampedToExtent().applyingFilter("CIPixellate", parameters: [
+                      kCIInputScaleKey: px,
+                      kCIInputCenterKey: CIVector(x: box.midX, y: box.midY),
+                  ]).cropped(to: box)
+              }),
+
+        FXDef(kind: "posterize", name: "Posterize", category: .stylize, symbol: "stairs", blurb: "Reduces tonal levels for a graphic print look.",
+              params: [FXParam(key: "levels", label: "Levels", range: 2...32, def: 6, unit: .count)],
+              render: { img, v, _, box in
+                  img.applyingFilter("CIColorPosterize", parameters: ["inputLevels": max(2, v["levels"].rounded())]).cropped(to: box)
+              }),
+
+        FXDef(kind: "emboss", name: "Emboss", category: .stylize, symbol: "square.3.layers.3d.top.filled", blurb: "After Effects Emboss: directional relief from luminance edges.",
+              params: [FXParam(key: "intensity", label: "Relief", range: 0...100, def: 55)],
+              render: { img, v, _, box in
+                  let k = v["intensity"] / 100 * 3.0
+                  let weights: [CGFloat] = [-k, -k * 0.5, 0, -k * 0.5, 1, k * 0.5, 0, k * 0.5, k]
+                  return img.clampedToExtent().applyingFilter("CIConvolution3X3", parameters: [
+                      "inputWeights": CIVector(values: weights, count: 9),
+                      "inputBias": 0.0,
+                  ]).cropped(to: box)
+              }),
+
+        // ---- After Effects 2027 Studio Pack (from /Applications/Adobe After Effects 2027/Plug-ins/Effects)
+        FXDef(kind: "unmult", name: "Unmult", category: .color, symbol: "checkerboard.rectangle", blurb: "After Effects Unmult: removes black background by turning luminance into alpha.",
+              params: [FXParam(key: "threshold", label: "Clip Black", range: 0...50, def: 0, unit: .percent),
+                       FXParam(key: "boost", label: "Alpha Boost", range: 50...250, def: 100, unit: .percent)],
+              render: { img, v, _, box in
+                  let clip = v["threshold"] / 100
+                  let boost = v["boost"] / 100
+                  let alphaMask = img.applyingFilter("CIColorMatrix", parameters: [
+                      "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                      "inputAVector": CIVector(x: 0.34 * boost, y: 0.59 * boost, z: 0.14 * boost, w: 0),
+                      "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: -clip),
+                  ]).applyingFilter("CIColorClamp")
+                  return img.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: alphaMask]).cropped(to: box)
+              }),
+
+        FXDef(kind: "fill", name: "Fill", category: .color, symbol: "paintbrush.fill", blurb: "After Effects Fill: replaces the layer's RGB with a solid colour while preserving alpha.",
+              params: [FXParam(key: "hue", label: "Hue", range: 0...360, def: 265, unit: .degrees, symbol: "paintpalette"),
+                       FXParam(key: "sat", label: "Saturation", range: 0...100, def: 85, unit: .percent),
+                       FXParam(key: "bri", label: "Brightness", range: 0...100, def: 95, unit: .percent),
+                       FXParam(key: "opacity", label: "Opacity", range: 0...100, def: 100, unit: .percent)],
+              render: { img, v, _, box in
+                  let op = v["opacity"] / 100
+                  guard op > 0.005 else { return img }
+                  let c = color(hue: v["hue"], sat: v["sat"] / 100, bri: v["bri"] / 100)
+                  let solid = CIImage(color: c).cropped(to: box)
+                  let filled = solid.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: img])
+                  return op >= 0.995 ? filled : img.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: filled, kCIInputTimeKey: op]).cropped(to: box)
+              }),
+
+        FXDef(kind: "tint", name: "Tint", category: .color, symbol: "drop.halffull", blurb: "After Effects Tint: remaps blacks and whites with an Amount to Tint blend.",
+              params: [FXParam(key: "blackHue", label: "Map Black", range: 0...360, def: 230, unit: .degrees),
+                       FXParam(key: "whiteHue", label: "Map White", range: 0...360, def: 50, unit: .degrees),
+                       FXParam(key: "amount", label: "Amount", range: 0...100, def: 100, unit: .percent)],
+              render: { img, v, _, box in
+                  let amt = v["amount"] / 100
+                  guard amt > 0.005 else { return img }
+                  let tinted = img.applyingFilter("CIFalseColor", parameters: [
+                      "inputColor0": color(hue: v["blackHue"], sat: 0.75, bri: 0.14),
+                      "inputColor1": color(hue: v["whiteHue"], sat: 0.45, bri: 1.0),
+                  ]).cropped(to: box)
+                  return amt >= 0.995 ? tinted : img.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: tinted, kCIInputTimeKey: amt]).cropped(to: box)
+              }),
+
+        FXDef(kind: "gradientRamp", name: "Gradient Ramp", category: .light, symbol: "rectangle.lefthalf.inset.filled", blurb: "After Effects Gradient Ramp: smooth two-colour gradient blended over the clip.",
+              params: [FXParam(key: "startHue", label: "Start Colour", range: 0...360, def: 265, unit: .degrees),
+                       FXParam(key: "endHue", label: "End Colour", range: 0...360, def: 190, unit: .degrees),
+                       FXParam(key: "angle", label: "Angle", range: -180...180, def: 90, unit: .degrees, symbol: "rotate.right"),
+                       FXParam(key: "blend", label: "Blend", range: 0...100, def: 60, unit: .percent)],
+              render: { img, v, _, box in
+                  let b = v["blend"] / 100
+                  guard b > 0.005 else { return img }
+                  let rad = v["angle"] * .pi / 180
+                  let dx = cos(rad) * box.width * 0.5
+                  let dy = sin(rad) * box.height * 0.5
+                  let p0 = CIVector(x: box.midX - dx, y: box.midY - dy)
+                  let p1 = CIVector(x: box.midX + dx, y: box.midY + dy)
+                  guard let grad = CIFilter(name: "CILinearGradient", parameters: [
+                      "inputPoint0": p0, "inputColor0": color(hue: v["startHue"], sat: 0.85, bri: 0.9),
+                      "inputPoint1": p1, "inputColor1": color(hue: v["endHue"], sat: 0.85, bri: 0.9),
+                  ])?.outputImage?.cropped(to: box) else { return img }
+                  let masked = grad.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: img])
+                  return b >= 0.995 ? masked : img.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: masked, kCIInputTimeKey: b]).cropped(to: box)
+              }),
+
+        FXDef(kind: "lensFlare", name: "Lens Flare", category: .light, symbol: "sparkle", blurb: "After Effects Lens Flare: bright optical starburst and rays at a movable point.",
+              params: [FXParam(key: "brightness", label: "Brightness", range: 0...100, def: 65, unit: .percent),
+                       FXParam(key: "centerX", label: "Center X", range: 0...100, def: 30, unit: .percent),
+                       FXParam(key: "centerY", label: "Center Y", range: 0...100, def: 30, unit: .percent),
+                       FXParam(key: "hue", label: "Tint", range: 0...360, def: 42, unit: .degrees, symbol: "paintpalette")],
+              render: { img, v, _, box in
+                  let bri = v["brightness"] / 100
+                  guard bri > 0.005 else { return img }
+                  let cx = box.minX + box.width * (v["centerX"] / 100)
+                  let cy = box.minY + box.height * (1 - v["centerY"] / 100)
+                  let col = color(hue: v["hue"], sat: 0.45, bri: 1.0)
+                  guard let flare = CIFilter(name: "CISunbeamsGenerator", parameters: [
+                      kCIInputCenterKey: CIVector(x: cx, y: cy),
+                      kCIInputColorKey: col,
+                      "inputSunRadius": short(box) * 0.045 * (0.5 + bri),
+                      "inputMaxStriationRadius": 2.4,
+                      "inputStriationStrength": 0.65 * bri,
+                      "inputStriationContrast": 1.35,
+                  ])?.outputImage?.cropped(to: box) else { return img }
+                  return gain(flare, bri * 1.15).applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: img]).cropped(to: box)
+              }),
+
+        FXDef(kind: "opticsComp", name: "Optics Compensation", category: .distort, symbol: "viewfinder.circle", blurb: "After Effects Optics Compensation: wide-angle barrel or pincushion lens warp.",
+              params: [FXParam(key: "fov", label: "Field of View", range: -100...100, def: 45)],
+              render: { img, v, _, box in
+                  let s = v["fov"] / 100
+                  guard abs(s) > 0.01 else { return img }
+                  let rad = hypot(box.width, box.height) * 0.58
+                  return img.clampedToExtent().applyingFilter("CIBumpDistortion", parameters: [
+                      kCIInputCenterKey: CIVector(x: box.midX, y: box.midY),
+                      kCIInputRadiusKey: rad,
+                      kCIInputScaleKey: s * 0.65,
+                  ]).cropped(to: box)
+              }),
+
+        FXDef(kind: "spherize", name: "Spherize", category: .distort, symbol: "globe", blurb: "After Effects Spherize: wraps a circular region onto a 3D sphere.",
+              params: [FXParam(key: "radius", label: "Radius", range: 5...100, def: 45, unit: .percent),
+                       FXParam(key: "strength", label: "Strength", range: -100...100, def: 60),
+                       FXParam(key: "centerX", label: "Center X", range: 0...100, def: 50, unit: .percent),
+                       FXParam(key: "centerY", label: "Center Y", range: 0...100, def: 50, unit: .percent)],
+              render: { img, v, _, box in
+                  let cx = box.minX + box.width * (v["centerX"] / 100)
+                  let cy = box.minY + box.height * (1 - v["centerY"] / 100)
+                  return img.clampedToExtent().applyingFilter("CIBumpDistortion", parameters: [
+                      kCIInputCenterKey: CIVector(x: cx, y: cy),
+                      kCIInputRadiusKey: max(10, v["radius"] / 100 * short(box) * 0.65),
+                      kCIInputScaleKey: v["strength"] / 100,
+                  ]).cropped(to: box)
+              }),
+
+        FXDef(kind: "mirror", name: "Mirror", category: .distort, symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", blurb: "After Effects Mirror: reflects one half of the frame across a symmetry axis.",
+              params: [FXParam(key: "angle", label: "Angle", range: -180...180, def: 0, unit: .degrees, symbol: "rotate.right"),
+                       FXParam(key: "centerX", label: "Center X", range: 0...100, def: 50, unit: .percent)],
+              render: { img, v, _, box in
+                  let cx = box.minX + box.width * (v["centerX"] / 100)
+                  return img.clampedToExtent().applyingFilter("CIKaleidoscope", parameters: [
+                      "inputCount": 2,
+                      kCIInputCenterKey: CIVector(x: cx, y: box.midY),
+                      kCIInputAngleKey: v["angle"] * .pi / 180,
+                  ]).cropped(to: box)
+              }),
+
+        FXDef(kind: "linearWipe", name: "Linear Wipe", category: .stylize, symbol: "rectangle.split.2x1", blurb: "After Effects Linear Wipe: directional alpha wipe with soft feather.",
+              params: [FXParam(key: "completion", label: "Completion", range: 0...100, def: 35, unit: .percent),
+                       FXParam(key: "angle", label: "Wipe Angle", range: -180...180, def: 90, unit: .degrees, symbol: "rotate.right"),
+                       FXParam(key: "feather", label: "Feather", range: 0...100, def: 15)],
+              render: { img, v, _, box in
+                  let comp = v["completion"] / 100
+                  if comp <= 0.001 { return img }
+                  if comp >= 0.999 { return CIImage(color: .clear).cropped(to: box) }
+                  let rad = v["angle"] * .pi / 180
+                  let dx = cos(rad), dy = sin(rad)
+                  let span = abs(dx) * box.width + abs(dy) * box.height
+                  let pos = (comp - 0.5) * span
+                  let f = max(1.0, v["feather"] / 100 * short(box) * 0.25)
+                  let p0 = CIVector(x: box.midX + dx * (pos - f * 0.5), y: box.midY + dy * (pos - f * 0.5))
+                  let p1 = CIVector(x: box.midX + dx * (pos + f * 0.5), y: box.midY + dy * (pos + f * 0.5))
+                  guard let mask = CIFilter(name: "CILinearGradient", parameters: [
+                      "inputPoint0": p0, "inputColor0": gray(0),
+                      "inputPoint1": p1, "inputColor1": gray(1),
+                  ])?.outputImage?.cropped(to: box) else { return img }
+                  return img.applyingFilter("CIBlendWithMask", parameters: [
+                      kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: box),
+                      kCIInputMaskImageKey: mask,
+                  ]).cropped(to: box)
+              }),
+
+        FXDef(kind: "venetianBlinds", name: "Venetian Blinds", category: .stylize, symbol: "line.3.horizontal", blurb: "After Effects Venetian Blinds: striped reveal with adjustable width and angle.",
+              params: [FXParam(key: "completion", label: "Completion", range: 0...100, def: 30, unit: .percent),
+                       FXParam(key: "width", label: "Width", range: 5...100, def: 25),
+                       FXParam(key: "angle", label: "Direction", range: -90...90, def: 0, unit: .degrees, symbol: "rotate.right")],
+              render: { img, v, _, box in
+                  let comp = v["completion"] / 100
+                  if comp <= 0.001 { return img }
+                  if comp >= 0.999 { return CIImage(color: .clear).cropped(to: box) }
+                  let stripeW = max(4, v["width"] / 100 * short(box) * 0.18)
+                  guard let stripes = CIFilter(name: "CIStripesGenerator", parameters: [
+                      kCIInputCenterKey: CIVector(x: box.midX, y: box.midY),
+                      "inputColor0": gray(1),
+                      "inputColor1": gray(0),
+                      kCIInputWidthKey: stripeW * (1 - comp),
+                      kCIInputSharpnessKey: 1.0,
+                  ])?.outputImage else { return img }
+                  let rad = v["angle"] * .pi / 180
+                  let rotated = abs(rad) > 0.001
+                      ? stripes.transformed(by: CGAffineTransform(translationX: -box.midX, y: -box.midY)
+                          .rotated(by: rad)
+                          .translatedBy(x: box.midX, y: box.midY))
+                      : stripes
+                  return img.applyingFilter("CIBlendWithMask", parameters: [
+                      kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: box),
+                      kCIInputMaskImageKey: rotated.cropped(to: box),
+                  ]).cropped(to: box)
+              }),
+
+        FXDef(kind: "fractalNoise", name: "Fractal Noise", category: .stylize, symbol: "cloud.fog", blurb: "After Effects Fractal Noise: animated organic clouds and procedural texture.",
+              params: [FXParam(key: "contrast", label: "Contrast", range: 20...300, def: 130, unit: .percent),
+                       FXParam(key: "scale", label: "Scale", range: 5...100, def: 40),
+                       FXParam(key: "speed", label: "Evolution", range: 0...100, def: 20, symbol: "speedometer"),
+                       FXParam(key: "blend", label: "Opacity", range: 0...100, def: 50, unit: .percent)],
+              render: { img, v, t, box in
+                  let op = v["blend"] / 100
+                  guard op > 0.005, let rnd = CIFilter(name: "CIRandomGenerator")?.outputImage else { return img }
+                  let drift = CGFloat(t * v["speed"] * 1.2)
+                  let baseR = max(2, v["scale"] / 100 * short(box) * 0.04)
+                  let n1 = rnd.transformed(by: CGAffineTransform(translationX: drift, y: drift * 0.5))
+                      .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: baseR]).cropped(to: box)
+                  let n2 = rnd.transformed(by: CGAffineTransform(translationX: -drift * 0.6, y: drift * 0.9))
+                      .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: baseR * 2.5]).cropped(to: box)
+                  let clouds = n1.applyingFilter("CIOverlayBlendMode", parameters: [kCIInputBackgroundImageKey: n2])
+                      .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0, kCIInputContrastKey: v["contrast"] / 100])
+                      .cropped(to: box)
+                  return op >= 0.995 ? clouds : img.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: clouds, kCIInputTimeKey: op]).cropped(to: box)
+              }),
+
+        FXDef(kind: "unsharpMask", name: "Unsharp Mask", category: .blur, symbol: "triangle.lefthalf.filled", blurb: "After Effects Unsharp Mask: crisp studio edge sharpening.",
+              params: [FXParam(key: "radius", label: "Radius", range: 1...50, def: 8),
+                       FXParam(key: "intensity", label: "Amount", range: 0...200, def: 80, unit: .percent)],
+              render: { img, v, _, box in
+                  img.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
+                      kCIInputRadiusKey: v["radius"],
+                      kCIInputIntensityKey: v["intensity"] / 100,
+                  ]).cropped(to: box)
               }),
     ]
 }

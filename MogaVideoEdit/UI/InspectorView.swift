@@ -120,6 +120,8 @@ struct InspectorView: View {
         case .text: return "textformat"
         case .solid: return "square.fill"
         case .model3D: return "cube.transparent.fill"
+        case .camera: return "video.fill"
+        case .light: return "sun.max.fill"
         }
     }
 
@@ -249,6 +251,19 @@ struct InspectorView: View {
                          format: { "\(Int($0.rounded()))" }, onEditing: done,
                          onChange: { v in set { $0.shininess = v.rounded().clamped(to: 1...256) } }, labelWidth: 66)
             }
+            Button {
+                model.addLightLayer(kind: .point)
+            } label: {
+                Label("Add Animatable Light Layer", systemImage: "plus.circle.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(hex: 0xFBBF24))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Color(hex: 0xF59E0B).opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: 0xF59E0B).opacity(0.28), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
         }
     }
 
@@ -277,6 +292,19 @@ struct InspectorView: View {
                 }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
+            Button {
+                model.addCameraLayer(preset: .mm50)
+            } label: {
+                Label("Add Animatable Camera Layer", systemImage: "video.badge.plus")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(hex: 0x22D3EE))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Color(hex: 0x06B6D4).opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(hex: 0x06B6D4).opacity(0.28), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 2)
             if cam.enabled {
                 ParamRow(icon: .symbol("arrow.left.and.right"), label: "Position X", value: cam.posX,
                          range: -w...w, step: 1, format: { "\(Int($0.rounded()))" }, onEditing: done,
@@ -371,6 +399,16 @@ struct InspectorView: View {
     }
 
     @ViewBuilder private func clipSections(_ clips: [Clip]) -> some View {
+        if clips.count == 1, let c = clips.first, c.kind == .camera {
+            cameraClipSections(c)
+        } else if clips.count == 1, let c = clips.first, c.kind == .light {
+            lightClipSections(c)
+        } else {
+            standardClipSections(clips)
+        }
+    }
+
+    @ViewBuilder private func standardClipSections(_ clips: [Clip]) -> some View {
         let ids = Set(clips.map(\.id))
         let visual = clips.filter { $0.kind != .audio }
         let audio = clips.filter { $0.kind == .audio }
@@ -515,8 +553,9 @@ struct InspectorView: View {
             if showEffects { matteSection(movable) }
         } else if showMotion, visual.count == 1, visual[0].kind == .text {
             textTransformSection(visual[0])
-            // MOGA: un titulo tambien lleva claves (las escribe el estabilizador).
+            // MOGA: un titulo tambien lleva claves (las escribe el estabilizador) y soporte 3D + extrusión.
             keyframeSection(visual[0])
+            layer3DSection([visual[0]])
         }
         if showMotion, !visual.isEmpty { transitionSection(visual) }
         if showMotion, !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
@@ -1269,7 +1308,7 @@ struct InspectorView: View {
         let ids = Set(clips.map(\.id))
         let l3 = clips.first?.layer3D ?? Layer3D()
         let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
-        let camOn = model.project.camera3D?.enabled == true
+        let camOn = model.project.camera3D?.enabled == true || model.project.clips.contains { $0.kind == .camera && $0.camera3D?.enabled == true }
         InspectorSection("3D", menu: sectionMenu("3D", source: clips.count == 1 ? clips[0] : nil, targets: clips,
                                                  apply: { $0.layer3D = $1.layer3D },
                                                  resettable: true,
@@ -1298,6 +1337,47 @@ struct InspectorView: View {
                          onChange: { v in liveEffect(ids) { $0.layer3D?.rotY = v.rounded() } }, labelWidth: 66)
                 // MOGA: el padre de la capa. Sólo tiene sentido en una capa.
                 if clips.count == 1, let c = clips.first { parentRow(c) }
+                // MOGA: Material Options (After Effects)
+                Divider().opacity(0.25).padding(.vertical, 2)
+                if clips.count == 1, clips[0].kind == .text {
+                    ParamRow(icon: .symbol("cube.fill"), label: "3D Extrude", value: l3.effectiveExtrusionDepth,
+                             range: 0...160, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.layer3D?.extrusionDepth = v.rounded() } }, labelWidth: 66)
+                }
+                titleRow("Casts Shadows", icon: "shadow") {
+                    Toggle("", isOn: Binding(get: { l3.effectiveCastsShadows }, set: { on in
+                        effect(ids) { clip in
+                            var l = clip.layer3D ?? Layer3D(is3D: true)
+                            l.castsShadows = on
+                            clip.layer3D = l
+                        }
+                    }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                }
+                titleRow("Accepts Lights", icon: "sun.max") {
+                    Toggle("", isOn: Binding(get: { l3.effectiveAcceptsLights }, set: { on in
+                        effect(ids) { clip in
+                            var l = clip.layer3D ?? Layer3D(is3D: true)
+                            l.acceptsLights = on
+                            clip.layer3D = l
+                        }
+                    }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                }
+                if l3.effectiveAcceptsLights {
+                    ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Ambient", value: l3.effectiveMatAmbient * 100,
+                             range: 0...200, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.layer3D?.matAmbient = v / 100 } }, labelWidth: 66)
+                    ParamRow(icon: .symbol("light.max"), label: "Diffuse", value: l3.effectiveMatDiffuse * 100,
+                             range: 0...200, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.layer3D?.matDiffuse = v / 100 } }, labelWidth: 66)
+                    ParamRow(icon: .symbol("star"), label: "Specular", value: l3.effectiveMatSpecular * 100,
+                             range: 0...200, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.layer3D?.matSpecular = v / 100 } }, labelWidth: 66)
+                    ParamRow(icon: .symbol("sparkles"), label: "Shininess", value: l3.effectiveMatShininess * 100,
+                             range: 10...300, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.layer3D?.matShininess = v / 100 } }, labelWidth: 66)
+                }
                 if !camOn {
                     Text("Turn the camera on in the sequence settings to see it in perspective.")
                         .font(.system(size: 10))
@@ -1483,7 +1563,8 @@ struct InspectorView: View {
             model.mutate { p in
                 for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].transform = nil }
             }
-        }), collapsedByDefault: tf.isIdentity, marked: !tf.isIdentity) {
+        }), collapsedByDefault: false, marked: !tf.isIdentity) {
+            alignBar(for: clips.map(\.id))
             ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Scale", value: tf.scale * 100,
                      // Whole numbers, so it fits beside the zoom button (a typed 128.4 is kept, shown as 128%).
                      range: 5...1000, logarithmic: true, step: 1, format: { "\(Int($0.rounded()))%" },
@@ -2151,7 +2232,8 @@ struct InspectorView: View {
                     p.clips[i].text.y = 0.5
                 }
             }
-        }), collapsedByDefault: true, marked: !centred) {
+        }), collapsedByDefault: false, marked: !centred) {
+            alignBar(for: [c.id])
             ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: (c.text.x - 0.5) * w, range: -w / 2...w / 2,
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
                      onChange: { v in update { $0.x = 0.5 + v.rounded() / w } })
@@ -2159,6 +2241,574 @@ struct InspectorView: View {
                      format: { "\(Int($0.rounded()))" }, onEditing: done,
                      onChange: { v in update { $0.y = 0.5 + v.rounded() / h } })
         }
+    }
+
+    /// MOGA: barra de alineación (estilo After Effects / Premiere) con opción Frame vs Title Safe (80%) y distribución.
+    @ViewBuilder private func alignBar(for ids: [UUID]) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Align")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.textDim)
+                Spacer()
+                HStack(spacing: 0) {
+                    alignRefButton("Frame", active: !model.alignToSafeMargin) {
+                        model.alignToSafeMargin = false
+                    }
+                    alignRefButton("Safe 80%", active: model.alignToSafeMargin) {
+                        model.alignToSafeMargin = true
+                    }
+                }
+                .padding(1.5)
+                .background(Theme.well, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.ink.opacity(0.10), lineWidth: 1))
+            }
+            HStack(spacing: 2) {
+                alignIconButton("align.horizontal.left", help: "Align Left") { model.alignClips(ids, .left) }
+                alignIconButton("align.horizontal.center", help: "Center Horizontally") { model.alignClips(ids, .centerH) }
+                alignIconButton("align.horizontal.right", help: "Align Right") { model.alignClips(ids, .right) }
+                Rectangle().fill(Theme.ink.opacity(0.10)).frame(width: 1, height: 14).padding(.horizontal, 2)
+                alignIconButton("align.vertical.top", help: "Align Top") { model.alignClips(ids, .top) }
+                alignIconButton("align.vertical.center", help: "Center Vertically") { model.alignClips(ids, .centerV) }
+                alignIconButton("align.vertical.bottom", help: "Align Bottom") { model.alignClips(ids, .bottom) }
+                Rectangle().fill(Theme.ink.opacity(0.10)).frame(width: 1, height: 14).padding(.horizontal, 2)
+                alignIconButton("scope", help: "Center in Frame") { model.alignClips(ids, .centerBoth) }
+            }
+            .padding(2)
+            .background(Theme.well, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.ink.opacity(0.10), lineWidth: 1))
+
+            if ids.count >= 3 {
+                HStack(spacing: 4) {
+                    Button {
+                        model.distributeClips(ids, .horizontal)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "rectangle.split.3x1").font(.system(size: 10))
+                            Text("Distribute H").font(.system(size: 10.5, weight: .medium))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(Theme.text)
+                        .background(Theme.well, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.ink.opacity(0.10), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Distribute selected clips evenly horizontally")
+
+                    Button {
+                        model.distributeClips(ids, .vertical)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "rectangle.split.1x2").font(.system(size: 10))
+                            Text("Distribute V").font(.system(size: 10.5, weight: .medium))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(Theme.text)
+                        .background(Theme.well, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.ink.opacity(0.10), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Distribute selected clips evenly vertically")
+                }
+            }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private func alignRefButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9.5, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Theme.text : Theme.textDim)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(active ? Color(hex: 0xA78BFA).opacity(0.28) : Color.clear, in: RoundedRectangle(cornerRadius: 3.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func alignIconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        AlignIconButton(symbol: symbol, help: help, action: action)
+    }
+
+    // MARK: - After Effects-style Camera & Light Layer Inspectors (MOGA)
+
+    private func animKeyDiamond(for clip: Clip, key: String, currentValue: Double) -> AnyView {
+        let t = model.playhead
+        let animated = clip.hasTrack(key)
+        let onKey = clip.hasKey(key, at: t)
+        let ease = clip.anim?.track(key)?.key(at: clip.animLocal(t))?.ease
+        return AnyView(KeyDiamond(
+            animated: animated,
+            onKey: onKey,
+            ease: ease,
+            toggle: {
+                model.mutate { p in
+                    if let i = p.index(of: clip.id) {
+                        p.clips[i].toggleKey(key, current: currentValue, at: t)
+                    }
+                }
+            },
+            jump: { forward in
+                if let next = clip.neighbourKey(key, from: t, forward: forward) {
+                    model.seek(to: next)
+                }
+            },
+            setEase: { e in
+                model.mutate { p in
+                    if let i = p.index(of: clip.id) {
+                        p.clips[i].setEase(key, e, at: t)
+                    }
+                }
+            },
+            clear: {
+                model.mutate { p in
+                    if let i = p.index(of: clip.id) {
+                        p.clips[i].clearTrack(key)
+                    }
+                }
+            }
+        ))
+    }
+
+    @ViewBuilder private func cameraClipSections(_ c: Clip) -> some View {
+        let p = model.project
+        let w = Double(p.width), h = Double(p.height)
+        let t = model.playhead
+        let cam = c.resolvedCamera(at: t) ?? (c.camera3D ?? Camera3DData(enabled: true))
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+
+        let setCam: (String?, Double?, @escaping (inout Camera3DData) -> Void) -> Void = { key, keyVal, body in
+            model.live(autoCommit: false) { q in
+                guard let i = q.index(of: c.id) else { return }
+                var d = q.clips[i].camera3D ?? Camera3DData(enabled: true)
+                body(&d)
+                q.clips[i].camera3D = d
+                if let key, let keyVal, q.clips[i].hasTrack(key) {
+                    q.clips[i].setKey(key, keyVal, at: t)
+                }
+            }
+        }
+
+        InspectorSection("3D Camera (After Effects)", collapsedByDefault: false, marked: cam.enabled) {
+            titleRow("Active", icon: "video.fill") {
+                Toggle("", isOn: Binding(get: { cam.enabled }, set: { on in
+                    model.mutate { q in
+                        if let i = q.index(of: c.id) {
+                            var d = q.clips[i].camera3D ?? Camera3DData()
+                            d.enabled = on
+                            q.clips[i].camera3D = d
+                        }
+                    }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+            // Tipo de cámara AE: Two-Node vs One-Node
+            HStack(spacing: 4) {
+                ForEach([(true, "Two-Node (Target)"), (false, "One-Node (Free)")], id: \.0) { isTwo, label in
+                    let active = cam.effectiveTwoNode == isTwo
+                    Button(label) {
+                        model.mutate { q in
+                            if let i = q.index(of: c.id) {
+                                var d = q.clips[i].camera3D ?? Camera3DData(enabled: true)
+                                d.twoNode = isTwo
+                                q.clips[i].camera3D = d
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.white : Theme.textDim)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(active ? Color(hex: 0x06B6D4).opacity(0.32) : Theme.well, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? Color(hex: 0x22D3EE).opacity(0.6) : Theme.ink.opacity(0.1), lineWidth: 1))
+                }
+            }
+            // Presets ópticos de lente 36mm (After Effects)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                ForEach(Camera3DData.LensPreset.allCases) { preset in
+                    let active = abs(cam.fov - preset.fov) < 1.8
+                    Button(preset.shortLabel) {
+                        model.mutate { q in
+                            if let i = q.index(of: c.id) {
+                                var d = q.clips[i].camera3D ?? Camera3DData(enabled: true)
+                                d.fov = preset.fov
+                                q.clips[i].camera3D = d
+                                if q.clips[i].hasTrack("cam.fov") { q.clips[i].setKey("cam.fov", preset.fov, at: t) }
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.white : Theme.textDim)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(active ? Color(hex: 0x06B6D4).opacity(0.32) : Theme.well, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? Color(hex: 0x22D3EE).opacity(0.6) : Theme.ink.opacity(0.1), lineWidth: 1))
+                }
+            }
+            HStack {
+                Text("Focal: \(Int(cam.focalLengthMM(compWidth: w, compHeight: h).rounded()))mm")
+                Spacer()
+                Text("Zoom: \(Int(cam.zoomPixels(compHeight: h).rounded())) px")
+            }
+            .font(Theme.mono(10, .medium))
+            .foregroundStyle(Theme.textDim)
+            ParamRow(icon: .symbol("scope"), label: "Field of View", value: cam.fov, range: 10...140, step: 0.5,
+                     format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                     onChange: { v in setCam("cam.fov", v) { $0.fov = v } },
+                     inside: animKeyDiamond(for: c, key: "cam.fov", currentValue: cam.fov), labelWidth: 74)
+            let camParents = model.project.clips.filter { $0.id != c.id && $0.isTransformable }
+            let camParent = cam.parentID.flatMap { model.project.clip($0) }
+            titleRow("Parent", icon: "link") {
+                Menu {
+                    Button("None") {
+                        model.mutate { q in if let i = q.index(of: c.id) { q.clips[i].camera3D?.parentID = nil } }
+                    }
+                    ForEach(camParents) { o in
+                        Button(model.project.name(of: o)) {
+                            model.mutate { q in if let i = q.index(of: c.id) { q.clips[i].camera3D?.parentID = o.id } }
+                        }
+                    }
+                } label: {
+                    Text(camParent.map { model.project.name(of: $0) } ?? "None")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+        }
+
+        InspectorSection("Transform (Animatable)", collapsedByDefault: false) {
+            ParamRow(icon: .symbol("arrow.left.and.right"), label: "Position X", value: cam.posX, range: -w * 2...w * 2, step: 1,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done,
+                     onChange: { v in let r = v.rounded(); setCam("cam.posX", r) { $0.posX = r } },
+                     inside: animKeyDiamond(for: c, key: "cam.posX", currentValue: cam.posX), labelWidth: 74)
+            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Position Y", value: cam.posY, range: -h * 2...h * 2, step: 1,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done,
+                     onChange: { v in let r = v.rounded(); setCam("cam.posY", r) { $0.posY = r } },
+                     inside: animKeyDiamond(for: c, key: "cam.posY", currentValue: cam.posY), labelWidth: 74)
+            ParamRow(icon: .symbol("arrow.down.to.line"), label: "Position Z", value: cam.posZ, range: -5000...5000, step: 1,
+                     format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                     onChange: { v in let r = v.rounded(); setCam("cam.posZ", r) { $0.posZ = r } },
+                     inside: animKeyDiamond(for: c, key: "cam.posZ", currentValue: cam.posZ), labelWidth: 74)
+            ParamRow(icon: .symbol("rotate.3d"), label: "Pitch (Rot X)", value: cam.rotX, range: -180...180, step: 0.5,
+                     format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                     onChange: { v in setCam("cam.rotX", v) { $0.rotX = v } },
+                     inside: animKeyDiamond(for: c, key: "cam.rotX", currentValue: cam.rotX), labelWidth: 74)
+            ParamRow(icon: .symbol("rotate.3d"), label: "Yaw (Rot Y)", value: cam.rotY, range: -180...180, step: 0.5,
+                     format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                     onChange: { v in setCam("cam.rotY", v) { $0.rotY = v } },
+                     inside: animKeyDiamond(for: c, key: "cam.rotY", currentValue: cam.rotY), labelWidth: 74)
+            ParamRow(icon: .symbol("rotate.right"), label: "Roll (Rot Z)", value: cam.rotZ, range: -180...180, step: 0.5,
+                     format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                     onChange: { v in setCam("cam.rotZ", v) { $0.rotZ = v } },
+                     inside: animKeyDiamond(for: c, key: "cam.rotZ", currentValue: cam.rotZ), labelWidth: 74)
+        }
+
+        if cam.effectiveTwoNode {
+            InspectorSection("Point of Interest", collapsedByDefault: false) {
+                ParamRow(icon: .symbol("target"), label: "Target X", value: cam.poiX, range: -w * 2...w * 2, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setCam("cam.poiX", r) { $0.poiX = r } },
+                         inside: animKeyDiamond(for: c, key: "cam.poiX", currentValue: cam.poiX), labelWidth: 74)
+                ParamRow(icon: .symbol("target"), label: "Target Y", value: cam.poiY, range: -h * 2...h * 2, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setCam("cam.poiY", r) { $0.poiY = r } },
+                         inside: animKeyDiamond(for: c, key: "cam.poiY", currentValue: cam.poiY), labelWidth: 74)
+                ParamRow(icon: .symbol("target"), label: "Target Z", value: cam.poiZ, range: -4000...4000, step: 1,
+                         format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setCam("cam.poiZ", r) { $0.poiZ = r } },
+                         inside: animKeyDiamond(for: c, key: "cam.poiZ", currentValue: cam.poiZ), labelWidth: 74)
+            }
+        }
+
+        InspectorSection("Depth of Field", collapsedByDefault: !cam.dofEnabled, marked: cam.dofEnabled) {
+            titleRow("Enabled", icon: "camera.aperture") {
+                Toggle("", isOn: Binding(get: { cam.dofEnabled }, set: { on in
+                    model.mutate { q in
+                        if let i = q.index(of: c.id) {
+                            var d = q.clips[i].camera3D ?? Camera3DData(enabled: true)
+                            d.dofEnabled = on
+                            q.clips[i].camera3D = d
+                        }
+                    }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+            if cam.dofEnabled {
+                if cam.effectiveTwoNode {
+                    titleRow("Auto-Focus POI", icon: "dot.scope") {
+                        Toggle("", isOn: Binding(get: { cam.effectiveAutoFocusPOI }, set: { on in
+                            model.mutate { q in
+                                if let i = q.index(of: c.id) {
+                                    var d = q.clips[i].camera3D ?? Camera3DData(enabled: true)
+                                    d.autoFocusPOI = on
+                                    q.clips[i].camera3D = d
+                                }
+                            }
+                        }))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                    }
+                }
+                if !cam.effectiveAutoFocusPOI || !cam.effectiveTwoNode {
+                    ParamRow(icon: .symbol("viewfinder"), label: "Focus Dist", value: cam.dofFocus, range: 50...5000, step: 5,
+                             format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in let r = v.rounded(); setCam("cam.dofFocus", r) { $0.dofFocus = r } },
+                             inside: animKeyDiamond(for: c, key: "cam.dofFocus", currentValue: cam.dofFocus), labelWidth: 74)
+                } else {
+                    HStack {
+                        Text("Locked to POI")
+                        Spacer()
+                        Text("\(Int(cam.distanceToPOI.rounded())) px")
+                    }
+                    .font(Theme.mono(10, .medium))
+                    .foregroundStyle(Color(hex: 0x22D3EE))
+                }
+                ParamRow(icon: .symbol("camera.aperture"), label: "Aperture", value: cam.dofAperture, range: 0...250, step: 1,
+                         format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setCam("cam.dofAperture", r) { $0.dofAperture = r } },
+                         inside: animKeyDiamond(for: c, key: "cam.dofAperture", currentValue: cam.dofAperture), labelWidth: 74)
+                ParamRow(icon: .symbol("drop"), label: "Blur Level", value: cam.dofBlur, range: 0...300, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in setCam(nil, nil) { $0.dofBlur = v.rounded() } }, labelWidth: 74)
+            }
+        }
+    }
+
+    @ViewBuilder private func lightClipSections(_ c: Clip) -> some View {
+        let p = model.project
+        let w = Double(p.width), h = Double(p.height)
+        let t = model.playhead
+        let luz = c.resolvedLight(at: t) ?? (c.light3D ?? Light3DData(enabled: true))
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+
+        let setLight: (String?, Double?, @escaping (inout Light3DData) -> Void) -> Void = { key, keyVal, body in
+            model.live(autoCommit: false) { q in
+                guard let i = q.index(of: c.id) else { return }
+                var d = q.clips[i].light3D ?? Light3DData(enabled: true)
+                body(&d)
+                q.clips[i].light3D = d
+                if let key, let keyVal, q.clips[i].hasTrack(key) {
+                    q.clips[i].setKey(key, keyVal, at: t)
+                }
+            }
+        }
+
+        InspectorSection("3D Light Layer", collapsedByDefault: false, marked: luz.enabled) {
+            titleRow("Active", icon: luz.effectiveKind.symbol) {
+                Toggle("", isOn: Binding(get: { luz.enabled }, set: { on in
+                    model.mutate { q in
+                        if let i = q.index(of: c.id) {
+                            var d = q.clips[i].light3D ?? Light3DData()
+                            d.enabled = on
+                            q.clips[i].light3D = d
+                        }
+                    }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+            HStack(spacing: 4) {
+                ForEach(Light3DData.LightKind.allCases) { kind in
+                    let active = luz.effectiveKind == kind
+                    Button(kind.label) {
+                        model.mutate { q in
+                            if let i = q.index(of: c.id) {
+                                var d = q.clips[i].light3D ?? Light3DData(enabled: true)
+                                d.kind = kind
+                                q.clips[i].light3D = d
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.white : Theme.textDim)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(active ? Color(hex: 0xF59E0B).opacity(0.32) : Theme.well, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? Color(hex: 0xFBBF24).opacity(0.6) : Theme.ink.opacity(0.1), lineWidth: 1))
+                }
+            }
+            HStack(spacing: 8) {
+                RowIconView(icon: .symbol("paintbrush"))
+                    .foregroundStyle(Theme.textDim)
+                    .frame(width: 18)
+                Text("Color")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                ColorField(color: luz.effectiveColor) { col in
+                    model.live { q in
+                        if let i = q.index(of: c.id) {
+                            var d = q.clips[i].light3D ?? Light3DData(enabled: true)
+                            d.color = col
+                            q.clips[i].light3D = d
+                        }
+                    }
+                }
+            }
+            ParamRow(icon: .symbol("sun.max"), label: "Intensity", value: luz.intensity * 100, range: 0...400, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in let n = (v / 100).clamped(to: 0...4.0); setLight("light.intensity", n) { $0.intensity = n } },
+                     inside: animKeyDiamond(for: c, key: "light.intensity", currentValue: luz.intensity), labelWidth: 74)
+            ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Ambient", value: luz.ambient * 100, range: 0...100, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in let n = (v / 100).clamped(to: 0...1); setLight("light.ambient", n) { $0.ambient = n } },
+                     inside: animKeyDiamond(for: c, key: "light.ambient", currentValue: luz.ambient), labelWidth: 74)
+            ParamRow(icon: .symbol("star"), label: "Specular", value: luz.specular * 100, range: 0...200, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in let n = (v / 100).clamped(to: 0...2); setLight("light.specular", n) { $0.specular = n } },
+                     inside: animKeyDiamond(for: c, key: "light.specular", currentValue: luz.specular), labelWidth: 74)
+            ParamRow(icon: .symbol("circle"), label: "Shininess", value: luz.shininess, range: 1...256, step: 1,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done,
+                     onChange: { v in setLight(nil, nil) { $0.shininess = v.rounded().clamped(to: 1...256) } }, labelWidth: 74)
+            if luz.effectiveKind == .spot {
+                ParamRow(icon: .symbol("flashlight.on.fill"), label: "Cone Angle", value: luz.effectiveCone, range: 5...175, step: 1,
+                         format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.coneAngle", r) { $0.coneAngle = r } },
+                         inside: animKeyDiamond(for: c, key: "light.coneAngle", currentValue: luz.effectiveCone), labelWidth: 74)
+                ParamRow(icon: .symbol("aqi.low"), label: "Cone Feather", value: luz.effectiveConeFeather, range: 0...100, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.coneFeather", r) { $0.coneFeather = r } },
+                         inside: animKeyDiamond(for: c, key: "light.coneFeather", currentValue: luz.effectiveConeFeather), labelWidth: 74)
+            }
+            if luz.effectiveKind == .spot || luz.effectiveKind == .directional {
+                titleRow("Casts Shadows", icon: "shadow") {
+                    Toggle("", isOn: Binding(get: { luz.effectiveCastsShadows }, set: { on in
+                        model.mutate { q in
+                            if let i = q.index(of: c.id) {
+                                var d = q.clips[i].light3D ?? Light3DData(enabled: true)
+                                d.castsShadows = on
+                                q.clips[i].light3D = d
+                            }
+                        }
+                    }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                }
+                if luz.effectiveCastsShadows {
+                    ParamRow(icon: .symbol("moon.fill"), label: "Shadow Dark", value: luz.effectiveShadowDarkness, range: 0...100, step: 1,
+                             format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in setLight(nil, nil) { $0.shadowDarkness = v.rounded() } }, labelWidth: 74)
+                }
+            }
+        }
+
+        if luz.effectiveKind == .point || luz.effectiveKind == .spot {
+            InspectorSection("Falloff (After Effects)", collapsedByDefault: luz.effectiveFalloff == .none, marked: luz.effectiveFalloff != .none) {
+                HStack(spacing: 4) {
+                    ForEach(Light3DData.Falloff.allCases) { f in
+                        let active = luz.effectiveFalloff == f
+                        Button(f.label) {
+                            model.mutate { q in
+                                if let i = q.index(of: c.id) {
+                                    var d = q.clips[i].light3D ?? Light3DData(enabled: true)
+                                    d.falloff = f
+                                    q.clips[i].light3D = d
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 9.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Color.white : Theme.textDim)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(active ? Color(hex: 0xF59E0B).opacity(0.32) : Theme.well, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? Color(hex: 0xFBBF24).opacity(0.6) : Theme.ink.opacity(0.1), lineWidth: 1))
+                    }
+                }
+                if luz.effectiveFalloff != .none {
+                    ParamRow(icon: .symbol("circle.dashed"), label: "Radius", value: luz.effectiveFalloffRadius, range: 10...3000, step: 10,
+                             format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in setLight(nil, nil) { $0.falloffRadius = v.rounded() } }, labelWidth: 74)
+                    ParamRow(icon: .symbol("arrow.left.and.right"), label: "Falloff Dist", value: luz.effectiveFalloffDistance, range: 10...5000, step: 10,
+                             format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                             onChange: { v in setLight(nil, nil) { $0.falloffDistance = v.rounded() } }, labelWidth: 74)
+                }
+            }
+        }
+
+        if luz.effectiveKind != .ambient {
+            InspectorSection("Position (Animatable)", collapsedByDefault: false) {
+                ParamRow(icon: .symbol("arrow.left.and.right"), label: "Position X", value: luz.posX, range: -w * 2...w * 2, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.posX", r) { $0.posX = r } },
+                         inside: animKeyDiamond(for: c, key: "light.posX", currentValue: luz.posX), labelWidth: 74)
+                ParamRow(icon: .symbol("arrow.up.and.down"), label: "Position Y", value: luz.posY, range: -h * 2...h * 2, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.posY", r) { $0.posY = r } },
+                         inside: animKeyDiamond(for: c, key: "light.posY", currentValue: luz.posY), labelWidth: 74)
+                ParamRow(icon: .symbol("arrow.down.to.line"), label: "Position Z", value: luz.posZ, range: -4000...4000, step: 1,
+                         format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.posZ", r) { $0.posZ = r } },
+                         inside: animKeyDiamond(for: c, key: "light.posZ", currentValue: luz.posZ), labelWidth: 74)
+                let luzParents = model.project.clips.filter { $0.id != c.id && $0.isTransformable }
+                let luzParent = luz.parentID.flatMap { model.project.clip($0) }
+                titleRow("Parent", icon: "link") {
+                    Menu {
+                        Button("None") {
+                            model.mutate { q in if let i = q.index(of: c.id) { q.clips[i].light3D?.parentID = nil } }
+                        }
+                        ForEach(luzParents) { o in
+                            Button(model.project.name(of: o)) {
+                                model.mutate { q in if let i = q.index(of: c.id) { q.clips[i].light3D?.parentID = o.id } }
+                            }
+                        }
+                    } label: {
+                        Text(luzParent.map { model.project.name(of: $0) } ?? "None")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+        }
+
+        if luz.effectiveKind == .spot || luz.effectiveKind == .directional {
+            let tgt = luz.effectiveTarget
+            InspectorSection("Point of Interest", collapsedByDefault: false) {
+                ParamRow(icon: .symbol("target"), label: "Target X", value: tgt.x, range: -w * 2...w * 2, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.targetX", r) { $0.targetX = r } },
+                         inside: animKeyDiamond(for: c, key: "light.targetX", currentValue: tgt.x), labelWidth: 74)
+                ParamRow(icon: .symbol("target"), label: "Target Y", value: tgt.y, range: -h * 2...h * 2, step: 1,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.targetY", r) { $0.targetY = r } },
+                         inside: animKeyDiamond(for: c, key: "light.targetY", currentValue: tgt.y), labelWidth: 74)
+                ParamRow(icon: .symbol("target"), label: "Target Z", value: tgt.z, range: -4000...4000, step: 1,
+                         format: { "\(Int($0.rounded())) px" }, onEditing: done,
+                         onChange: { v in let r = v.rounded(); setLight("light.targetZ", r) { $0.targetZ = r } },
+                         inside: animKeyDiamond(for: c, key: "light.targetZ", currentValue: tgt.z), labelWidth: 74)
+            }
+        }
+    }
+}
+
+private struct AlignIconButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovered ? Color.white : Theme.text)
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+                .background(hovered ? Color(hex: 0xA78BFA).opacity(0.24) : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(help)
     }
 }
 
