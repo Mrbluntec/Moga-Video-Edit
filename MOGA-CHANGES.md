@@ -5,12 +5,12 @@ Assembly: el mismo programa, con su marca, su tema y las funciones que le faltab
 
 | | |
 |---|---|
-| Upstream | https://github.com/Mrbluntec/Moga-Video-Edit (remoto `upstream`) |
+| Upstream | https://github.com/robbietilton/Editroom (remoto `upstream`) — el editor de Wonder Assembly, **Editroom**. A ese remoto no se le sube nunca |
 | Repositorio de la agencia | https://github.com/Mrbluntec/Moga-Video-Edit (remoto `origin`, público) |
-| Commit fijado | `e921fc7` — *Publish update feed for MogaVideoEdit 1.2.2* (2026-11-30) |
+| Commit fijado | `e921fc7` — *Publish update feed for Editroom 1.2.2* (2026-11-30) |
 | Versión | 1.2.2 (build 23) |
 | Licencia | MIT — © 2026 Wonder Assembly LLC |
-| Rama de trabajo | `moga` — 40 commits por delante de `upstream/main`, que está 18 por detrás |
+| Rama de trabajo | `moga` — 41 commits por delante de `upstream/main`, que está 18 por detrás |
 | Nombre de la app | **Moga Video Edit** (id `com.moga.VideoEdit`; el ejecutable y el módulo siguen siendo `MogaVideoEdit`) |
 | Toolchain | Xcode 27.2 (build 27B52) · Swift 5 · SwiftUI + AppKit |
 
@@ -62,7 +62,7 @@ de copyright y la licencia en las copias que se distribuyan.
 | `e66883b` | El icono del repositorio es el nuestro, y el README ya no dice MogaVideoEdit |
 | `e583f78` | La captura del README, ahora de Moga Video Edit |
 | `c489d62` | Dos trampas del MCP y de las instancias, anotadas en el mapa |
-| `2a16b79` | **Las 41 transiciones de Deathcore**, portadas a Core Image y comprobadas por píxel |
+| `2a16b79` | **Las 42 transiciones de Deathcore** (los 42 tipos del shader `copy.frag`), portadas a Core Image y comprobadas por píxel |
 | `4e0fb73` | **La segunda tanda de Deathcore: doce efectos más** (35 en total), comprobados contra el shader por píxel dentro de la app |
 | `8fdfa80` | El registro del fork al día con las doce filas que faltaban |
 | `585e800` | **La forma de la transición sigue a la imagen, no al lienzo**: con un vertical encajado el iris se comía la imagen (82,8 % visible al 50 % del cruce, sin borde) y el deslizamiento desaparecía (0 %). Medido antes y después en la app |
@@ -164,4 +164,4 @@ Sparkle sí aguanta.
 - **Diez shaders de Deathcore pendientes:** `ascii_art`, `bend_it`, `color_wheels`, `mesh_warp`, `uv_warp`, `ripple`, `time_warp`, `time_difference`, `saber` y `pro_fx` (requieren kernels Metal/CPU propios).
 - **Suite de pruebas:** viven en el repo `scripts/transitions-bank.sh` y `scripts/effects-bank.sh`, pero no hay target `XCTest`; el `--selftest` sigue tras `MOGA_FULL_SELFTEST`.
 - **Tracker de un punto y planar:** estabilizador planar verificado en material real; el tracker de un punto sigue sin rotación/escala del objetivo ni recorte automático al estabilizar.
-- **El rebase con el upstream** está pendiente: `moga` va **40 commits por delante** y **18 por detrás** de `upstream/main`.
+- **El rebase con el upstream** está pendiente: `moga` va **41 commits por delante** y **18 por detrás** de `upstream/main`.

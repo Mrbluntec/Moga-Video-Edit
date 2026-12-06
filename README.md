@@ -2,12 +2,12 @@
 
 # Moga Video Edit
 
-**Moga Video Edit** is MogaGod Agency's version of [MogaVideoEdit](https://github.com/Mrbluntec/Moga-Video-Edit)
+**Moga Video Edit** is MogaGod Agency's version of [Editroom](https://github.com/robbietilton/Editroom)
 by Wonder Assembly — the same editor, with our brand, our theme and the features it was missing.
 
 Video editing for Mac, fast and powerful: color grading, speed ramps, transitions, audio mixing,
-loudness targets and exports in any shape, in a 7.5 MB app that plays 4K in realtime, with no proxies
-or buffering. Say what you want and watch Claude, ChatGPT or your Mac cut it for you.
+loudness targets and exports in any shape, in a 7.5 MB app that plays 4K in realtime, with no
+buffering. Say what you want and watch Claude, ChatGPT or your Mac cut it for you.
 
 Because it's open source (MIT), you can download the Xcode project and add, remove, or modify any
 feature to fit your workflow.
@@ -17,7 +17,7 @@ feature to fit your workflow.
 ## Qué añade sobre MogaVideoEdit 1.2.2
 
 **Moga Video Edit** es la versión de la agencia MogaGod del editor
-[MogaVideoEdit](https://github.com/Mrbluntec/Moga-Video-Edit) de Wonder Assembly (MIT): el mismo programa,
+[Editroom](https://github.com/robbietilton/Editroom) de Wonder Assembly (MIT): el mismo programa,
 con su marca, su tema y las funciones que le faltaban. Vive en
 [github.com/Mrbluntec/Moga-Video-Edit](https://github.com/Mrbluntec/Moga-Video-Edit), sobre la rama
 `moga`, con el historial completo del upstream.
@@ -45,7 +45,7 @@ Lo que añade:
 - **Máscaras vectoriales y Pen Tool (`G`):** trazado Bézier libre en visor (De Casteljau,
   `⌥` para romper tangentes) con modos sumar, restar, intersecar, diferencia, difuminado y engorde.
 - **Efectos, transiciones y keyframes universales:** catálogo de **58 efectos GPU** (Deep Glow +
-  pack Studio After Effects 2027 + catálogo Deathcore), **41 transiciones**, formas, texto
+  pack Studio After Effects 2027 + catálogo Deathcore), **42 transiciones**, formas, texto
   animado, partículas y keyframes para posición 3D, rotación XYZ, color, máscara, cámara, luces y FX.
 - **Línea de tiempo accesible:** cada clip es un elemento del lector de pantalla con su
   nombre, su pista y sus tiempos, y se recorre con Tab.
@@ -76,7 +76,8 @@ El upstream, por su parte, se distribuye en DMG: [GitHub Releases](https://githu
 ## Features
 
 ### Editing
-- Sharp from edit to export in 4K, in realtime: no lag, buffering, or proxies
+- Sharp from edit to export in 4K, in realtime: no lag or buffering (and proxies `.mov` when the
+  material is too big for the machine)
 - Opens any format: iPhone, Canon, Sony, Nikon and Fuji footage, and files macOS can't open itself (MXF, MKV, WebM…)
 - Markers and in/out points, to mark the moments that matter and work on or export just part of your edit
 - Split, ripple delete, close gaps, detach audio, duplicate, freeze frame and reverse
