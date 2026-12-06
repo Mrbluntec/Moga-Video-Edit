@@ -64,10 +64,10 @@ enum CompositionBuilder {
         return CMTime(value: 1001, timescale: CMTimeScale((fps * 1.001).rounded()) * 1000)
     }
 
-    static func previewSize(for project: Project) -> CGSize {
+    static func previewSize(for project: Project, scale: Double = 1.0) -> CGSize {
         let w = Double(project.width), h = Double(project.height)
-        let s = min(1, 1920 / max(w, h))
-        return CGSize(width: max(2, (w * s / 2).rounded() * 2), height: max(2, (h * s / 2).rounded() * 2))
+        let s = min(1, 1920 / max(w, h)) * min(1, max(0.2, scale))
+        return CGSize(width: max(64, (w * s / 2).rounded() * 2), height: max(64, (h * s / 2).rounded() * 2))
     }
 
     @MainActor

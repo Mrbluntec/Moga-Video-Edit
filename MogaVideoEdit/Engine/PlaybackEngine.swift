@@ -138,7 +138,8 @@ final class PlaybackEngine {
 
         // Fingerprint BEFORE building video so mute/solo/lock/audio-only/marker edits skip rebuilding and never
         // reassign `item.videoComposition` on an actively playing player (which would flush the compositor).
-        let newVideoKey = Self.videoFingerprint(project: project, media: media, total: total)
+        let newVideoKey = Self.videoFingerprint(project: project, media: media, total: total,
+                                                scale: previewScale, transparent: transparentBackground)
         if newVideoKey == videoKey, player.currentItem != nil {
             duration = total
             return
@@ -146,7 +147,9 @@ final class PlaybackEngine {
 
         // The picture, silent.
         guard let built = CompositionBuilder.build(project: project, media: media,
-                                                   renderSize: CompositionBuilder.previewSize(for: project), includeAudio: false, keepAllTracks: true) else {
+                                                   renderSize: CompositionBuilder.previewSize(for: project, scale: previewScale),
+                                                   includeAudio: false, keepAllTracks: true,
+                                                   transparentBackground: transparentBackground) else {
             abandonHandoff()
             audio.stop()
             player.replaceCurrentItem(with: nil)
@@ -268,9 +271,11 @@ final class PlaybackEngine {
     }
 
     /// Fingerprint of everything that affects the video `AVComposition` or `AVVideoComposition`.
-    private static func videoFingerprint(project: Project, media: MediaStore, total: Double) -> Int {
+    private static func videoFingerprint(project: Project, media: MediaStore, total: Double,
+                                         scale: Double = 1.0, transparent: Bool = false) -> Int {
         var h = Hasher()
-        let size = CompositionBuilder.previewSize(for: project)
+        let size = CompositionBuilder.previewSize(for: project, scale: scale)
+        h.combine(transparent)
         h.combine(Int(size.width)); h.combine(Int(size.height))
         h.combine(project.fps); h.combine(project.isHDR)
         h.combine(CompositionBuilder.time(total).value)
@@ -874,6 +879,10 @@ final class PlaybackEngine {
     /// The timeline as the player has it, for compositing scrub frames the same way.
     private var instruction: TimelineInstruction?
     private var renderSize = CGSize(width: 1920, height: 1080)
+    /// MOGA: resolución de previsualización estilo After Effects (`1.0` Full, `0.5` Half, `0.333` Third, `0.25` Quarter).
+    var previewScale: Double = 0.5
+    /// MOGA: fondo transparente en el visor (Toggle Transparency Grid de After Effects).
+    var transparentBackground: Bool = false
     private let scrubQueue = DispatchQueue(label: "mogavideoedit.scrub", qos: .userInteractive)
     private var scrubBusy = false
     /// The latest scrub frame asked for, waiting for the one being drawn.

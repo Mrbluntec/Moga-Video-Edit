@@ -46,6 +46,7 @@ final class PreviewSurface: NSView {
     private func show(_ buffer: CVPixelBuffer?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        layer?.backgroundColor = model.showTransparencyGrid ? NSColor.clear.cgColor : NSColor.black.cgColor
         let surface = buffer.flatMap { fits($0) ? CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() : nil }
         if let buffer, let surface { prepareHDR(buffer, surface) }
         layer?.contents = surface
@@ -148,6 +149,10 @@ struct PreviewView: View {
     @ViewBuilder private func picture(w: CGFloat, h: CGFloat) -> some View {
                 let clip = target
                 ZStack(alignment: .topLeading) {
+                    if model.showTransparencyGrid {
+                        TransparencyGridView()
+                            .frame(width: w, height: h)
+                    }
                     PreviewSurfaceView(model: model)
                         .frame(width: w, height: h)
                         // Square, as the export is, with its faint edge drawn just outside the picture, not over it.
@@ -163,7 +168,7 @@ struct PreviewView: View {
                         SourceFrame(current: s).frame(width: w, height: h)
                     }
                     // The picked clip's mask, to size, move and turn, while it's stopped.
-                    if let c = clip, c.isTransformable, let m = c.mask, m.on, !model.isPlaying, source.current == nil {
+                    if model.showLayerControls, let c = clip, c.isTransformable, let m = c.mask, m.on, !model.isPlaying, source.current == nil {
                         MaskHandles(model: model, clip: c, mask: m, w: w, h: h)
                     }
                     // MOGA: márgenes de seguridad y guías en el visor (Action/Title Safe, Social Safe, Tercios, Mira).
@@ -178,19 +183,19 @@ struct PreviewView: View {
                     }
                     // MOGA: los nodos de las máscaras vectoriales + Pen Tool interactivo para curvas Bézier.
                     if !model.isPlaying, source.current == nil {
-                        if let c = clip, c.isTransformable, (model.penToolActive || !(c.vectorMasks ?? []).isEmpty) {
+                        if let c = clip, c.isTransformable, (model.penToolActive || (model.showLayerControls && !(c.vectorMasks ?? []).isEmpty)) {
                             VectorMaskHandles(model: model, clip: c, masks: c.vectorMasks ?? [], w: w, h: h, penMode: model.penToolActive)
                         } else if model.penToolActive {
                             PenToolEmptyCanvas(model: model, w: w, h: h)
                         }
                     }
                     // MOGA: el objetivo del seguimiento, para llevarlo sobre lo que se quiere seguir.
-                    if let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
+                    if model.showLayerControls, let c = clip, c.kind == .video, let t = c.track, !model.isPlaying, source.current == nil {
                         TrackTargetHandle(model: model, clip: c, track: t, w: w, h: h)
                     }
                     // MOGA: gizmo interactivo estilo After Effects en el centro de la capa seleccionada:
                     // X (rojo) e Y (verde) en toda capa 2D/texto/objeto; + Z (azul) cuando es capa 3D, modelo 3D, luz o cámara.
-                    if let c = clip, !model.isPlaying, source.current == nil, !model.penToolActive,
+                    if model.showLayerControls, let c = clip, !model.isPlaying, source.current == nil, !model.penToolActive,
                        (c.isTransformable || c.kind == .text || c.kind == .light || (c.kind == .camera && model.viewport3DView != .active)) {
                         Axis3DGizmoOverlay(model: model, clip: c, w: w, h: h)
                     }
@@ -953,6 +958,28 @@ private struct MaskHandles: View {
     }
 }
 
+/// Tablero de transparencia estilo After Effects dibujado detrás del visor cuando `showTransparencyGrid` está activo.
+private struct TransparencyGridView: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let cell: CGFloat = 12
+            let light = Color(white: 0.24)
+            let dark = Color(white: 0.16)
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(dark))
+            let cols = Int(ceil(size.width / cell))
+            let rows = Int(ceil(size.height / cell))
+            var path = Path()
+            for r in 0..<rows {
+                for c in 0..<cols where (r + c) % 2 == 0 {
+                    path.addRect(CGRect(x: CGFloat(c) * cell, y: CGFloat(r) * cell, width: cell, height: cell))
+                }
+            }
+            ctx.fill(path, with: .color(light))
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 struct TransportBar: View {
     @ObservedObject var model: EditorModel
     let clock: Clock
@@ -1013,6 +1040,43 @@ struct TransportBar: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("Safe Margins & Guides (')")
+                // MOGA: Toggle Transparency Grid (fondo transparente / tablero alfa estilo After Effects)
+                IconButton(symbol: "checkerboard.rectangle", active: model.showTransparencyGrid, size: 28,
+                           help: model.showTransparencyGrid ? "Hide Transparency Grid (Black Background)" : "Toggle Transparency Grid (Alpha Canvas)") {
+                    model.showTransparencyGrid.toggle()
+                }
+                // MOGA: Toggle Layer Controls / Bounding Box & Axis Gizmo (estilo ⌘⇧H de After Effects)
+                IconButton(symbol: "rectangle.dashed", active: model.showLayerControls, size: 28,
+                           help: model.showLayerControls ? "Hide Layer Bounding Box & Controls" : "Show Layer Bounding Box & Controls") {
+                    model.showLayerControls.toggle()
+                }
+                // MOGA: Resolución de Previsualización estilo After Effects (Full / Half / Third / Quarter)
+                Menu {
+                    Section("Preview Resolution (Export stays Full)") {
+                        ForEach(PreviewResolution.allCases) { res in
+                            Button {
+                                model.previewResolution = res
+                            } label: {
+                                if model.previewResolution == res {
+                                    Label(res.label, systemImage: "checkmark")
+                                } else {
+                                    Text(res.label)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Text(model.previewResolution.label)
+                        .font(Theme.mono(10.5, .semibold))
+                        .foregroundStyle(model.previewResolution == .full ? Theme.textDim : Theme.accent)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.field))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("After Effects Preview Resolution: Half/Third/Quarter for smooth real-time playback (Export is always Full)")
                 IconButton(symbol: "pencil.tip", active: model.penToolActive, size: 28, help: "Pen Tool — Draw Bezier Masks & Shapes (G)") { model.togglePenTool() }
                 Menu {
                     Section("Add 3D Camera Layer") {

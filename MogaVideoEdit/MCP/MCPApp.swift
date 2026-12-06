@@ -27,6 +27,9 @@ enum MCPApp {
             "show_center_crosshair": model.showCenterCrosshair,
             "viewport_3d_view": model.viewport3DView.rawValue,
             "pen_tool": model.penToolActive,
+            "preview_resolution": model.previewResolution.rawValue,
+            "show_layer_controls": model.showLayerControls,
+            "show_transparency_grid": model.showTransparencyGrid,
             "show_home": Workspace.shared.showHome,
             "expanded_tracks": model.view.expandedTracks.compactMap { id -> String? in
                 guard let idx = p.videoTracks.firstIndex(where: { $0.id == id }) else { return nil }
@@ -81,6 +84,14 @@ enum MCPApp {
         if let b = args["show_thirds_grid"] as? Bool { model.showThirdsGrid = b }
         if let b = args["show_center_crosshair"] as? Bool { model.showCenterCrosshair = b }
         if let b = args["pen_tool"] as? Bool { model.penToolActive = b }
+        if let r = args["preview_resolution"] as? String {
+            guard let res = PreviewResolution(rawValue: r.lowercased()) else {
+                throw MCPToolError("preview_resolution is one of: full, half, third, quarter.")
+            }
+            model.previewResolution = res
+        }
+        if let b = args["show_layer_controls"] as? Bool { model.showLayerControls = b }
+        if let b = args["show_transparency_grid"] as? Bool { model.showTransparencyGrid = b }
         if let b = args["show_home"] as? Bool { Workspace.shared.showHome = b }
         if let list = args["expanded_tracks"] as? [String] {
             var next: Set<UUID> = []

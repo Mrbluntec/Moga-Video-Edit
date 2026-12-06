@@ -6,6 +6,29 @@ import UniformTypeIdentifiers
 
 enum Tool { case move, cut }
 
+/// MOGA: resolución de previsualización en tiempo real estilo After Effects (Full / Half / Third / Quarter).
+/// Solo afecta la previsualización del visor: la exportación siempre renderiza a resolución completa.
+enum PreviewResolution: String, CaseIterable, Identifiable {
+    case full, half, third, quarter
+    var id: Self { self }
+    var label: String {
+        switch self {
+        case .full: "Full"
+        case .half: "Half"
+        case .third: "Third"
+        case .quarter: "Quarter"
+        }
+    }
+    var scale: Double {
+        switch self {
+        case .full: 1.0
+        case .half: 0.5
+        case .third: 1.0 / 3.0
+        case .quarter: 0.25
+        }
+    }
+}
+
 enum DragPayload: Equatable {
     case asset(UUID)
     case solid
@@ -185,6 +208,26 @@ final class EditorModel: ObservableObject {
             refresh3DViewport()
         }
     }
+    /// MOGA: resolución de previsualización estilo After Effects (Full / Half / Third / Quarter).
+    @Published var previewResolution: PreviewResolution = PreviewResolution(rawValue: UserDefaults.standard.string(forKey: "viewer.previewRes") ?? "") ?? .half {
+        didSet {
+            UserDefaults.standard.set(previewResolution.rawValue, forKey: "viewer.previewRes")
+            engine.previewScale = previewResolution.scale
+            rebuildNow(refreshPlayer: true)
+        }
+    }
+    /// MOGA: muestra/oculta el cuadro delimitador, gizmo X/Y/Z y manejadores de capa seleccionada en el visor.
+    @Published var showLayerControls: Bool = UserDefaults.standard.object(forKey: "viewer.layerControls") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showLayerControls, forKey: "viewer.layerControls") }
+    }
+    /// MOGA: activa el tablero de transparencia (alfa) en el canvas del visor, como Toggle Transparency Grid en AE.
+    @Published var showTransparencyGrid: Bool = UserDefaults.standard.bool(forKey: "viewer.transparencyGrid") {
+        didSet {
+            UserDefaults.standard.set(showTransparencyGrid, forKey: "viewer.transparencyGrid")
+            engine.transparentBackground = showTransparencyGrid
+            rebuildNow(refreshPlayer: true)
+        }
+    }
     var anyViewerGuideActive: Bool { showSafeMargins || showSocialSafe || showThirdsGrid || showCenterCrosshair }
 
     func togglePenTool() {
@@ -358,6 +401,8 @@ final class EditorModel: ObservableObject {
         let args = CommandLine.arguments
         needsRestore = !args.contains("--selftest") && !args.contains("--open")
         defer { sourcePreview.engine = engine }
+        engine.previewScale = previewResolution.scale
+        engine.transparentBackground = showTransparencyGrid
         engine.onEnded = { [weak self] in
             guard let self else { return }
             if self.loop, self.project.duration > 0 {
