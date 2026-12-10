@@ -157,6 +157,7 @@ extension ClipTransform {
             return t.isIdentity ? nil : t
         }
         var t = ClipTransform()
+        t.anchorX = anchorX; t.anchorY = anchorY
         let kz = zoom?.amount(at: u) ?? 1
         let startScale = zoom?.startScale ?? 1.0
         t.scale = zoom != nil ? startScale + (scale - startScale) * kz : scale

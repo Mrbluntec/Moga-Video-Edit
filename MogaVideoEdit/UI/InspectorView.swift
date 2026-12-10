@@ -1724,7 +1724,7 @@ struct InspectorView: View {
                 if clips.count == 1, let c = clips.first { parentRow(c) }
                 // MOGA: Material Options (After Effects)
                 Divider().opacity(0.25).padding(.vertical, 2)
-                if clips.count == 1, clips[0].kind == .text {
+                if clips.count == 1, clips[0].kind == .text || clips[0].kind == .image || clips[0].shape != nil {
                     ParamRow(icon: .symbol("cube.fill"), label: "3D Extrude", value: vExt,
                              range: 0...160, step: 1, format: { "\(Int($0.rounded())) px" }, onEditing: done,
                              onChange: { v in let r = v.rounded(); liveEffect(ids) { $0.layer3D?.extrusionDepth = r; syncAnimKey(&$0, key: "3d.extrusion", value: r) } },
@@ -1767,6 +1767,17 @@ struct InspectorView: View {
                              range: 10...300, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
                              onChange: { v in let r = v / 100; liveEffect(ids) { $0.layer3D?.matShininess = r; syncAnimKey(&$0, key: "3d.shininess", value: r) } },
                              trailing: animDiamondOrNil(for: clips, key: "3d.shininess", currentValue: vShin), labelWidth: 66)
+                    // MOGA PBR: either one turns titles, shapes, logos and primitives into reflective surfaces.
+                    let vMetal = single?.animValue("3d.metal", base: l3.effectiveMetal, at: t) ?? l3.effectiveMetal
+                    let vRough = single?.animValue("3d.rough", base: l3.effectiveRough, at: t) ?? l3.effectiveRough
+                    ParamRow(icon: .symbol("circle.hexagongrid.fill"), label: "Metalness", value: vMetal * 100,
+                             range: 0...100, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in let r = v / 100; liveEffect(ids) { $0.layer3D?.matMetal = r; syncAnimKey(&$0, key: "3d.metal", value: r) } },
+                             trailing: animDiamondOrNil(for: clips, key: "3d.metal", currentValue: vMetal), labelWidth: 66)
+                    ParamRow(icon: .symbol("circle.dotted"), label: "Roughness", value: vRough * 100,
+                             range: 2...100, step: 1, format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                             onChange: { v in let r = v / 100; liveEffect(ids) { $0.layer3D?.matRough = r; syncAnimKey(&$0, key: "3d.rough", value: r) } },
+                             trailing: animDiamondOrNil(for: clips, key: "3d.rough", currentValue: vRough), labelWidth: 66)
                 }
                 if !camOn {
                     Text("Turn the camera on in the sequence settings to see it in perspective.")
@@ -2018,6 +2029,10 @@ struct InspectorView: View {
                 .id(c.id)
                 .transition(.opacity)
             }
+            ParamRow(icon: .symbol("scope"), label: "Anchor X", value: tf.pivotX * w, range: -w...w, step: 1, format: { "\(Int($0.rounded()))" },
+                     onEditing: done, onChange: { v in live { $0.anchorX = v == 0 ? nil : (v.rounded() / w) } })
+            ParamRow(icon: .symbol("scope"), label: "Anchor Y", value: tf.pivotY * h, range: -h...h, step: 1, format: { "\(Int($0.rounded()))" },
+                     onEditing: done, onChange: { v in live { $0.anchorY = v == 0 ? nil : (v.rounded() / h) } })
             let xOn = clips.allSatisfy { $0.transform?.xMove != nil }
             let yOn = clips.allSatisfy { $0.transform?.yMove != nil }
             let sign: Double = tf.fills ? -1 : 1
@@ -3136,6 +3151,18 @@ struct InspectorView: View {
                          format: { "\(Int($0.rounded()))%" }, onEditing: done,
                          onChange: { v in setCam(nil, nil) { $0.dofBlur = v.rounded() } }, labelWidth: 74)
             }
+            // MOGA scene effects of the 3D engine.
+            ParamRow(icon: .symbol("sun.max"), label: "Bloom", value: cam.bloom, range: 0...100, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in setCam(nil, nil) { $0.bloom = v.rounded() } }, labelWidth: 74)
+            if cam.bloom > 0 {
+                ParamRow(icon: .symbol("slider.horizontal.below.rectangle"), label: "Bloom From", value: cam.bloomThreshold, range: 0...100, step: 1,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in setCam(nil, nil) { $0.bloomThreshold = v.rounded() } }, labelWidth: 74)
+            }
+            ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Occlusion", value: cam.ambientOcclusion, range: 0...100, step: 1,
+                     format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                     onChange: { v in setCam(nil, nil) { $0.ambientOcclusion = v.rounded() } }, labelWidth: 74)
         }
     }
 

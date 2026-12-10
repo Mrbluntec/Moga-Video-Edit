@@ -50,6 +50,27 @@ enum FXLibraryDeathcore {
                       "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
                   ])
               }),
+        // ---- Stylize
+        FXDef(kind: "roundCorners", name: "Round Corners", category: .stylize, symbol: "app", blurb: "Clips the layer to a rounded rectangle: a card.",
+              params: [FXParam(key: "radius", label: "Radius", range: 0...50, def: 12, unit: .percent),
+                       FXParam(key: "feather", label: "Feather", range: 0...20, def: 0.5, unit: .percent)],
+              render: { img, v, _, box in
+                  // Radius and feather are a percentage of the SHORTER side (50 = capsule / circle); the feather falls
+                  // inside the frame, so the edge never eats the outside of the picture.
+                  let side = Double(min(box.width, box.height))
+                  let r = min(max(v["radius"], 0), 50) / 100 * side
+                  guard r > 0 else { return img }
+                  let f = max(v["feather"] / 100 * side, 1)
+                  let inset = f / 2
+                  let inner = box.insetBy(dx: inset, dy: inset)
+                  guard inner.width > 2, inner.height > 2 else { return img }
+                  let mask = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
+                      "inputExtent": CIVector(cgRect: inner), "inputRadius": max(r - inset, 0), "inputColor": CIColor.white])?.outputImage
+                  guard let mask else { return img }
+                  let soft = f > 1.5 ? mask.clampedToExtent().applyingGaussianBlur(sigma: f / 2.5).cropped(to: box) : mask.cropped(to: box)
+                  return img.applyingFilter("CIBlendWithMask", parameters: [
+                      kCIInputBackgroundImageKey: CIImage(color: .clear).cropped(to: box), kCIInputMaskImageKey: soft]).cropped(to: box)
+              }),
         // ---- Distort
         FXDef(kind: "rgbSplit", name: "RGB Split", category: .distort, symbol: "camera.filters", blurb: "Red and blue pulled apart.",
               params: [FXParam(key: "split", label: "Split", range: 0...100, def: 40),

@@ -462,6 +462,12 @@ struct ClipTransform: Codable, Hashable {
     var xMove: AxisMove?
     /// Moving down Y over the clip (the keyframe button on Y).
     var yMove: AxisMove?
+    /// MOGA Anchor Point: the pivot of Scale and Rotation, measured from the clip's centre as a fraction of the frame's
+    /// width and height (positive y is down), like X and Y. nil = the centre. Nothing but the pivot moves with it.
+    var anchorX: Double?
+    var anchorY: Double?
+    var pivotX: Double { anchorX ?? 0 }
+    var pivotY: Double { anchorY ?? 0 }
 
     var isIdentity: Bool { self == ClipTransform() }
     static let scaleRange = 0.05...10.0

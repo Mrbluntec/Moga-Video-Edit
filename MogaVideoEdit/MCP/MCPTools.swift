@@ -902,6 +902,7 @@ enum MCPTools {
         if c.kind == .solid { d["color"] = hex(c.color) }
         if let tf = c.transform, !tf.isIdentity {
             var t: [String: Any] = ["scale": round3(tf.scale), "x": round3(tf.x), "y": round3(tf.y)]
+            if tf.anchorX != nil || tf.anchorY != nil { t["anchor_x"] = round3(tf.pivotX); t["anchor_y"] = round3(tf.pivotY) }
             // An animated zoom: seconds into the clip that it moves in and out.
             if let z = tf.zoom {
                 var zd: [String: Any] = ["mode": z.mode == .zoomIn ? "in" : z.mode == .zoomOut ? "out" : "in_out", "smooth": z.smooth]
@@ -1148,6 +1149,8 @@ extension MCPTools {
                  ["clip_id": str("A clip's id."), "scale": num("1 fits the frame; 2 is twice as big (0.05...10). With zoom, how far in it goes (default 2)."),
                   "x": num("Offset of its centre across, as a fraction of the frame's width (0 is centred, 0.5 is the right edge)."),
                   "y": num("Offset down, as a fraction of the frame's height (0 is centred, positive is lower)."),
+                  "anchor_x": num("Pivot of Scale and Rotation, from the clip's centre as a fraction of the frame width (0 = centre; 0.5 = right edge of a fitted clip). Moves nothing by itself unless the clip is scaled or turned; use motion_anchor to keep the picture still."),
+                  "anchor_y": num("Pivot, from the clip's centre as a fraction of the frame height (positive is down)."),
                   "focus_x": num("Instead of x: the point to frame, across the picture (0 left edge, 0.5 centre, 1 right edge). Scaled up, the picture is placed so that point is centred, as near as its edges allow."),
                   "focus_y": num("Instead of y: the point to frame, down the picture (0 top, 0.5 centre, 1 bottom)."),
                   "zoom": ["type": "string", "enum": ["in", "in_out", "out", "off"], "description": "Animate: in (zoom_from/full frame to this framing), in_out (in, hold, back out at the end), out (from this framing back to zoom_from/full frame), or off (stay at this framing)."],
@@ -1173,13 +1176,15 @@ extension MCPTools {
                   "rot_x": num("Rotation around the horizontal axis, in degrees (tilting the top toward or away from the camera)."),
                   "rot_y": num("Rotation around the vertical axis, in degrees (turning the clip to one side)."),
                   "anchor_z": num("The pivot of the 3D rotation, in pixels of the frame."),
-                  "extrusion_depth": num("For 3D text layers: real 3D extrusion depth in pixels (0...160)."),
+                  "extrusion_depth": num("For 3D titles, shapes (add_shape) and still-image logos: real 3D extrusion depth in pixels (0...160). The picture stays on the front face and its outline becomes the sides."),
                   "casts_shadows": ["type": "boolean", "description": "Whether this 3D layer casts shadows onto other 3D layers."],
                   "accepts_lights": ["type": "boolean", "description": "Whether this 3D layer is shaded by 3D lights."],
                   "mat_ambient": num("3D Material Ambient response (0...2, default 1)."),
                   "mat_diffuse": num("3D Material Diffuse response (0...2, default 1)."),
                   "mat_specular": num("3D Material Specular response (0...2, default 1)."),
                   "mat_shininess": num("3D Material Shininess multiplier (0.1...3, default 1)."),
+                  "mat_metal": num("PBR metalness 0...1. Setting this or mat_rough makes extruded titles, shapes, logos and primitives physically based, reflecting the studio environment."),
+                  "mat_rough": num("PBR roughness 0.02...1 (0.02 mirror, 1 matte; default 0.35)."),
                   "reset": ["type": "boolean", "description": "Back to fitted and centred, with no zoom or position animation."]],
                  required: ["clip_id"]),
             tool("set_camera", "Camera", "Configures the sequence's 3D camera, or an animatable 3D Camera layer on the timeline when clip_id is given.",
@@ -1202,6 +1207,9 @@ extension MCPTools {
                   "dof": ["type": "boolean", "description": "Depth of field: 3D clips are blurred by how far they are from the focus plane."],
                   "dof_focus": num("Distance to the focused plane, in pixels (default 1000)."),
                   "dof_aperture": num("Aperture diameter, in pixels (default 25)."),
+                  "bloom": num("3D engine bloom on the bright parts, 0...100 (0 = off)."),
+                  "bloom_threshold": num("Brightness bloom starts at, 0...100 (default 70)."),
+                  "ambient_occlusion": num("3D engine ambient occlusion in the creases and contacts, 0...100 (0 = off)."),
                   "dof_blur": num("How much blur at that distance, in percent (default 100)."),
                   "iris_sides": ["type": "integer", "description": "The aperture's shape: 0 is a disc, 3 to 10 is a polygon with that many sides."],
                   "iris_rotation": num("The polygon's rotation, in degrees.")],
@@ -1994,7 +2002,7 @@ extension MCPTools {
             let has3DArgs = args["is_3d"] != nil || args["pos_z"] != nil || args["rot_x"] != nil || args["rot_y"] != nil ||
                 args["anchor_z"] != nil || args["extrusion_depth"] != nil || args["casts_shadows"] != nil ||
                 args["accepts_lights"] != nil || args["mat_ambient"] != nil || args["mat_diffuse"] != nil ||
-                args["mat_specular"] != nil || args["mat_shininess"] != nil
+                args["mat_specular"] != nil || args["mat_shininess"] != nil || args["mat_metal"] != nil || args["mat_rough"] != nil
             let wantsBlur = args["motion_blur"] as? Bool
             // Un título sólo admite aquí el 3D y el desenfoque de movimiento.
             guard c.isTransformable || (c.kind == .text && (has3DArgs || wantsBlur != nil)) else {
@@ -2004,6 +2012,8 @@ extension MCPTools {
             if let s = double(args["scale"]) { tf.scale = s.clamped(to: ClipTransform.scaleRange) }
             if let x = double(args["x"]) { tf.x = x.clamped(to: -5...5) }
             if let y = double(args["y"]) { tf.y = y.clamped(to: -5...5) }
+            if let v = double(args["anchor_x"]) { tf.anchorX = v == 0 ? nil : v.clamped(to: -2...2) }
+            if let v = double(args["anchor_y"]) { tf.anchorY = v == 0 ? nil : v.clamped(to: -2...2) }
             // Zoom: from the full frame to this framing over the clip (as the Scale field's zoom button).
             if let z = args["zoom"] as? String {
                 switch z {
@@ -2132,6 +2142,8 @@ extension MCPTools {
             if let v = double(args["mat_diffuse"]) { set3D.matDiffuse = v.clamped(to: 0...2); cambia3D = true }
             if let v = double(args["mat_specular"]) { set3D.matSpecular = v.clamped(to: 0...2); cambia3D = true }
             if let v = double(args["mat_shininess"]) { set3D.matShininess = v.clamped(to: 0.05...3); cambia3D = true }
+            if let v = double(args["mat_metal"]) { set3D.matMetal = v.clamped(to: 0...1); cambia3D = true }
+            if let v = double(args["mat_rough"]) { set3D.matRough = v.clamped(to: 0.02...1); cambia3D = true }
             let tres = set3D
             var edits: [MagicEdit] = []
             if let wantsBlur, wantsBlur != (c.motionBlur == true) {
@@ -2184,6 +2196,9 @@ extension MCPTools {
             if let v = double(args["dof_focus"]) { cam.dofFocus = v.clamped(to: 1...100000) }
             if let v = double(args["dof_aperture"]) { cam.dofAperture = v.clamped(to: 0...2000) }
             if let v = double(args["dof_blur"]) { cam.dofBlur = v.clamped(to: 0...1000) }
+            if let v = double(args["bloom"]) { cam.bloom = v.clamped(to: 0...100) }
+            if let v = double(args["bloom_threshold"]) { cam.bloomThreshold = v.clamped(to: 0...100) }
+            if let v = double(args["ambient_occlusion"]) { cam.ambientOcclusion = v.clamped(to: 0...100) }
             if let v = args["iris_sides"] as? Int { cam.irisSides = min(max(v, 0), 10) }
             if let v = double(args["iris_rotation"]) { cam.irisRotation = v.clamped(to: -180...180) }
             let laCamara = cam
@@ -2201,7 +2216,8 @@ extension MCPTools {
                                     "poi": [laCamara.poiX, laCamara.poiY, laCamara.poiZ],
                                     "rotation": [laCamara.rotX, laCamara.rotY, laCamara.rotZ],
                                     "fov": laCamara.fov, "dof": laCamara.dofEnabled,
-                                    "dof_focus": laCamara.dofFocus, "dof_aperture": laCamara.dofAperture, "dof_blur": laCamara.dofBlur]])
+                                    "dof_focus": laCamara.dofFocus, "dof_aperture": laCamara.dofAperture, "dof_blur": laCamara.dofBlur,
+                                    "bloom": laCamara.bloom, "bloom_threshold": laCamara.bloomThreshold, "ambient_occlusion": laCamara.ambientOcclusion]])
 
         case "add_camera_layer":
             let mm = double(args["lens_mm"]) ?? 50

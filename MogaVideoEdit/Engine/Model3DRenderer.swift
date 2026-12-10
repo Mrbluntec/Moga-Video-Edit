@@ -16,7 +16,7 @@ final class Model3DRenderer: @unchecked Sendable {
     static let shared = Model3DRenderer()
 
     /// Extensiones 3D soportadas de forma nativa.
-    static let extensions: Set<String> = ["obj", "glb", "gltf", "usdz", "usda", "usdc", "dae", "stl", "abc"]
+    static let extensions: Set<String> = ["obj", "glb", "gltf", "usdz", "usda", "usdc", "dae", "stl", "abc", "moga3d"]
 
     static func isModel3D(_ url: URL) -> Bool {
         extensions.contains(url.pathExtension.lowercased())
@@ -72,7 +72,9 @@ final class Model3DRenderer: @unchecked Sendable {
 
         let ext = url.pathExtension.lowercased()
         let rawNode: SCNNode?
-        if ext == "glb" || ext == "gltf" {
+        if ext == "moga3d" {
+            rawNode = Self.primitiveNode(url: url)
+        } else if ext == "glb" || ext == "gltf" {
             rawNode = GLBLoader.load(url: url)
         } else {
             rawNode = Self.loadWithModelIO(url: url)
@@ -297,6 +299,8 @@ final class Model3DRenderer: @unchecked Sendable {
                      rotX: Double, rotY: Double, rotZ: Double, time: Double, opacity: Double, material: Layer3D)
         case plane(image: CIImage, worldMatrix: Transform3D.Mat4, opacity: Double, material: Layer3D)
         case extrudedText(style: TextStyle, depth: Double, worldMatrix: Transform3D.Mat4, opacity: Double, material: Layer3D)
+        /// MOGA: a shape or logo pushed back: `image` is the front face, `outline` (canvas pixels, y up) the sides.
+        case extrudedImage(image: CIImage, outline: CGPath, side: CGColor, depth: Double, worldMatrix: Transform3D.Mat4, opacity: Double, material: Layer3D)
     }
 
     /// Convierte una matriz 4×4 de mundo de `Transform3D` (píxeles, +Y abajo, +Z adentro)
@@ -328,18 +332,24 @@ final class Model3DRenderer: @unchecked Sendable {
         let w = Int(size.width.rounded()), h = Int(size.height.rounded())
         guard w > 1, h > 1, !items.isEmpty, let device, let queue = commandQueue, let renderer else { return nil }
 
-        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        // MOGA: 2x2 supersampling (the scene is drawn at twice the size and shrunk), so edges, extruded sides and
+        // shadow borders are smooth. Kept at 1 for very large frames, where it would cost more memory than it earns.
+        let ss = w * h <= 4_000_000 ? 2 : 1
+        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w * ss, height: h * ss, mipmapped: false)
         colorDesc.usage = [.renderTarget, .shaderRead]
         colorDesc.storageMode = .private
         guard let colorTex = device.makeTexture(descriptor: colorDesc) else { return nil }
 
-        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
+        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w * ss, height: h * ss, mipmapped: false)
         depthDesc.usage = .renderTarget
         depthDesc.storageMode = .private
         guard let depthTex = device.makeTexture(descriptor: depthDesc) else { return nil }
 
         let scene = SCNScene()
         scene.background.contents = NSColor.clear
+        // MOGA: a studio environment (softboxes on a graded sky) lights and is reflected by every physically based surface.
+        scene.lightingEnvironment.contents = Self.studioEnvironment
+        scene.lightingEnvironment.intensity = 1.0
 
         let worldScale = 4.0 / max(Double(h), 1.0)
         let deg = Double.pi / 180.0
@@ -359,6 +369,18 @@ final class Model3DRenderer: @unchecked Sendable {
                 node.eulerAngles = SCNVector3(rotX * deg, rotY * deg, -rotZ * deg)
                 node.opacity = CGFloat(min(1, max(0, opacity)))
                 node.castsShadow = mat.effectiveCastsShadows
+                if mat.isPBR {
+                    // The cached model is shared: change copies of its materials, never the originals.
+                    node.enumerateHierarchy { child, _ in
+                        guard let g = child.geometry?.copy() as? SCNGeometry else { return }
+                        g.materials = g.materials.map { old in
+                            let m = (old.copy() as? SCNMaterial) ?? old
+                            Self.applyPBR(m, mat)
+                            return m
+                        }
+                        child.geometry = g
+                    }
+                }
                 scene.rootNode.addChildNode(node)
                 maxAnimTime = max(maxAnimTime, time)
 
@@ -386,6 +408,47 @@ final class Model3DRenderer: @unchecked Sendable {
                 node.castsShadow = mat.effectiveCastsShadows
                 scene.rootNode.addChildNode(node)
 
+            case .extrudedImage(let ciImage, let outline, let side, let depth, let worldMatrix, let opacity, let mat):
+                guard let cg = context.createCGImage(ciImage.cropped(to: renderRect), from: renderRect) else { continue }
+                var place = CGAffineTransform(scaleX: CGFloat(worldScale), y: CGFloat(worldScale))
+                    .translatedBy(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2)
+                guard let scaled = outline.copy(using: &place) else { continue }
+                let bez = NSBezierPath(cgPath: scaled)
+                bez.windingRule = .evenOdd
+                bez.flatness = 0.004
+                let thick = CGFloat(max(1, depth) * worldScale)
+                let body = SCNShape(path: bez, extrusionDepth: thick)
+                let lit = mat.effectiveAcceptsLights && !lights.isEmpty
+                let sideMat = SCNMaterial()
+                sideMat.diffuse.contents = NSColor(cgColor: side) ?? NSColor.gray
+                sideMat.lightingModel = lit ? .blinn : .constant
+                Self.applyPBR(sideMat, mat)
+                sideMat.specular.contents = NSColor(white: min(1, max(0, mat.effectiveMatSpecular * 0.8)), alpha: 1)
+                sideMat.isDoubleSided = true
+                body.materials = [sideMat]
+                let bodyNode = SCNNode(geometry: body)
+                let (bMin, bMax) = body.boundingBox
+                // Centred on its depth, like the title, so the front face sits `thick / 2` toward the camera.
+                bodyNode.pivot = SCNMatrix4MakeTranslation(0, 0, (bMin.z + bMax.z) * 0.5)
+                bodyNode.castsShadow = mat.effectiveCastsShadows
+                let face = SCNPlane(width: planeW, height: planeH)
+                let faceMat = SCNMaterial()
+                faceMat.diffuse.contents = cg
+                faceMat.isDoubleSided = false
+                faceMat.transparencyMode = .aOne
+                faceMat.lightingModel = lit ? .blinn : .constant
+                Self.applyPBR(faceMat, mat)
+                face.materials = [faceMat]
+                let faceNode = SCNNode(geometry: face)
+                faceNode.position = SCNVector3(0, 0, thick / 2 + 0.0005)
+                faceNode.castsShadow = false
+                let holder = SCNNode()
+                holder.addChildNode(bodyNode)
+                holder.addChildNode(faceNode)
+                holder.transform = Self.scnMatrix(from: worldMatrix, worldScale: worldScale)
+                holder.opacity = CGFloat(min(1, max(0, opacity)))
+                scene.rootNode.addChildNode(holder)
+
             case .extrudedText(let style, let depth, let worldMatrix, let opacity, let mat):
                 let str = style.string.isEmpty ? "Text" : style.string
                 let scnText = SCNText(string: str, extrusionDepth: CGFloat(max(1, depth) * worldScale))
@@ -403,10 +466,12 @@ final class Model3DRenderer: @unchecked Sendable {
                 frontMat.diffuse.contents = style.color.nsColor
                 frontMat.lightingModel = (mat.effectiveAcceptsLights && !lights.isEmpty) ? .blinn : .constant
                 frontMat.specular.contents = NSColor(white: min(1, max(0, mat.effectiveMatSpecular * 0.6)), alpha: 1)
+                Self.applyPBR(frontMat, mat)
                 let sideMat = SCNMaterial()
                 sideMat.diffuse.contents = NSColor(srgbRed: style.color.r * 0.72, green: style.color.g * 0.72, blue: style.color.b * 0.72, alpha: style.color.a)
                 sideMat.lightingModel = (mat.effectiveAcceptsLights && !lights.isEmpty) ? .blinn : .constant
                 sideMat.specular.contents = NSColor(white: min(1, max(0, mat.effectiveMatSpecular * 0.8)), alpha: 1)
+                Self.applyPBR(sideMat, mat)
                 scnText.materials = [frontMat, frontMat, sideMat, sideMat, sideMat]
 
                 let textNode = SCNNode(geometry: scnText)
@@ -463,6 +528,24 @@ final class Model3DRenderer: @unchecked Sendable {
                     scnCam.wantsDepthOfField = true
                     scnCam.focusDistance = CGFloat(max(0.1, cam.effectiveFocusDistance * worldScale))
                     scnCam.fStop = CGFloat(max(0.8, 32.0 / max(1.0, cam.dofAperture * 0.35)))
+                }
+                // MOGA: scene effects done by the engine: bloom on the bright parts, ambient occlusion in the creases.
+                if cam.bloom > 0.01 {
+                    scnCam.wantsHDR = true
+                    scnCam.wantsExposureAdaptation = false
+                    scnCam.exposureOffset = 0
+                    scnCam.minimumExposure = 0
+                    scnCam.maximumExposure = 0
+                    scnCam.whitePoint = 1
+                    scnCam.bloomIntensity = CGFloat(min(max(cam.bloom, 0), 100) / 100 * 1.5)
+                    scnCam.bloomThreshold = CGFloat(min(max(cam.bloomThreshold, 0), 100) / 100)
+                    scnCam.bloomBlurRadius = CGFloat(10 * ss)
+                }
+                if cam.ambientOcclusion > 0.01 {
+                    scnCam.screenSpaceAmbientOcclusionIntensity = CGFloat(min(max(cam.ambientOcclusion, 0), 100) / 100 * 1.5)
+                    scnCam.screenSpaceAmbientOcclusionRadius = 0.5
+                    scnCam.screenSpaceAmbientOcclusionBias = 0.03
+                    scnCam.screenSpaceAmbientOcclusionDepthThreshold = 0.2
                 }
             } else {
                 camNode.position = SCNVector3(0, 0, defaultCamZ)
@@ -522,7 +605,7 @@ final class Model3DRenderer: @unchecked Sendable {
             lock.unlock()
             return nil
         }
-        renderer.render(atTime: maxAnimTime, viewport: CGRect(x: 0, y: 0, width: w, height: h),
+        renderer.render(atTime: maxAnimTime, viewport: CGRect(x: 0, y: 0, width: w * ss, height: h * ss),
                         commandBuffer: cmd, passDescriptor: pass)
         cmd.commit()
         cmd.waitUntilCompleted()
@@ -530,8 +613,70 @@ final class Model3DRenderer: @unchecked Sendable {
 
         let ciOpts: [CIImageOption: Any] = [.colorSpace: NSNull()]
         guard let ci = CIImage(mtlTexture: colorTex, options: ciOpts) else { return nil }
-        let flipped = ci.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h)))
-        return flipped.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        let flipped = ci.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h * ss)))
+        if ss == 1 { return flipped.cropped(to: CGRect(x: 0, y: 0, width: w, height: h)) }
+        let small = flipped.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 1.0 / Double(ss), kCIInputAspectRatioKey: 1.0])
+        return small.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+
+    /// MOGA PBR: metalness and roughness on a material when the layer asks for them.
+    static func applyPBR(_ m: SCNMaterial, _ l: Layer3D) {
+        guard l.isPBR else { return }
+        m.lightingModel = .physicallyBased
+        m.metalness.contents = l.effectiveMetal
+        m.roughness.contents = l.effectiveRough
+    }
+
+    private static var studioCache: CGImage?
+    /// MOGA: the default studio environment, drawn once: a graded sky (cool above, warm floor) with two large
+    /// softboxes and a strip light. Equirectangular, so it works as image-based lighting and as reflections.
+    static var studioEnvironment: CGImage? {
+        if let c = studioCache { return c }
+        let w = 1024, h = 512
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let sky = [CGColor(srgbRed: 0.80, green: 0.86, blue: 0.95, alpha: 1), CGColor(srgbRed: 0.42, green: 0.45, blue: 0.50, alpha: 1),
+                   CGColor(srgbRed: 0.18, green: 0.16, blue: 0.15, alpha: 1)] as CFArray
+        if let g = CGGradient(colorsSpace: nil, colors: sky, locations: [0, 0.5, 1]) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: CGFloat(h)), end: .zero, options: [])
+        }
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0.97, blue: 0.92, alpha: 1))
+        ctx.fill(CGRect(x: 120, y: 250, width: 190, height: 150))     // key softbox
+        ctx.setFillColor(CGColor(srgbRed: 0.85, green: 0.92, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 640, y: 270, width: 160, height: 120))     // fill softbox
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 420, width: CGFloat(w), height: 14)) // overhead strip
+        studioCache = ctx.makeImage()
+        return studioCache
+    }
+
+    /// MOGA: the primitive a `.moga3d` file names (`{"shape": "sphere", "color": "E94B3C"}`), a unit solid.
+    static func primitiveNode(url: URL) -> SCNNode? {
+        guard let data = try? Data(contentsOf: url),
+              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let name = j["shape"] as? String else { return nil }
+        let geometry: SCNGeometry
+        switch name {
+        case "cube": let b = SCNBox(width: 1, height: 1, length: 1, chamferRadius: 0.04); geometry = b
+        case "sphere": let s = SCNSphere(radius: 0.5); s.segmentCount = 72; geometry = s
+        case "cylinder": let c = SCNCylinder(radius: 0.5, height: 1); c.radialSegmentCount = 72; geometry = c
+        case "cone": let c = SCNCone(topRadius: 0, bottomRadius: 0.5, height: 1); c.radialSegmentCount = 72; geometry = c
+        case "torus": let t = SCNTorus(ringRadius: 0.4, pipeRadius: 0.16); t.ringSegmentCount = 72; t.pipeSegmentCount = 36; geometry = t
+        case "capsule": let c = SCNCapsule(capRadius: 0.3, height: 1); c.radialSegmentCount = 48; geometry = c
+        case "pyramid": geometry = SCNPyramid(width: 1, height: 1, length: 1)
+        default: return nil
+        }
+        let hex = (j["color"] as? String ?? "CCCCCC").trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        var v: UInt64 = 0
+        Scanner(string: hex).scanHexInt64(&v)
+        let m = SCNMaterial()
+        m.lightingModel = .physicallyBased
+        m.diffuse.contents = NSColor(srgbRed: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
+        m.metalness.contents = 0.0
+        m.roughness.contents = 0.35
+        geometry.materials = [m]
+        return SCNNode(geometry: geometry)
     }
 
     /// Rejilla de suelo 3D sutil para vistas de inspección (Custom Orbit / Top / Front / Left / Right).
@@ -697,7 +842,10 @@ final class Model3DRenderer: @unchecked Sendable {
                 scn.castsShadow = true
                 let dark = min(1, max(0, l.effectiveShadowDarkness / 100.0))
                 scn.shadowColor = NSColor(white: 0, alpha: dark)
-                scn.shadowRadius = 4.0
+                scn.shadowRadius = 6.0
+                scn.shadowMapSize = CGSize(width: 2048, height: 2048)
+                scn.shadowSampleCount = 8
+                scn.shadowBias = 1.0
             }
 
             node.light = scn

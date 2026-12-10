@@ -61,7 +61,7 @@ struct MediaFolder: Identifiable, Codable, Hashable {
         "gif", "webp", "apng", "exr", "dpx", "tga", "tif", "tiff", "psd", "heic", "heif", "avif",
         "wav", "aif", "aiff", "aifc", "caf", "mp3", "m4a", "aac", "ac3", "eac3", "dts", "wma", "alac",
         "nut", "gxf", "lxf", "mov", "mp4", "m4v",
-        "obj", "glb", "gltf", "usdz", "usda", "usdc", "dae", "stl", "abc"
+        "obj", "glb", "gltf", "usdz", "usda", "usdc", "dae", "stl", "abc", "moga3d"
     ]
 
     /// What MogaVideoEdit imports: anything AVFoundation reads, and formats ffmpeg converts (including pro codecs & alpha).

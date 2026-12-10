@@ -7,6 +7,8 @@ import Foundation
 /// La curva del tramo que sale de una clave hacia la siguiente.
 enum KeyEase: String, Codable, CaseIterable {
     case linear, easeIn, easeOut, easeInOut, hold
+    /// Deathcore Motion Tools: overshoot, spring, bounce and a Bézier with per-key influence.
+    case back, elastic, bounce, bezier
 
     var label: String {
         switch self {
@@ -15,11 +17,15 @@ enum KeyEase: String, Codable, CaseIterable {
         case .easeOut: "Ease Out"
         case .easeInOut: "Easy Ease"
         case .hold: "Hold"
+        case .back: "Back"
+        case .elastic: "Elastic"
+        case .bounce: "Bounce"
+        case .bezier: "Bezier"
         }
     }
 
     /// 0...1 → 0...1.
-    func apply(_ u: Double) -> Double {
+    func apply(_ u: Double, outInf: Double = Keyframe.defaultInfluence, inInf: Double = Keyframe.defaultInfluence) -> Double {
         let k = min(max(u, 0), 1)
         switch self {
         case .linear: return k
@@ -27,6 +33,27 @@ enum KeyEase: String, Codable, CaseIterable {
         case .easeOut: return 1 - (1 - k) * (1 - k) * (1 - k)
         case .easeInOut: return k * k * (3 - 2 * k)
         case .hold: return 0
+        case .back:
+            let c1 = 1.70158, c3 = c1 + 1
+            return 1 + c3 * pow(k - 1, 3) + c1 * pow(k - 1, 2)
+        case .elastic:
+            if k == 0 || k == 1 { return k }
+            return pow(2, -10 * k) * sin((k * 10 - 0.75) * (2 * Double.pi / 3)) + 1
+        case .bounce:
+            let n = 7.5625, d = 2.75
+            if k < 1 / d { return n * k * k }
+            if k < 2 / d { let x = k - 1.5 / d; return n * x * x + 0.75 }
+            if k < 2.5 / d { let x = k - 2.25 / d; return n * x * x + 0.9375 }
+            let x = k - 2.625 / d
+            return n * x * x + 0.984375
+        case .bezier:
+            // Cubic-bezier timing curve: control points (out, 0) and (1 - in, 1); influences are 1...100 %.
+            let x1 = min(max(outInf, 1), 100) / 100, x2 = 1 - min(max(inInf, 1), 100) / 100
+            func bx(_ t: Double) -> Double { 3 * (1 - t) * (1 - t) * t * x1 + 3 * (1 - t) * t * t * x2 + t * t * t }
+            func by(_ t: Double) -> Double { 3 * (1 - t) * t * t + t * t * t }
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<40 { let m = (lo + hi) / 2; if bx(m) < k { lo = m } else { hi = m } }
+            return by((lo + hi) / 2)
         }
     }
 }
@@ -36,6 +63,10 @@ struct Keyframe: Codable, Hashable {
     var t: Double
     var v: Double
     var ease: KeyEase = .easeInOut
+    /// Influence (1...100 %) of the handle leaving / arriving at this key when the segment's ease is `.bezier`.
+    var outInf = Keyframe.defaultInfluence
+    var inInf = Keyframe.defaultInfluence
+    static let defaultInfluence = 33.333
 }
 
 struct KeyTrack: Codable, Hashable {
@@ -56,7 +87,7 @@ struct KeyTrack: Codable, Hashable {
         let a = keys[i], b = keys[i + 1]
         let span = b.t - a.t
         guard span > 1e-9 else { return b.v }
-        return a.v + (b.v - a.v) * a.ease.apply((u - a.t) / span)
+        return a.v + (b.v - a.v) * a.ease.apply((u - a.t) / span, outInf: a.outInf, inInf: b.inInf)
     }
 
     func index(at u: Double) -> Int? { keys.firstIndex { abs($0.t - u) < Self.sameTime } }
@@ -256,13 +287,15 @@ struct ClipAnim: Codable, Hashable {
 
 /// MOGA: decodificar campo a campo, para que un proyecto guardado antes de que existiera un campo siga abriendo.
 extension Keyframe {
-    enum CodingKeys: String, CodingKey { case t, v, ease }
+    enum CodingKeys: String, CodingKey { case t, v, ease, outInf, inInf }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         t = try c.decode(Double.self, forKey: .t)
         v = try c.decode(Double.self, forKey: .v)
         ease = try c.value(.ease, KeyEase.easeInOut)
+        outInf = try c.value(.outInf, Keyframe.defaultInfluence)
+        inInf = try c.value(.inInf, Keyframe.defaultInfluence)
     }
 }
 

@@ -169,6 +169,8 @@ struct RenderLayer {
             if let v = a.value("3d.diffuse", at: u) { l.matDiffuse = max(0, v) }
             if let v = a.value("3d.specular", at: u) { l.matSpecular = max(0, v) }
             if let v = a.value("3d.shininess", at: u) { l.matShininess = max(0.05, v) }
+            if let v = a.value("3d.metal", at: u) { l.matMetal = min(max(v, 0), 1) }
+            if let v = a.value("3d.rough", at: u) { l.matRough = min(max(v, 0.02), 1) }
         }
         return l
     }
@@ -608,8 +610,10 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 return corners.map { (m[0, 0] * $0.0 + m[1, 0] * $0.1 + m[3, 0], m[0, 1] * $0.0 + m[1, 1] * $0.1 + m[3, 1]) }
             }
             let a = turn * .pi / 180
+            let ox = tf.pivotX * w, oy = tf.pivotY * h
             return corners.map { c in
-                (tf.scale * (c.0 * cos(a) - c.1 * sin(a)) + tf.x * w, tf.scale * (c.0 * sin(a) + c.1 * cos(a)) + tf.y * h)
+                let dx = c.0 - ox, dy = c.1 - oy
+                return (tf.scale * (dx * cos(a) - dy * sin(a)) + ox + tf.x * w, tf.scale * (dx * sin(a) + dy * cos(a)) + oy + tf.y * h)
             }
         }
         // Lo que cambia dentro de las máscaras (trim, offset, expansión…), pasado a píxeles.
@@ -908,6 +912,13 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     l3d.anchorZ *= instruction.unitScale
                     let model = Transform3D.worldMatrix(ancestors: layer.ancestors, layer3D: l3d, tf: tf, turn: turn,
                                                         at: gt, halfW: cx, halfH: cy, flat: false)
+                    // MOGA 3D Extrude for shapes and logos: the layer's own picture is the front face, its outline the sides.
+                    if l3d.effectiveExtrusionDepth > 0.5, case .image(let raw) = layer.source, layer.textStyle == nil,
+                       let sil = Silhouette.of(raw, context: context) {
+                        return .item(.extrudedImage(image: image.cropped(to: frame), outline: sil.path, side: sil.side,
+                                                    depth: l3d.effectiveExtrusionDepth * instruction.unitScale,
+                                                    worldMatrix: model, opacity: opacity, material: l3d))
+                    }
                     return .item(.plane(image: image.cropped(to: frame), worldMatrix: model, opacity: opacity, material: l3d))
                 }
                 if isReal3D {
@@ -967,10 +978,12 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 } else if let tf = layer.framing(at: gt) ?? (abs(turn) > 1e-6 ? ClipTransform() : nil) {
                     // Scale about the frame's centre, turn it (MOGA: Rotation), then offset (Core Image's y runs up).
                     let cx = size.width / 2, cy = size.height / 2
-                    let m = CGAffineTransform(translationX: -cx, y: -cy)
+                    // MOGA Anchor Point: the pivot sits `pivot` away from the centre; the centre lands where it always did.
+                    let px = cx + tf.pivotX * size.width, py = cy - tf.pivotY * size.height
+                    let m = CGAffineTransform(translationX: -px, y: -py)
                         .concatenating(CGAffineTransform(scaleX: tf.scale, y: tf.scale))
                         .concatenating(CGAffineTransform(rotationAngle: -turn * .pi / 180))
-                        .concatenating(CGAffineTransform(translationX: cx + tf.x * size.width, y: cy - tf.y * size.height))
+                        .concatenating(CGAffineTransform(translationX: px + tf.x * size.width, y: py - tf.y * size.height))
                     image = image.transformed(by: m)
                 }
                 // Grade and Hue/Saturation/Levels: in HDR, convert to HLG once around both cubes instead of twice.

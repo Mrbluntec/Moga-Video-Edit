@@ -22,6 +22,10 @@ struct Layer3D: Codable, Hashable {
     var matDiffuse: Double?
     var matSpecular: Double?
     var matShininess: Double?
+    /// MOGA PBR: metalness and roughness (0...1). nil on both = the After Effects (Blinn) material. Either one set turns
+    /// extruded titles, shapes, logos and primitives into physically based surfaces that reflect the studio environment.
+    var matMetal: Double?
+    var matRough: Double?
 
     var effectiveAcceptsLights: Bool { acceptsLights ?? true }
     var effectiveCastsShadows: Bool { castsShadows ?? true }
@@ -30,6 +34,9 @@ struct Layer3D: Codable, Hashable {
     var effectiveMatDiffuse: Double { matDiffuse ?? 1.0 }
     var effectiveMatSpecular: Double { matSpecular ?? 1.0 }
     var effectiveMatShininess: Double { matShininess ?? 1.0 }
+    var isPBR: Bool { matMetal != nil || matRough != nil }
+    var effectiveMetal: Double { min(max(matMetal ?? 0, 0), 1) }
+    var effectiveRough: Double { min(max(matRough ?? 0.35, 0.02), 1) }
 
     var isNeutral: Bool { self == Layer3D() }
 }
@@ -429,6 +436,9 @@ struct Camera3DData: Codable, Hashable {
     /// El diafragma: 0 = disco, 3...10 = polígono.
     var irisSides = 0
     var irisRotation = 0.0
+    /// MOGA scene effects done by the 3D engine itself: bloom (0...100, 0 = off), the brightness it starts at (0...100)
+    /// and ambient occlusion (0...100, 0 = off).
+    var bloom = 0.0, bloomThreshold = 70.0, ambientOcclusion = 0.0
     /// MOGA: clip/Null 3D padre (estilo After Effects: emparentar la cámara a un Null para orbitar la escena).
     var parentID: UUID?
 
@@ -704,7 +714,7 @@ enum Transform3D {
             l3d.anchorZ = 0
         }
         return layerModelMatrix(l3d, px: tf.x * 2, py: -tf.y * 2, sx: tf.scale, sy: tf.scale,
-                                rot2d: turn * .pi / 180, ax: 0, ay: 0, halfW: halfW, halfH: halfH)
+                                rot2d: turn * .pi / 180, ax: tf.pivotX * 2, ay: -tf.pivotY * 2, halfW: halfW, halfH: halfH)
     }
 
     /// MOGA: la matriz del mundo de una capa: la de su padre (si lo tiene) por la suya.
@@ -889,7 +899,10 @@ extension Light3DData {
 }
 
 extension Layer3D {
-    enum CodingKeys: String, CodingKey { case is3D, posZ, rotX, rotY, rotZ, anchorZ, parentID }
+    enum CodingKeys: String, CodingKey {
+        case is3D, posZ, rotX, rotY, rotZ, anchorZ, parentID
+        case acceptsLights, castsShadows, extrusionDepth, matAmbient, matDiffuse, matSpecular, matShininess, matMetal, matRough
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -900,6 +913,15 @@ extension Layer3D {
         rotZ = try c.decodeIfPresent(Double.self, forKey: .rotZ) ?? 0
         anchorZ = try c.decodeIfPresent(Double.self, forKey: .anchorZ) ?? 0
         parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
+        acceptsLights = try c.decodeIfPresent(Bool.self, forKey: .acceptsLights)
+        castsShadows = try c.decodeIfPresent(Bool.self, forKey: .castsShadows)
+        extrusionDepth = try c.decodeIfPresent(Double.self, forKey: .extrusionDepth)
+        matAmbient = try c.decodeIfPresent(Double.self, forKey: .matAmbient)
+        matDiffuse = try c.decodeIfPresent(Double.self, forKey: .matDiffuse)
+        matSpecular = try c.decodeIfPresent(Double.self, forKey: .matSpecular)
+        matShininess = try c.decodeIfPresent(Double.self, forKey: .matShininess)
+        matMetal = try c.decodeIfPresent(Double.self, forKey: .matMetal)
+        matRough = try c.decodeIfPresent(Double.self, forKey: .matRough)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -911,13 +933,22 @@ extension Layer3D {
         try c.encode(rotZ, forKey: .rotZ)
         try c.encode(anchorZ, forKey: .anchorZ)
         try c.encodeIfPresent(parentID, forKey: .parentID)
+        try c.encodeIfPresent(acceptsLights, forKey: .acceptsLights)
+        try c.encodeIfPresent(castsShadows, forKey: .castsShadows)
+        try c.encodeIfPresent(extrusionDepth, forKey: .extrusionDepth)
+        try c.encodeIfPresent(matAmbient, forKey: .matAmbient)
+        try c.encodeIfPresent(matDiffuse, forKey: .matDiffuse)
+        try c.encodeIfPresent(matSpecular, forKey: .matSpecular)
+        try c.encodeIfPresent(matShininess, forKey: .matShininess)
+        try c.encodeIfPresent(matMetal, forKey: .matMetal)
+        try c.encodeIfPresent(matRough, forKey: .matRough)
     }
 }
 
 extension Camera3DData {
     enum CodingKeys: String, CodingKey {
         case enabled, posX, posY, posZ, poiX, poiY, poiZ, rotX, rotY, rotZ, fov
-        case dofEnabled, dofFocus, dofAperture, dofBlur, irisSides, irisRotation
+        case dofEnabled, dofFocus, dofAperture, dofBlur, irisSides, irisRotation, bloom, bloomThreshold, ambientOcclusion
     }
 
     init(from decoder: Decoder) throws {
@@ -939,6 +970,9 @@ extension Camera3DData {
         dofBlur = try c.decodeIfPresent(Double.self, forKey: .dofBlur) ?? 100
         irisSides = try c.decodeIfPresent(Int.self, forKey: .irisSides) ?? 0
         irisRotation = try c.decodeIfPresent(Double.self, forKey: .irisRotation) ?? 0
+        bloom = try c.decodeIfPresent(Double.self, forKey: .bloom) ?? 0
+        bloomThreshold = try c.decodeIfPresent(Double.self, forKey: .bloomThreshold) ?? 70
+        ambientOcclusion = try c.decodeIfPresent(Double.self, forKey: .ambientOcclusion) ?? 0
     }
 
     func encode(to encoder: Encoder) throws {
@@ -960,5 +994,8 @@ extension Camera3DData {
         try c.encode(dofBlur, forKey: .dofBlur)
         try c.encode(irisSides, forKey: .irisSides)
         try c.encode(irisRotation, forKey: .irisRotation)
+        try c.encode(bloom, forKey: .bloom)
+        try c.encode(bloomThreshold, forKey: .bloomThreshold)
+        try c.encode(ambientOcclusion, forKey: .ambientOcclusion)
     }
 }

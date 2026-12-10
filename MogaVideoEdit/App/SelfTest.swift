@@ -8,6 +8,41 @@ import AVFoundation
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        // `--extrude-test <out.png>`: a metal star pushed back and turned, a red sphere and a torus (primitives), with
+        // camera bloom and ambient occlusion, through the Unified 3D scene.
+        if let i = args.firstIndex(of: "--extrude-test"), args.count > i + 1 {
+            let out = URL(fileURLWithPath: args[i + 1])
+            Task { @MainActor in
+                let size = CGSize(width: 960, height: 540)
+                let context = CIContext()
+                var spec = ShapeSpec(kind: .star, width: 0.5, height: 0.5); spec.points = 5
+                guard let img = ShapeRenderer.image(spec, fill: RGBA(r: 0.9, g: 0.75, b: 0.2, a: 1), size: size),
+                      let sil = Silhouette.of(img, context: context) else { print("EXTRUDE FAIL no silhouette"); exit(1) }
+                var star = Layer3D(is3D: true); star.rotY = 30; star.rotX = -12; star.extrusionDepth = 120; star.matMetal = 1; star.matRough = 0.25
+                var tf = ClipTransform(); tf.x = -0.28
+                let m = Transform3D.worldMatrix(ancestors: [], layer3D: star, tf: tf, turn: 0, at: 0,
+                                                halfW: size.width / 2, halfH: size.height / 2, flat: false)
+                let dir = FileManager.default.temporaryDirectory
+                var pbr = Layer3D(is3D: true); pbr.matRough = 0.3
+                var items: [Model3DRenderer.UnifiedItem] = [
+                    .extrudedImage(image: img, outline: sil.path, side: sil.side, depth: 120, worldMatrix: m, opacity: 1, material: star)]
+                for (n, (shape, hex, x, y)) in [("sphere", "D63A2F", 0.22, 0.12), ("torus", "3A7BD6", 0.36, -0.2)].enumerated() {
+                    let f = dir.appendingPathComponent("prim\(n).moga3d")
+                    try? JSONSerialization.data(withJSONObject: ["shape": shape, "color": hex]).write(to: f)
+                    items.append(.model3D(url: f, posX: x, posY: y, posZ: 0, scale: 0.45, rotX: 20, rotY: 30, rotZ: 0, time: 0, opacity: 1, material: pbr))
+                }
+                var cam = Camera3DData(); cam.enabled = true; cam.posZ = -1400; cam.bloom = ProcessInfo.processInfo.environment["T_BLOOM"].flatMap(Double.init) ?? 40; cam.ambientOcclusion = ProcessInfo.processInfo.environment["T_AO"].flatMap(Double.init) ?? 60
+                guard let r = Model3DRenderer.shared.renderUnifiedScene(items: items, size: size, context: context, camera: cam, lights: []),
+                      let cg = context.createCGImage(r, from: CGRect(origin: .zero, size: size)) else { print("EXTRUDE FAIL no render"); exit(1) }
+                let rep = NSBitmapImageRep(cgImage: cg)
+                try? rep.representation(using: .png, properties: [:])?.write(to: out)
+                var lit = 0
+                for y in stride(from: 0, to: Int(size.height), by: 4) { for x in stride(from: 0, to: Int(size.width), by: 4) { if (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 { lit += 1 } } }
+                print("EXTRUDE \(lit > 200 ? "OK" : "FAIL") opaque_samples=\(lit)")
+                exit(lit > 200 ? 0 : 1)
+            }
+            return
+        }
         // `--bench <dir>`: how fast the preview pipeline makes frames from the 4K clips in a folder.
         if let i = args.firstIndex(of: "--bench"), args.count > i + 1 {
             let dir = URL(fileURLWithPath: args[i + 1])

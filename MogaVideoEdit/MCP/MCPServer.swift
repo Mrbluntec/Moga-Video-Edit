@@ -301,7 +301,7 @@ enum MCPHandler {
                                           "set_grade", "set_audio", "set_transition", "set_sequence", "add_track", "history", "download_media",
                                           "set_marker", "delete_markers", "set_in_out", "set_transform", "set_title_style", "freeze_frame",
                                           "reverse_clip", "detach_audio", "duplicate_clip", "set_track", "add_solid", "set_solid_color",
-                                          "set_effects", "analyze_camera", "apply_camera_track", "remove_camera_track", "color_match"]
+                                          "set_effects", "analyze_camera", "apply_camera_track", "remove_camera_track", "color_match", "motion_sequence", "motion_keys", "motion_depth", "motion_anchor", "add_primitive"]
                 if let draft, edits.contains(name) { MagicThinking.current?.plan(draft.project) }
             }
             do {
@@ -362,6 +362,11 @@ enum MCPHandler {
         case "freeze_frame": return on("freezing a frame of", clip())
         case "set_grade": return on("grading", clip())
         case "color_match": return "matching colors"
+        case "motion_sequence": return "sequencing layers"
+        case "motion_keys": return "editing keyframes"
+        case "motion_depth": return "setting depth"
+        case "motion_anchor": return "moving the anchor point"
+        case "add_primitive": return "adding a 3D primitive"
         case "set_audio": return on("mixing", clip())
         case "detach_audio": return on("detaching the sound of", clip())
         case "set_transition": return "adding a transition"

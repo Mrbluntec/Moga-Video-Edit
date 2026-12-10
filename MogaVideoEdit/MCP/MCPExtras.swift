@@ -20,6 +20,21 @@ extension MCPTools {
                "reference_time": n("Which frame of the reference: timeline seconds for a clip, seconds into the file for a library item (default: the middle)."),
                "strength": n("0...1, how far to go (default 1)."),
                "sliders": b("true: only set the Color sliders and wheels (editable, but a rougher match). Default false: remap the clip's colors tone by tone to the reference's, stored as a look (.cube) that replaces the clip's look.")], required: ["clip_ids"]),
+            t("add_primitive", "Add 3D primitive", "Adds a real 3D solid (cube, sphere, cylinder, cone, torus, capsule or pyramid) to the library and, by default, to the timeline as a 3D layer. It is lit by the scene, casts and receives shadows and reflects the studio environment; shape it with set_transform (pos_z, rot_x/y, scale, mat_metal, mat_rough).",
+              ["shape": ["type": "string", "enum": ["cube", "sphere", "cylinder", "cone", "torus", "capsule", "pyramid"]], "color": s("Hex colour, e.g. D63A2F (default light grey)."),
+               "start": n("Seconds (default: the end of the track)."), "duration": n("Seconds (default 5)."), "track": s("V1, V2… (default V1)."),
+               "add_to_timeline": b("false: only add it to the library (default true).")], required: ["shape"]),
+            t("motion_sequence", "Sequence layers", "Deathcore Motion Tools: spreads the clips in time. down = top layer first, up = bottom first, random, chain = each starts where the previous ends. Groups of `step` clips start `offset` frames apart. One undo step. Refused if a clip would land on another one of its track.",
+              ["clip_ids": a("The clips to spread (at least 2)."), "action": ["type": "string", "enum": MotionTools.SequenceAction.allCases.map(\.rawValue)],
+               "offset": n("Frames between groups (default 5)."), "step": n("Clips per group (default 1).")], required: ["clip_ids", "action"]),
+            t("motion_keys", "Keyframe operations", "Deathcore Motion Tools, over ALL keyframes of the clips: curve (linear, hold, ease, ease_in, ease_out, back, elastic, bounce), snap to the nearest frame, clone / clone_reverse the animation starting at `at` (default: the clip's start), bezier = ease with `in` / `out` influence in %, cycle / pingpong / offset / continue = repeat the animation until the end of the clip.",
+              ["clip_ids": a("The clips to change."), "action": ["type": "string", "enum": MotionTools.KeyAction.allCases.map(\.rawValue)],
+               "in": n("Incoming influence 1...100 (bezier)."), "out": n("Outgoing influence 1...100 (bezier)."), "at": n("Timeline seconds (clone, clone_reverse).")], required: ["clip_ids", "action"]),
+            t("motion_anchor", "Anchor point", "Deathcore Motion Tools: moves the pivot of Scale and Rotation without moving the picture (the position is compensated). x, y in layer units: -1 left/top edge, 0 centre, 1 right/bottom edge. Refused for clips with an animated zoom, X/Y move or position/scale/rotation keyframes.",
+              ["clip_ids": a("The clips to change."), "x": n("-1...1"), "y": n("-1...1")], required: ["clip_ids", "x", "y"]),
+            t("motion_depth", "Depth and 3D", "Deathcore Motion Tools: distribute = spreads the clips along Z by layer order (top = 0, each next `step` px further back, and turns them 3D); toggle_3d = flips each clip's 3D layer; reset_rotation = zeroes X/Y/Z rotation.",
+              ["clip_ids": a("The clips to change."), "action": ["type": "string", "enum": MotionTools.DepthAction.allCases.map(\.rawValue)],
+               "step": n("Z step in pixels (default 200).")], required: ["clip_ids", "action"]),
             t("remove_track", "Remove track", "Removes a track and the clips on it (undo brings them back). The last video or audio track stays.",
               ["track": s("V1, V2… or A1, A2…")], required: ["track"]),
             t("even_out_levels", "Even out audio levels", "Sets each audio clip's gain so they all play at the same typical level (-20 dB), measured from the waveform.",
@@ -117,6 +132,66 @@ extension MCPTools {
                  "highlights": [r(o.grade.highlights.x), r(o.grade.highlights.y)],
                  "difference_before": r(o.before), "difference_after": r(o.after)]
             }])
+        case "add_primitive":
+            let shape = (args["shape"] as? String ?? "").lowercased()
+            guard ["cube", "sphere", "cylinder", "cone", "torus", "capsule", "pyramid"].contains(shape) else { throw MCPToolError("shape is one of: cube, sphere, cylinder, cone, torus, capsule, pyramid.") }
+            let hex = (args["color"] as? String ?? "CCCCCC").trimmingCharacters(in: CharacterSet(charactersIn: "#")).uppercased()
+            guard hex.count == 6, hex.allSatisfy(\.isHexDigit) else { throw MCPToolError("color is a 6-digit hex like D63A2F.") }
+            let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("MogaVideoEdit/Primitives", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("\(shape)-\(hex).moga3d")
+            try JSONSerialization.data(withJSONObject: ["shape": shape, "color": hex]).write(to: file)
+            let assets: [MediaAsset] = await withCheckedContinuation { cont in model.importFiles([file], offerMatch: false) { cont.resume(returning: $0) } }
+            guard let asset = assets.first else { throw MCPToolError("Couldn't add the primitive to the library.") }
+            draft?.addAsset(asset)
+            guard args["add_to_timeline"] as? Bool ?? true else { return json(["asset_id": asset.id.uuidString]) }
+            var place: [String: Any] = ["asset_id": asset.id.uuidString, "duration": args["duration"] as? Double ?? 5]
+            if let v = args["start"] { place["start"] = v }
+            if let v = args["track"] { place["track"] = v }
+            var out = try await call("add_clip", place, model: model, client: nil, draft: draft)
+            if let id = (try? JSONSerialization.jsonObject(with: Data((out.first?["text"] as? String ?? "").utf8)) as? [String: Any])?["added"] as? [[String: Any]],
+               let cid = id.first?["id"] as? String {
+                _ = try? await call("set_transform", ["clip_id": cid, "is_3d": true], model: model, client: nil, draft: draft)
+                out = json(["asset_id": asset.id.uuidString, "clip_id": cid])
+            }
+            return out
+        case "motion_sequence", "motion_keys", "motion_depth", "motion_anchor":
+            let targets = Array(try ids("clip_ids"))
+            guard !targets.isEmpty else { throw MCPToolError("clip_ids is needed.") }
+            try clips(Set(targets))
+            let word = args["action"] as? String ?? ""
+            func fail(_ all: [String]) -> MCPToolError { MCPToolError("action is one of: \(all.joined(separator: ", ")).") }
+            switch name {
+            case "motion_sequence":
+                guard let act = MotionTools.SequenceAction(rawValue: word) else { throw fail(MotionTools.SequenceAction.allCases.map(\.rawValue)) }
+                guard targets.count > 1 else { throw MCPToolError("Give at least two clips.") }
+                var ok = true
+                let offset = Int((args["offset"] as? Double ?? 5).rounded()), step = Int((args["step"] as? Double ?? 1).rounded())
+                var trial = p
+                ok = MotionTools.sequence(targets, action: act, offsetFrames: offset, step: step, in: &trial)
+                guard ok else { throw MCPToolError("Spreading them would put a clip on top of another one of its track.") }
+                model.mutate({ _ = MotionTools.sequence(targets, action: act, offsetFrames: offset, step: step, in: &$0) }, action: "Sequence Layers")
+                return json(["clips": model.project.clips.filter { targets.contains($0.id) }.map { ["clip_id": $0.id.uuidString, "start": ($0.start * 1000).rounded() / 1000] as [String: Any] }])
+            case "motion_keys":
+                guard let act = MotionTools.KeyAction(rawValue: word) else { throw fail(MotionTools.KeyAction.allCases.map(\.rawValue)) }
+                var touched = 0
+                model.mutate({ touched = MotionTools.keys(targets, action: act, influenceIn: args["in"] as? Double, influenceOut: args["out"] as? Double,
+                                                          at: args["at"] as? Double, fps: p.fps, in: &$0) }, action: "Keyframes")
+                guard touched > 0 else { throw MCPToolError("None of those clips has keyframes to change.") }
+                return json(["properties_changed": touched])
+            case "motion_anchor":
+                guard let ax = args["x"] as? Double, let ay = args["y"] as? Double else { throw MCPToolError("x and y are needed (-1...1).") }
+                for id in targets { if let c = p.clip(id), let why = MotionTools.anchorBlocker(c) { throw MCPToolError("\(p.name(of: c)) \(why).") } }
+                let canvas = CGSize(width: p.width, height: p.height)
+                model.mutate({ MotionTools.anchor(targets, x: ax.clamped(to: -1...1), y: ay.clamped(to: -1...1), canvas: canvas, in: &$0) }, action: "Anchor Point")
+                return json(["clips": model.project.clips.filter { targets.contains($0.id) }.map { ["clip_id": $0.id.uuidString, "anchor_x": (($0.transform?.pivotX ?? 0) * 2 * 1000).rounded() / 1000, "anchor_y": (($0.transform?.pivotY ?? 0) * 2 * 1000).rounded() / 1000, "x": (($0.transform?.x ?? 0) * 1000).rounded() / 1000, "y": (($0.transform?.y ?? 0) * 1000).rounded() / 1000] as [String: Any] }])
+            default:
+                guard let act = MotionTools.DepthAction(rawValue: word) else { throw fail(MotionTools.DepthAction.allCases.map(\.rawValue)) }
+                let step = (args["step"] as? Double ?? 200).clamped(to: -5000...5000)
+                model.mutate({ MotionTools.depth(targets, action: act, step: step, in: &$0) }, action: "Depth")
+                return json(["clips": model.project.clips.filter { targets.contains($0.id) }.map { ["clip_id": $0.id.uuidString, "is_3d": $0.layer3D?.is3D ?? false, "z": $0.layer3D?.posZ ?? 0] as [String: Any] }])
+            }
         case "remove_track":
             let t = try track(args["track"] as? String ?? "")
             guard !t.locked else { throw MCPToolError("That track is locked.") }
