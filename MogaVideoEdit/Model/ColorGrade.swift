@@ -334,6 +334,35 @@ enum GradeBaker {
 
     private static func plus(_ c: (Double, Double, Double), _ v: Double) -> (Double, Double, Double) { (c.0 + v, c.1 + v, c.2 + v) }
 
+    /// The adjustments and wheels of a grade (not its look) as one recipe.
+    static func userRecipe(_ grade: ColorGrade) -> GradeRecipe {
+        GradeRecipe(exposure: grade.exposure, contrast: grade.contrast, saturation: grade.saturation,
+                    temperature: grade.temperature, tint: grade.tint,
+                    shadows: Self.plus(grade.shadows.offset, ColorGrade.levelOffset(grade.shadowsLevel)),
+                    midtones: Self.plus(grade.midtones.offset, ColorGrade.levelOffset(grade.midtonesLevel)),
+                    highlights: Self.plus(grade.highlights.offset, ColorGrade.levelOffset(grade.highlightsLevel)))
+    }
+    /// One colour through a whole grade (look, then adjustments), the same maths the baked cube holds. Unclamped.
+    /// For measuring (AI Color Match); a pixel loop should build the pieces once with `stepper(for:)`.
+    static func stepper(for grade: ColorGrade?) -> ((Double, Double, Double)) -> (Double, Double, Double) {
+        guard let grade, !grade.off else { return { $0 } }
+        var lookRecipe: GradeRecipe?
+        var lookFile: CubeLUT?
+        if let look = grade.look {
+            lookRecipe = BuiltInLook.named(look)
+            if lookRecipe == nil { lookFile = cubeFile(look) }
+        }
+        let user = userRecipe(grade)
+        let mix = min(1, max(0, grade.lookIntensity))
+        return { c in
+            var c = c
+            if mix > 0, lookRecipe != nil || lookFile != nil {
+                let looked = lookRecipe?.apply(c) ?? lookFile!.sample(c)
+                c = (c.0 + (looked.0 - c.0) * mix, c.1 + (looked.1 - c.1) * mix, c.2 + (looked.2 - c.2) * mix)
+            }
+            return user.apply(c)
+        }
+    }
     /// RGBA float data for CIColorCube, or nil when the grade changes nothing.
     static func cube(for grade: ColorGrade?) -> Data? {
         guard let grade, !grade.isNeutral, !grade.off else { return nil }
@@ -345,11 +374,7 @@ enum GradeBaker {
             lookRecipe = BuiltInLook.named(look)
             if lookRecipe == nil { lookFile = cubeFile(look) }
         }
-        let user = GradeRecipe(exposure: grade.exposure, contrast: grade.contrast, saturation: grade.saturation,
-                               temperature: grade.temperature, tint: grade.tint,
-                               shadows: Self.plus(grade.shadows.offset, ColorGrade.levelOffset(grade.shadowsLevel)),
-                               midtones: Self.plus(grade.midtones.offset, ColorGrade.levelOffset(grade.midtonesLevel)),
-                               highlights: Self.plus(grade.highlights.offset, ColorGrade.levelOffset(grade.highlightsLevel)))
+        let user = Self.userRecipe(grade)
         let mix = min(1, max(0, grade.lookIntensity))
         let n = dimension
         var data = [Float](repeating: 1, count: n * n * n * 4)

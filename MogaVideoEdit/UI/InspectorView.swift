@@ -2423,6 +2423,33 @@ struct InspectorView: View {
                          }
                      },
                      trailing: animDiamondOrNil(for: clips, key: "color.tint", currentValue: cTnt))
+            // MOGA: AI Color Match: the grade that makes these clips look like another clip or a picture.
+            HStack(spacing: 8) {
+                Image(systemName: "wand.and.stars").font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textDim)
+                    .frame(width: 18)
+                Text("Match")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 52, alignment: .leading)
+                MenuField(label: "AI Color Match", height: 26) {
+                    let others = model.project.clips
+                        .filter { ($0.kind == .video || $0.kind == .image) && !ids.contains($0.id) }
+                        .sorted { $0.start < $1.start }
+                        .prefix(40)
+                    if others.isEmpty { Text("No other clip to match") }
+                    ForEach(Array(others)) { other in
+                        Button("\(model.project.name(of: other))  ·  \(String(format: "%.1f", other.start))s") {
+                            runColorMatch(Array(ids), to: .clip(other.id, at: nil))
+                        }
+                    }
+                    Divider()
+                    Button("Picture…") {
+                        if let url = chooseReferencePicture() { runColorMatch(Array(ids), to: .file(url)) }
+                    }
+                }
+            }
+            .frame(height: 28)
             HStack(spacing: 8) {
                 Image(systemName: "camera.filters").font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Theme.textDim)
@@ -2452,6 +2479,19 @@ struct InspectorView: View {
         }
     }
 
+    private func runColorMatch(_ ids: [UUID], to reference: ColorMatch.Reference) {
+        Task { @MainActor in
+            do { _ = try await model.colorMatch(ids, to: reference) }
+            catch { model.importError = error.localizedDescription }
+        }
+    }
+    private func chooseReferencePicture() -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.prompt = "Match"
+        panel.message = "Choose the picture whose colors these clips should match."
+        return panel.runModal() == .OK ? panel.url : nil
+    }
     private func chooseCube() -> String? {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]

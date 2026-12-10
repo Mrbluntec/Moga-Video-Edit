@@ -14,6 +14,12 @@ extension MCPTools {
         func b(_ d: String) -> [String: Any] { ["type": "boolean", "description": d] }
         func a(_ d: String) -> [String: Any] { ["type": "array", "items": ["type": "string"], "description": d] }
         return [
+            t("color_match", "AI Color Match", "Sets the Color of video and photo clips (exposure, contrast, saturation, temperature, tint and the shadows/midtones/highlights wheels) so they look like a reference: another clip, a library item or a picture file. Measured on a frame of each, on this machine. One undo step. Give one of reference_clip_id, reference_asset_id or reference_path.",
+              ["clip_ids": a("The clips to change."), "reference_clip_id": s("A timeline clip to look like, as it shows now (its grade included)."),
+               "reference_asset_id": s("A library item to look like."), "reference_path": s("A picture file to look like."),
+               "reference_time": n("Which frame of the reference: timeline seconds for a clip, seconds into the file for a library item (default: the middle)."),
+               "strength": n("0...1, how far to go (default 1)."),
+               "sliders": b("true: only set the Color sliders and wheels (editable, but a rougher match). Default false: remap the clip's colors tone by tone to the reference's, stored as a look (.cube) that replaces the clip's look.")], required: ["clip_ids"]),
             t("remove_track", "Remove track", "Removes a track and the clips on it (undo brings them back). The last video or audio track stays.",
               ["track": s("V1, V2… or A1, A2…")], required: ["track"]),
             t("even_out_levels", "Even out audio levels", "Sets each audio clip's gain so they all play at the same typical level (-20 dB), measured from the waveform.",
@@ -79,6 +85,38 @@ extension MCPTools {
 
         model.commitLive()
         switch name {
+        case "color_match":
+            let targets = try ids("clip_ids")
+            guard !targets.isEmpty else { throw MCPToolError("clip_ids is needed.") }
+            try clips(targets)
+            let at = args["reference_time"] as? Double
+            let reference: ColorMatch.Reference
+            if let s = args["reference_clip_id"] as? String {
+                guard let id = UUID(uuidString: s), let c = p.clip(id) else { throw MCPToolError("No clip with id \(s).") }
+                guard c.kind == .video || c.kind == .image else { throw MCPToolError("\(p.name(of: c)) has no picture to match.") }
+                reference = .clip(id, at: at)
+            } else if let s = args["reference_asset_id"] as? String {
+                guard let id = UUID(uuidString: s), p.asset(id) != nil else { throw MCPToolError("No library item with id \(s).") }
+                reference = .asset(id, at: at)
+            } else if let path = args["reference_path"] as? String {
+                let full = (path as NSString).expandingTildeInPath
+                guard FileManager.default.fileExists(atPath: full) else { throw MCPToolError("No file at \(full).") }
+                reference = .file(URL(fileURLWithPath: full))
+            } else {
+                throw MCPToolError("Give reference_clip_id, reference_asset_id or reference_path.")
+            }
+            let strength = (args["strength"] as? Double ?? 1).clamped(to: 0...1)
+            let done: [EditorModel.ColorMatchOutcome]
+            do { done = try await model.colorMatch(Array(targets), to: reference, strength: strength, sliders: args["sliders"] as? Bool ?? false) }
+            catch { throw MCPToolError(error.localizedDescription) }
+            func r(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+            return json(["matched": done.map { o -> [String: Any] in
+                ["clip_id": o.clip.uuidString, "look": o.grade.look ?? "none", "exposure": r(o.grade.exposure), "contrast": r(o.grade.contrast), "saturation": r(o.grade.saturation),
+                 "temperature": r(o.grade.temperature), "tint": r(o.grade.tint),
+                 "shadows": [r(o.grade.shadows.x), r(o.grade.shadows.y)], "midtones": [r(o.grade.midtones.x), r(o.grade.midtones.y)],
+                 "highlights": [r(o.grade.highlights.x), r(o.grade.highlights.y)],
+                 "difference_before": r(o.before), "difference_after": r(o.after)]
+            }])
         case "remove_track":
             let t = try track(args["track"] as? String ?? "")
             guard !t.locked else { throw MCPToolError("That track is locked.") }
