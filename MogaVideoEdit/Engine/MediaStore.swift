@@ -3,8 +3,11 @@ import AppKit
 import UniformTypeIdentifiers
 import ImageIO
 import Accelerate
+import os
 
 /// Loaded AVFoundation objects for one imported file.
+private let log = Logger(subsystem: "com.moga.VideoEdit", category: "media")
+
 final class MediaRuntime: @unchecked Sendable {
     let asset: AVURLAsset
     var videoTrack: AVAssetTrack?
@@ -195,6 +198,55 @@ final class MediaStore: ObservableObject {
         for a in assets where isOffline(a) { opening.insert(a.id) }
     }
 
+    /// True while a file the timeline uses is still being probed. Composing then would leave that clip out
+    /// (the builder skips sources it can't open yet), which reads as black or as a missing track.
+    func isLoadingMedia(in project: Project) -> Bool {
+        let ids = Set(project.clips.compactMap(\.assetID))
+        return !opening.isDisjoint(with: ids)
+    }
+
+    /// The files as the project holds them, for exporting: editing reads the proxy, but an export made
+    /// from a 640-px proxy is that proxy's picture stretched to the sequence's size, not the footage.
+    private var originals: [UUID: MediaRuntime] = [:]
+    private var originalsTried = Set<UUID>()
+
+    func needsOriginals(_ project: Project) -> Bool {
+        project.assets.contains {
+            $0.kind == .video && useProxies && $0.proxyPath != nil
+                && originals[$0.id] == nil && !originalsTried.contains($0.id)
+        }
+    }
+
+    /// Reads the original files' tracks (not their proxies) before an export composes them.
+    func prepareOriginals(for project: Project) async {
+        let wanted = project.assets.filter {
+            $0.kind == .video && useProxies && $0.proxyPath != nil
+                && originals[$0.id] == nil && !originalsTried.contains($0.id)
+                && FileManager.default.fileExists(atPath: $0.url.path)
+        }
+        guard !wanted.isEmpty else { return }
+        for a in wanted { originalsTried.insert(a.id) }
+        log.notice("Export reads \(wanted.count, privacy: .public) original file(s) instead of their proxies")
+        let concurrency = 3
+        await withTaskGroup(of: (UUID, MediaRuntime?).self) { group in
+            var next = 0
+            func enqueue(_ a: MediaAsset) {
+                group.addTask {
+                    guard let (rt, _) = await Self.probe(a.url) else { return (a.id, nil) }
+                    return (a.id, rt)
+                }
+            }
+            while next < min(concurrency, wanted.count) { enqueue(wanted[next]); next += 1 }
+            for await (id, rt) in group {
+                if let rt { originals[id] = rt }
+                if next < wanted.count { enqueue(wanted[next]); next += 1 }
+            }
+        }
+    }
+
+    /// What an export composes: the original file, or what's loaded if it couldn't be read.
+    func exportRuntime(_ id: UUID) -> MediaRuntime? { originals[id] ?? runtimes[id] }
+
     /// Whether to show a file as missing: not loaded, and not still loading.
     func looksOffline(_ asset: MediaAsset) -> Bool {
         isOffline(asset) && !opening.contains(asset.id)
@@ -209,6 +261,9 @@ final class MediaStore: ObservableObject {
     func restore(_ assets: [MediaAsset]) async -> [UUID: String] {
         var reconverted: [UUID: String] = [:]
         expect(assets)
+        // Qué fichero se lee para editar cada medio: el proxy o el original. Sin esto no hay forma de
+        // saber si la vista previa sufre por el disco o por otra cosa.
+        log.notice("Restore \(assets.filter { $0.kind == .video }.count, privacy: .public) video, proxies \(self.useProxies, privacy: .public): \(assets.filter { $0.kind == .video && self.useProxies && $0.proxyPath == nil }.map(\.name).joined(separator: ", "), privacy: .public)")
         var pending: [MediaAsset] = []
         for a in assets where runtimes[a.id] == nil {
             if a.kind == .image { loadStill(a) }
@@ -966,6 +1021,24 @@ enum FFmpeg {
             .appendingPathComponent("MogaVideoEdit/Proxies", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// El proxy que ya está en disco para este medio aunque el proyecto no lo traiga apuntado: se
+    /// nombran por la huella del original (ruta, tamaño, fecha y si tiene alfa), así que tras reiniciar
+    /// la app o abrir el proyecto en otro equipo siguen sirviendo sin volver a hacerlos.
+    static func rememberedProxy(for asset: MediaAsset) -> URL? {
+        guard asset.kind == .video else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: asset.path)
+        guard let size = attrs?[.size] as? Int, size > 0 else { return nil }
+        let base = (asset.path as NSString).lastPathComponent as NSString
+        for alpha in [true, false] {
+            let stamp = "\(asset.path)|\(size)|\(attrs?[.modificationDate] ?? Date.distantPast)|\(alpha ? "a" : "o")"
+            var hash: UInt64 = 0xcbf29ce484222325
+            for byte in stamp.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+            let out = proxyDir.appendingPathComponent(base.deletingPathExtension + "-" + String(hash, radix: 36) + ".mov")
+            if FileManager.default.fileExists(atPath: out.path) { return out }
+        }
+        return nil
     }
 
     /// MOGA: el proxy: una copia mas pequena del fichero, para editar sin que el disco sufra. Se

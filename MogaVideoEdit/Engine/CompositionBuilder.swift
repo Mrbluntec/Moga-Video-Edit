@@ -80,7 +80,9 @@ enum CompositionBuilder {
     static func build(project: Project, media: MediaStore, renderSize: CGSize,
                       includeVideo: Bool = true, includeAudio: Bool = true, reframe: CGPoint? = nil,
                       keepAllTracks: Bool = false, upscale: Bool = false, transparentBackground: Bool = false,
-                      preview: Bool = false) -> BuiltTimeline? {
+                      preview: Bool = false, exporting: Bool = false) -> BuiltTimeline? {
+        // An export composes the original files; the editor reads the proxies while they're on.
+        let runtime: (UUID) -> MediaRuntime? = exporting ? media.exportRuntime : { media.runtimes[$0] }
         // The sequence is laid out on `canvas`, then `offset` picks the output's window from it.
         var canvas = renderSize
         var offset = CGPoint.zero
@@ -163,28 +165,28 @@ enum CompositionBuilder {
                     switch clip.kind {
                     case .video where clip.playsBackwards:
                         // Read backwards from the file as it plays; no composition track needed.
-                        guard let id = clip.assetID, let rt = media.runtimes[id],
+                        guard let id = clip.assetID, let rt = runtime(id),
                               let frames = hdr && rt.sourceColor.isHDR ? rt.hdrFrames : rt.reverseFrames,
                               let asset = project.asset(id) else { continue }
                         let length = asset.duration
                         var shown = clip
                         shown.start -= plan.leadIn
                         shown.sourceStart = clip.sourceTime(at: shown.start)
-                        hash(shown, media: media, into: &hasher)
+                        hash(shown, media: media, exporting: exporting, into: &hasher)
                         let limit = Int(max(canvas.width, canvas.height).rounded())
                         let fills = !rt.hasAlpha && asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
                                                   cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
                                                   fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
-                    case .video where clip.assetID.flatMap { media.runtimes[$0] }.map { hdr ? !$0.sourceColor.isHDR : !$0.sourceColor.isStandard } == true:
+                    case .video where clip.assetID.flatMap { runtime($0) }.map { hdr ? !$0.sourceColor.isHDR : !$0.sourceColor.isStandard } == true:
                         // Read from the file as it plays, so the compositor gets the file's own pixels; no composition
                         // track needed. An SDR project: HDR and Log. An HDR project: SDR and Log.
-                        guard let id = clip.assetID, let rt = media.runtimes[id], let frames = rt.reverseFrames else { continue }
+                        guard let id = clip.assetID, let rt = runtime(id), let frames = rt.reverseFrames else { continue }
                         var shown = clip
                         shown.start -= plan.leadIn
                         if !clip.isFreeze { shown.sourceStart = clip.sourceTime(at: shown.start) }
-                        hash(shown, media: media, into: &hasher)
+                        hash(shown, media: media, exporting: exporting, into: &hasher)
                         let limit = Int(max(canvas.width, canvas.height).rounded())
                         let asset = project.asset(id)
                         let fills = !rt.hasAlpha && (asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false)
@@ -193,7 +195,7 @@ enum CompositionBuilder {
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
                     case .video:
-                        guard let id = clip.assetID, let rt = media.runtimes[id], let src = rt.videoTrack else { continue }
+                        guard let id = clip.assetID, let rt = runtime(id), let src = rt.videoTrack else { continue }
                         let lane = index % 2
                         if compTracks[lane] == nil {
                             compTracks[lane] = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
@@ -205,7 +207,7 @@ enum CompositionBuilder {
                         if !clip.isFreeze { shown.sourceStart = clip.sourceTime(at: shown.start) }
                         shown.duration += plan.leadIn + plan.tailOut
                         guard let ct = compTracks[lane], insert(shown, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
-                        hash(shown, media: media, into: &hasher)
+                        hash(shown, media: media, exporting: exporting, into: &hasher)
                         let asset = project.asset(id)
                         let fills = !rt.hasAlpha && (asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false)
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
@@ -230,7 +232,8 @@ enum CompositionBuilder {
                         if let pid = clip.precompID, let sub = project.composition(pid),
                            let subInst = Self.buildPrecompInstruction(sub, parentClip: clip, rootProject: project, media: media,
                                                                       comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
-                                                                      requiredTracks: &requiredTracks, hasher: &hasher, depth: 1, preview: preview) {
+                                                                      requiredTracks: &requiredTracks, hasher: &hasher, depth: 1, preview: preview,
+                                                                      exporting: exporting) {
                             layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(subInst),
                                                       cube: GradeBaker.cube(for: clip.grade), plan: plan,
                                                       fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
@@ -291,7 +294,7 @@ enum CompositionBuilder {
                 let duckLow = dbToLinear(track.duckDB)
                 for clip in clips {
                     guard clip.speedRange.hi <= 32, clip.speedRange.lo >= 1.0 / 32,
-                          let id = clip.assetID, let rt = media.runtimes[id], var src = rt.audioTrack else { continue }
+                          let id = clip.assetID, let rt = runtime(id), var src = rt.audioTrack else { continue }
                     var clip = clip
                     var sourceRange = rt.audioRange
                     if clip.playsBackwards {
@@ -324,7 +327,7 @@ enum CompositionBuilder {
                             hasher.combine(-3)
                         }
                     }
-                    hash(clip, media: media, into: &hasher)
+                    hash(clip, media: media, exporting: exporting, into: &hasher)
                     hasher.combine(x)
                     let gain = Float(trackGain * dbToLinear(clip.gainDB))
                     let spans = duckSpans ?? []
@@ -578,7 +581,8 @@ enum CompositionBuilder {
     private static func buildPrecompInstruction(
         _ sub: Composition, parentClip: Clip, rootProject: Project, media: MediaStore,
         comp: AVMutableComposition, canvas: CGSize, frame: CGRect, hdr: Bool, upscale: Bool,
-        requiredTracks: inout [CMPersistentTrackID], hasher: inout Hasher, depth: Int, preview: Bool
+        requiredTracks: inout [CMPersistentTrackID], hasher: inout Hasher, depth: Int, preview: Bool,
+        exporting: Bool
     ) -> TimelineInstruction? {
         guard depth <= 4 else { return nil }
         hasher.combine(sub.id)
@@ -615,14 +619,14 @@ enum CompositionBuilder {
                 let plan = TransitionPlan()
                 switch clip.kind {
                 case .video:
-                    guard let id = clip.assetID, let rt = media.runtimes[id], let src = rt.videoTrack else { continue }
+                    guard let id = clip.assetID, let rt = exporting ? media.exportRuntime(id) : media.runtimes[id], let src = rt.videoTrack else { continue }
                     let lane = idx % 2
                     if compTracks[lane] == nil {
                         compTracks[lane] = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
                         if let ct = compTracks[lane] { requiredTracks.append(ct.trackID) }
                     }
                     guard let ct = compTracks[lane], insert(clip, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
-                    hash(clip, media: media, into: &hasher)
+                    hash(clip, media: media, exporting: exporting, into: &hasher)
                     subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation),
                                                  cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
                                                  scrub: nil, fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
@@ -647,7 +651,8 @@ enum CompositionBuilder {
                        let nested = rootProject.composition(nestedID),
                        let nestedInst = buildPrecompInstruction(nested, parentClip: clip, rootProject: rootProject, media: media,
                                                                 comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
-                                                                requiredTracks: &requiredTracks, hasher: &hasher, depth: depth + 1, preview: preview) {
+                                                                requiredTracks: &requiredTracks, hasher: &hasher, depth: depth + 1, preview: preview,
+                                                                exporting: exporting) {
                         subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(nestedInst),
                                                      cube: GradeBaker.cube(for: clip.grade), plan: plan,
                                                      fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
@@ -692,11 +697,11 @@ enum CompositionBuilder {
         )
     }
 
-    @MainActor private static func hash(_ clip: Clip, media: MediaStore, into hasher: inout Hasher) {
+    @MainActor private static func hash(_ clip: Clip, media: MediaStore, exporting: Bool, into hasher: inout Hasher) {
         hasher.combine(clip.assetID)
         // The file the item has open: reloaded from disk (a rotated copy saved over it), it's a new one, so the
         // player builds afresh instead of keeping what it made from the old file.
-        if let id = clip.assetID, let rt = media.runtimes[id] { hasher.combine(ObjectIdentifier(rt)) }
+        if let id = clip.assetID, let rt = exporting ? media.exportRuntime(id) : media.runtimes[id] { hasher.combine(ObjectIdentifier(rt)) }
         hasher.combine(clip.start)
         hasher.combine(clip.duration)
         hasher.combine(clip.sourceStart)

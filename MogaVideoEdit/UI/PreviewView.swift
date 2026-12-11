@@ -139,6 +139,13 @@ struct PreviewView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 16)
+            // El disco no da para reproducir en tiempo real: se dice, y se ofrecen los proxies.
+            .overlay(alignment: .bottomLeading) {
+                if let slow = model.previewShortfall {
+                    PreviewShortfallBanner(model: model, load: slow)
+                        .padding(14)
+                }
+            }
 
             // The bar takes the whole space under the picture, so its controls sit in the middle of it.
             TransportBar(model: model, clock: model.clock, meters: model.meters, zoom: $zoom)
@@ -1803,5 +1810,55 @@ private struct PlayButton: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .help("Play / Pause (Space)")
+    }
+}
+
+/// El disco de los medios no da lo que la vista previa pide: se dice con números y se ofrece la cura
+/// (proxies), en vez de dejar al montador mirando una imagen quieta.
+struct PreviewShortfallBanner: View {
+    @ObservedObject var model: EditorModel
+    let load: PreviewLoad.Result
+    @State private var working = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 12, weight: .semibold))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Playback can't keep up with this disk")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(String(format: "The edit asks %.0f MB/s; %@ gives %.0f MB/s. Proxies let it play in real time.",
+                            load.required, load.volume, load.available))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            if working {
+                ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 16, height: 16)
+            } else {
+                Button("Make Proxies") {
+                    working = true
+                    Task {
+                        await model.makeProxies()
+                        working = false
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color(hex: 0x22D3EE))
+            }
+            Button {
+                model.previewShortfall = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color(hex: 0x22D3EE).opacity(0.4), lineWidth: 1))
     }
 }

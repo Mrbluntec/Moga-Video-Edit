@@ -166,7 +166,7 @@ enum MCPTools {
 
         switch name {
         case "get_project":
-            return json(projectJSON(p, title: model.title, playhead: draft?.playhead ?? model.playhead))
+            return json(projectJSON(p, title: model.title, playhead: draft?.playhead ?? model.playhead, useProxies: model.media.useProxies))
 
         case "list_media":
             // Labels most of the library shares ("structure", "people" in a vlog) don't tell clips apart: left out.
@@ -700,7 +700,7 @@ enum MCPTools {
             MagicShow.start(model: model, fromMouse: false)
             try? await Task.sleep(nanoseconds: 100_000_000)
             while MagicShow.isRunning || MagicState.shared.busy { try? await Task.sleep(nanoseconds: 100_000_000) }
-            return json(projectJSON(model.project, title: model.title, playhead: model.playhead))
+            return json(projectJSON(model.project, title: model.title, playhead: model.playhead, useProxies: model.media.useProxies))
 
         case "save_project":
             try notInMagic()
@@ -1063,7 +1063,14 @@ enum MCPTools {
         }
     }
 
-    private static func projectJSON(_ p: Project, title: String, playhead: Double) -> [String: Any] {
+    /// Lo que la vista previa pide al disco y lo que el disco da: el mismo veredicto que muestra el visor.
+    private static func previewJSON(_ p: Project, useProxies: Bool) -> Any {
+        guard let r = PreviewLoad.measure(p, useProxies: useProxies) else { return NSNull() }
+        return ["required_mbps": (r.required * 10).rounded() / 10, "available_mbps": (r.available * 10).rounded() / 10,
+                "volume": r.volume, "slow": r.slow, "summary": r.summary] as [String: Any]
+    }
+
+    private static func projectJSON(_ p: Project, title: String, playhead: Double, useProxies: Bool) -> [String: Any] {
         let tracks = p.videoTracks.enumerated().reversed().map { i, t in
             ["name": "V\(i + 1)", "kind": "video", "hidden": t.hidden, "locked": t.locked] as [String: Any]
         } + p.audioTracks.enumerated().map { i, t in
@@ -1078,6 +1085,7 @@ enum MCPTools {
             "sequence": ["width": p.width, "height": p.height, "fps": p.fps, "hdr": p.isHDR, "duration": round3(p.duration),
                          "motion_blur": motionBlurJSON(p.motionBlur ?? MotionBlur(enabled: false))],
             "playhead": round3(playhead),
+            "preview": previewJSON(p, useProxies: useProxies),
             "tracks": tracks,
             "clips": clips,
             "markers": p.markerList.map { ["id": $0.id.uuidString, "time": round3($0.time), "name": $0.name, "color": $0.tint.rawValue] },
@@ -1550,6 +1558,9 @@ extension MCPTools {
                 }
             }
             if let alpha = args["alpha"] as? Bool { s.includeAlpha = alpha }
+            if args["alpha"] as? Bool == true, !s.exportsAlpha {
+                throw MCPToolError("\(s.format.rawValue) with \(s.codec.rawValue) can't store an alpha channel; the transparent areas would come out black. Use mov with prores4444, prores4444xq, hevc_alpha, cineform, utvideo or ffv1; webm with vp9; gif; apng; png_sequence; or exr_sequence.")
+            }
             if (args["quality"] as? String) == "web" { s.quality = .web }
             if let a = args["include_audio"] as? Bool { s.includeAudio = a }
             if let l = double(args["loudness"]) {
@@ -1583,7 +1594,7 @@ extension MCPTools {
             model.exports.add(project: q, media: model.media, settings: s, url: url)
             let size = s.renderSize(for: s.output(q))
             var out: [String: Any] = ["file": url.path, "size": s.format.isAudioOnly ? "audio" : "\(Int(size.width))×\(Int(size.height))",
-                                      "status": "started"]
+                                      "status": "started", "alpha": s.exportsAlpha]
             if args["wait"] as? Bool == true {
                 let started = Date()
                 while Date().timeIntervalSince(started) < 240 {

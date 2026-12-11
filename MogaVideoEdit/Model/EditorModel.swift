@@ -359,6 +359,9 @@ final class EditorModel: ObservableObject {
     @Published private(set) var viewerOnly = false
     @Published private(set) var importCount = 0
     @Published var importError: String?
+    /// El disco de los medios no da lo que el montaje pide para la vista previa: se avisa en el visor y
+    /// se ofrecen los proxies, en vez de dejar la imagen quieta sin decir por qué.
+    @Published var previewShortfall: PreviewLoad.Result?
 
     let view = TimelineViewState()
     let clock = Clock()
@@ -3526,6 +3529,10 @@ final class EditorModel: ObservableObject {
         var p = p
         for i in p.assets.indices where p.assets[i].bookmark == nil { p.assets[i].bookmark = Bookmark.make(p.assets[i].path) }
         for i in (p.folders ?? []).indices where p.folders![i].bookmark == nil { p.folders![i].bookmark = Bookmark.make(p.folders![i].path) }
+        // Proxies hechos en una sesión anterior: el proyecto puede no tenerlos apuntados y siguen sirviendo.
+        for i in p.assets.indices where p.assets[i].proxyPath == nil {
+            if let proxy = FFmpeg.rememberedProxy(for: p.assets[i]) { p.assets[i].proxyPath = proxy.path }
+        }
         project = p
         fileURL = url
         isDirty = false
@@ -3543,6 +3550,7 @@ final class EditorModel: ObservableObject {
             // Copies held for an unsaved project that's been left behind.
             if !CommandLine.arguments.contains("--selftest") { self.clearUnusedHeldMedia() }
             if offerLocate, !self.missingAssets.isEmpty { self.offerToLocateMissing() }
+            self.checkPreviewLoad()
         }
     }
 
@@ -3642,7 +3650,31 @@ final class EditorModel: ObservableObject {
             media.forget(a.id)
         }
         await media.restore(project.assets.filter { ids.contains($0.id) })
+        checkPreviewLoad()
         return hechos
+    }
+
+    private var previewCheck = 0
+
+    /// ¿Llega el disco de los medios para la vista previa? Se mide fuera del hilo principal (leer 16 MB
+    /// lleva medio segundo) y sólo se avisa si de verdad no llega.
+    func checkPreviewLoad() {
+        previewCheck += 1
+        let token = previewCheck
+        let required = PreviewLoad.required(project, useProxies: media.useProxies)
+        guard required > 12, let file = PreviewLoad.heaviest(project, useProxies: media.useProxies) else {
+            previewShortfall = nil
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            let speed = PreviewLoad.volumeSpeed(file)
+            DispatchQueue.main.async {
+                guard token == self.previewCheck else { return }
+                let volume = speed.volume == "/" ? "Macintosh HD" : (speed.volume as NSString).lastPathComponent
+                let result = PreviewLoad.Result(required: required, available: speed.mbps, volume: volume)
+                self.previewShortfall = result.slow ? result : nil
+            }
+        }
     }
 
     func reloadMedia(_ ids: Set<UUID>) async {

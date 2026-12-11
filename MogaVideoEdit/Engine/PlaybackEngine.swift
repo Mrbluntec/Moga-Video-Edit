@@ -51,7 +51,7 @@ final class PlaybackEngine {
         p.automaticallyWaitsToMinimizeStalling = false
         p.actionAtItemEnd = .pause
         p.isMuted = true
-        if let clock = audio.clock { p.sourceClock = clock }
+        if ProcessInfo.processInfo.environment["MOGA_NO_CLOCK"] != "1", let clock = audio.clock { p.sourceClock = clock }
     }
 
     var isPlaying: Bool { player.rate != 0 }
@@ -168,6 +168,14 @@ final class PlaybackEngine {
             return
         }
         videoKey = newVideoKey
+        let vtracks = built.composition.tracks(withMediaType: .video)
+        let spans = vtracks.map { t -> String in
+            let s = t.timeRange.start.seconds, e = t.timeRange.end.seconds
+            return s.isFinite && e.isFinite ? "\(Int(s * 1000))…\(Int(e * 1000))" : "?"
+        }.joined(separator: " ")
+        let at0 = built.videoComposition.instructions.first { $0.timeRange.containsTime(.zero) }
+        let ids = (at0?.requiredSourceTrackIDs ?? []).map { ($0 as? NSNumber)?.intValue ?? -1 }.sorted()
+        Self.log.notice("Composition: \(vtracks.count) video tracks [\(spans, privacy: .public)] \(built.videoComposition.instructions.count) instructions, at 0 ids \(ids, privacy: .public) of \(vtracks.map { Int($0.trackID) }.sorted(), privacy: .public)")
         duration = built.duration
         instruction = built.scrubInstruction
         renderSize = built.videoComposition.renderSize
@@ -195,12 +203,13 @@ final class PlaybackEngine {
         }
 
         let item = AVPlayerItem(asset: built.composition)
-        item.videoComposition = built.videoComposition
+        if ProcessInfo.processInfo.environment["MOGA_NO_VC"] != "1" { item.videoComposition = built.videoComposition }
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: frameFormat,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ])
         item.add(output)
+        output.requestNotificationOfMediaDataChange(withAdvanceInterval: 0.1)
         if let span = loopSpan { item.forwardPlaybackEndTime = CompositionBuilder.time(span.end) }
         // Playing: the new edit takes over in step with the playhead, with no pause.
         if isPlaying, handOff(item, output: output, signature: built.signature) { return }
@@ -350,6 +359,7 @@ final class PlaybackEngine {
     /// Como «Cache Frames When Idle» de After Effects: en reposo, va componiendo desde el cabezal los cuadros
     /// que faltan. El generador usa el mismo compositor, que es quien los guarda.
     func fillCacheWhenIdle() {
+        if ProcessInfo.processInfo.environment["MOGA_NO_FILL"] == "1" { return }
         cacheTask?.cancel()
         guard let cache = frameCache, let source = cacheSource else { return }
         cacheTask = Task { [weak self] in
@@ -373,6 +383,7 @@ final class PlaybackEngine {
     }
 
     func play() {
+        Self.log.notice("Play: status \(self.player.currentItem?.status.rawValue ?? -1) rate \(self.player.rate) tcs \(self.player.timeControlStatus.rawValue) waiting \(self.player.reasonForWaitingToPlay?.rawValue ?? "-", privacy: .public) seeks \(self.player.currentItem?.seekableTimeRanges.count ?? -1) seeking \(self.isSeeking) at \(self.player.currentTime().seconds, format: .fixed(precision: 3))")
         cacheTask?.cancel()
         guard player.currentItem != nil else { return }
         endScrubFrames()
@@ -390,7 +401,11 @@ final class PlaybackEngine {
         audio.start(at: t, host: host)
         // Passing `.invalid` when the decoder is already parked at `t` avoids an internal re-seek/preroll on large long-GOP files.
         let parked = raw.isFinite && abs(raw - targetTime) <= 1.2 / max(fps, 1)
-        player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+        if ProcessInfo.processInfo.environment["MOGA_SETRATE"] == "1" {
+            player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+        } else {
+            player.playImmediately(atRate: 1)
+        }
     }
 
     func pause() {
@@ -773,6 +788,7 @@ final class PlaybackEngine {
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
             ])
             item.add(output)
+            output.requestNotificationOfMediaDataChange(withAdvanceInterval: 0.1)
             spare.replaceCurrentItem(with: item)
             spareOutput = output
             spareSignature = signature
@@ -842,7 +858,13 @@ final class PlaybackEngine {
         }
         guard let output = videoOutput else { return nil }
         if let frame = take(from: output) {
-            lastTaken = CACurrentMediaTime()
+            let now = CACurrentMediaTime()
+            if lastTaken > 0, now - lastTaken > 0.5 {
+                let gap = Int((now - lastTaken) * 1000)
+                Self.log.notice("Picture resumed after \(gap) ms (playhead \(self.currentTime, format: .fixed(precision: 3)), rate \(self.player.rate)) [\(CompositorStats.shared.summary, privacy: .public)]")
+            }
+            lastTaken = now
+            countPicture()
             retire()
             return frame
         }
@@ -869,6 +891,7 @@ final class PlaybackEngine {
     /// there is asked for again, so it's a moment's hitch rather than a picture that stays stuck. Noted in the
     /// system log (Console, "playback"), so a hitch can be told apart from something else.
     private func healIfStuck() {
+        if ProcessInfo.processInfo.environment["MOGA_NO_HEAL"] == "1" { return }
         guard !stillShowing, scrubReady == nil, !isSeeking, !handingOff, let item = player.currentItem,
               item.status == .readyToPlay, let old = videoOutput else { return }
         let now = CACurrentMediaTime()
@@ -882,27 +905,54 @@ final class PlaybackEngine {
         guard stuck else { return }
         lastHeal = now
         let wait = Int((now - lastTaken) * 1000), at = isPlaying ? currentTime : targetTime, shown = shownTime
-        Self.log.notice("Viewer stalled \(wait) ms (picture \(shown, format: .fixed(precision: 3)), playhead \(at, format: .fixed(precision: 3))): fresh frame output")
+        let asked = old.itemTime(forHostTime: now).seconds
+        let tcs = player.timeControlStatus.rawValue
+        let why = player.reasonForWaitingToPlay?.rawValue ?? "-"
+        Self.log.notice("Viewer stalled \(wait) ms (picture \(shown, format: .fixed(precision: 3)), playhead \(at, format: .fixed(precision: 3)), asked \(asked, format: .fixed(precision: 3)), clock \(self.player.sourceClock != nil)): fresh frame output [\(CompositorStats.shared.summary, privacy: .public)] rate \(self.player.rate) tcs \(tcs) waiting \(why, privacy: .public) keepUp \(item.isPlaybackLikelyToKeepUp) bufEmpty \(item.isPlaybackBufferEmpty) status \(item.status.rawValue) vc \(item.videoComposition != nil) instructions \(item.videoComposition?.instructions.count ?? 0) polls \(self.polls) empty \(self.emptyPolls) refused \(self.refused) offered \(self.lastOffered, format: .fixed(precision: 3))")
         let fresh = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: frameFormat,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ])
         item.remove(old)
         item.add(fresh)
+        fresh.requestNotificationOfMediaDataChange(withAdvanceInterval: 0.1)
         videoOutput = fresh
         // Paused: the frame where it is, asked for again.
         if !isPlaying { refresh(at: targetTime) }
     }
 
+    /// Pictures shown per second while playing, in the system log once a second: how playback actually runs.
+    private var fpsFrom = 0.0
+    private var fpsCount = 0
+    private func countPicture() {
+        guard isPlaying else { fpsFrom = 0; fpsCount = 0; return }
+        let now = CACurrentMediaTime()
+        if fpsFrom == 0 { fpsFrom = now; fpsCount = 0 }
+        fpsCount += 1
+        let span = now - fpsFrom
+        guard span >= 1 else { return }
+        Self.log.notice("Pictures \(Double(self.fpsCount) / span, format: .fixed(precision: 1)) fps (playhead \(self.currentTime, format: .fixed(precision: 3)), project \(self.fps, format: .fixed(precision: 1))) [\(CompositorStats.shared.summary, privacy: .public)]")
+        fpsFrom = now
+        fpsCount = 0
+    }
+
+    /// Polls, empty polls and frames refused for being off the playhead — told apart in the stall log.
+    private var polls = 0
+    private var emptyPolls = 0
+    private var refused = 0
+    private var lastOffered = Double.nan
+
     /// The newest frame from `output` for now, if there's one not yet shown.
     private func take(from output: AVPlayerItemVideoOutput, display: Bool = true) -> CVPixelBuffer? {
+        polls += 1
         let t = output.itemTime(forHostTime: CACurrentMediaTime())
-        guard output.hasNewPixelBuffer(forItemTime: t) else { return nil }
+        guard output.hasNewPixelBuffer(forItemTime: t) else { emptyPolls += 1; return nil }
         var shown = CMTime.zero
         let frame = output.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: &shown)
+        if shown.isNumeric { lastOffered = shown.seconds }
         // Playing, a frame from somewhere else (a player just handed an edit drew one elsewhere before it
         // got to the playhead) is never shown: the last frame stays up instead.
-        if isPlaying, frame != nil, shown.isNumeric, t.isNumeric, abs(shown.seconds - t.seconds) > 3 / max(fps, 1) { return nil }
+        if isPlaying, frame != nil, shown.isNumeric, t.isNumeric, abs(shown.seconds - t.seconds) > 3 / max(fps, 1) { refused += 1; return nil }
         // Paused, a frame from anywhere but the playhead (one decoded before a pause, arriving after a jump that
         // already showed the right picture) is dropped too: it would flash the old place for a frame.
         let near = seekingExact ? 2.5 / max(fps, 1) : 0.8

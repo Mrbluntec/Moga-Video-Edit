@@ -341,6 +341,39 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     }
 }
 
+/// Cuenta las peticiones que llegan al compositor y cuánto tardan, para saber desde «Viewer stalled» si el
+/// visor se queda sin cuadros porque el compositor no recibe trabajo o porque lo recibe y tarda.
+final class CompositorStats: @unchecked Sendable {
+    static let shared = CompositorStats()
+    private let lock = NSLock()
+    private var arrived = 0
+    private var finished = 0
+    private var incomplete = 0
+    private var cached = 0
+    private var slowest = 0.0
+    private var lastFinish = 0.0
+
+    func arrive() {
+        lock.lock(); arrived += 1; lock.unlock()
+    }
+
+    func finish(took: Double, complete: Bool, fromCache: Bool) {
+        lock.lock()
+        finished += 1
+        if !complete { incomplete += 1 }
+        if fromCache { cached += 1 }
+        slowest = max(slowest, took)
+        lastFinish = CACurrentMediaTime()
+        lock.unlock()
+    }
+
+    var summary: String {
+        lock.lock(); defer { lock.unlock() }
+        let idle = lastFinish > 0 ? Int((CACurrentMediaTime() - lastFinish) * 1000) : -1
+        return "compositor \(arrived)/\(finished) cached \(cached) incomplete \(incomplete) slowest \(Int(slowest * 1000))ms idle \(idle)ms"
+    }
+}
+
 class TimelineCompositor: NSObject, AVVideoCompositing {
     /// HDR projects: colour-managed, in linear Rec.2020 at half float, so HDR and SDR (at standard white, as
     /// BT.2408 places it) go together and come out as HLG. SDR projects use `context`, untouched.
@@ -407,10 +440,17 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
     }
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+        CompositorStats.shared.arrive()
         lock.lock()
         let gen = generation
         lock.unlock()
         queue.async { [weak self] in
+            let began = CACurrentMediaTime()
+            var complete = true
+            var fromCache = false
+            defer {
+                CompositorStats.shared.finish(took: CACurrentMediaTime() - began, complete: complete, fromCache: fromCache)
+            }
             guard let self else { return }
             self.lock.lock()
             let stale = gen != self.generation
@@ -428,6 +468,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             let cache = Viewport3DState.shared.snapshot().view == .active ? instruction.frameCache : nil
             let index = cache?.index(at: request.compositionTime.seconds) ?? 0
             if let ready = cache?.frame(index) {
+                fromCache = true
                 request.finish(withComposedVideoFrame: ready)
                 return
             }
@@ -435,7 +476,6 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 request.finish(with: NSError(domain: "MogaVideoEdit", code: 1))
                 return
             }
-            var complete = true
             let image = Self.compose(instruction, request: request, complete: &complete)
             let size = request.renderContext.size
             // Un cuadro al que le falta una imagen no se guarda.

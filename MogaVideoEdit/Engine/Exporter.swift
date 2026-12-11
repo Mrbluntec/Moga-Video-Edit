@@ -2,8 +2,11 @@ import Combine
 import AVFoundation
 import AppKit
 import ImageIO
+import os
 import UniformTypeIdentifiers
 import VideoToolbox
+
+private let log = Logger(subsystem: "com.moga.VideoEdit", category: "export")
 
 struct ExportSettings: Equatable {
     enum Format: String, CaseIterable {
@@ -286,6 +289,18 @@ final class Exporter: ObservableObject {
             }
             return
         }
+        if media.needsOriginals(project) {
+            // The editor plays proxies; an export is the footage itself, so its files are read first.
+            state = .running
+            measuringCancelled = false
+            Task {
+                await media.prepareOriginals(for: project)
+                guard !measuringCancelled else { state = .idle; return }
+                state = .idle
+                start(project: project, media: media, settings: settings, url: url)
+            }
+            return
+        }
         if media.needsReversedAudio(project) || media.needsEnhancedAudio(project) {
             // Reversed or enhanced clips' sound is still being made: wait for it first.
             state = .running
@@ -302,7 +317,7 @@ final class Exporter: ObservableObject {
         let wantsAudio = settings.format.isAudioOnly || (settings.format.hasAudioOption && settings.includeAudio)
         if let target = settings.loudness, wantsAudio,
            let mix = CompositionBuilder.build(project: project, media: media, renderSize: CGSize(width: 16, height: 16),
-                                              includeVideo: false, includeAudio: true), mix.hasAudio {
+                                              includeVideo: false, includeAudio: true, exporting: true), mix.hasAudio {
             // As Premiere does: every track turned by the same amount to reach the target, and where that takes
             // peaks over the ceiling, a true-peak limiter on the way out keeps them under it (issue #24). The mix is
             // measured again through the limiter, which takes off a little loudness, and that's made up.
@@ -358,7 +373,7 @@ final class Exporter: ObservableObject {
                                                    includeVideo: !audioOnly, includeAudio: wantsAudio,
                                                    reframe: settings.crops(project) ? settings.reframe : nil,
                                                    // Video drawn bigger than its pixels (a 1080p sequence at 4K) is upscaled, not stretched.
-                                                   upscale: true, transparentBackground: alpha) else {
+                                                   upscale: true, transparentBackground: alpha, exporting: true) else {
             state = .failed("The timeline is empty.")
             return
         }
@@ -507,6 +522,7 @@ final class ExportQueue: ObservableObject {
     private weak var media: MediaStore?
     private var bag: [Any] = []
     private var clearTimer: Timer?
+    private var waitingForMedia: [UUID: Date] = [:]
 
     init() {
         bag.append(exporter.$progress.sink { [weak self] p in self?.progress = p })
@@ -536,6 +552,7 @@ final class ExportQueue: ObservableObject {
 
     func cancel(_ id: UUID) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        waitingForMedia[id] = nil
         if items[i].status == .running {
             exporter.cancel()
         } else if items[i].status == .waiting {
@@ -544,6 +561,9 @@ final class ExportQueue: ObservableObject {
     }
 
     func clearFinished() {
+        for item in items where item.status != .running && item.status != .waiting {
+            waitingForMedia[item.id] = nil
+        }
         items.removeAll { $0.status != .running && $0.status != .waiting }
     }
 
@@ -552,6 +572,24 @@ final class ExportQueue: ObservableObject {
             if !isBusy, !items.isEmpty { scheduleClear() }
             return
         }
+        // A project that has just opened is still probing its files; composing now would drop every clip
+        // whose source isn't ready and export black where they were. Wait for them, up to a minute.
+        if media.isLoadingMedia(in: items[i].project) {
+            let id = items[i].id
+            let since = waitingForMedia[id] ?? Date()
+            if waitingForMedia[id] == nil {
+                let name = items[i].url.lastPathComponent
+                log.notice("Export of \(name, privacy: .public) holds until its media finishes loading")
+            }
+            waitingForMedia[id] = since
+            if Date().timeIntervalSince(since) < 60 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    MainActor.assumeIsolated { self?.startNext() }
+                }
+                return
+            }
+        }
+        waitingForMedia[items[i].id] = nil
         items[i].status = .running
         progress = 0
         startedAt = Date()

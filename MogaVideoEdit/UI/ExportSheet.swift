@@ -194,6 +194,11 @@ struct ExportSheet: View {
                         }
                     }
                 }
+                // El montaje trae MOVs con alfa y el formato elegido no guarda transparencia: se avisa antes
+                // de exportar, en vez de entregar un archivo con las zonas transparentes en negro.
+                if isVideo && !isXML && !settings.supportsAlpha && hasAlphaMedia {
+                    alphaNote
+                }
                 if (!settings.format.availableCodecs.isEmpty && settings.codec.usesQuality) || settings.format == .webm {
                     row("Quality") {
                         SheetMenu(label: settings.quality == .high ? "High" : "Web", height: h) {
@@ -245,6 +250,58 @@ struct ExportSheet: View {
                 .frame(width: 84, alignment: .leading)
             content()
         }
+    }
+
+    /// ¿Hay en el montaje algún medio con alfa? Los MOV de rótulos y mosca lo traen; si el formato
+    /// elegido no lo guarda, esas zonas salen negras.
+    private var hasAlphaMedia: Bool {
+        let runtimes = model.media.runtimes
+        return model.project.clips.contains {
+            guard $0.kind != .audio, let id = $0.assetID else { return false }
+            return runtimes[id]?.hasAlpha ?? false
+        }
+    }
+
+    private var alphaNote: some View {
+        let accent = Color(hex: 0xF0C674)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "checkerboard.rectangle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(accent)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(settings.format.rawValue) can't store transparency.")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(SheetStyle.text)
+                    Text("Wherever nothing sits behind a MOV's alpha, it comes out black.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SheetStyle.label)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("Use MOV · ProRes 4444") {
+                    settings.selectFormat(.mov)
+                    settings.codec = .prores4444
+                    settings.includeAlpha = true
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accent.opacity(0.14)))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: SheetStyle.radius, style: .continuous).fill(SheetStyle.field))
+        .overlay(RoundedRectangle(cornerRadius: SheetStyle.radius, style: .continuous).stroke(SheetStyle.fieldStroke, lineWidth: 1))
     }
 
     // MARK: Right column
