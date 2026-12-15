@@ -276,6 +276,7 @@ public:
     void commitGesture();
     void cancelGesture();
     bool inGesture() const { return m_gesture.has_value(); }
+    QString gestureName() const { return m_gesture ? m_gesture->name : QString(); }
 
     bool isDirty() const { return m_revision != m_savedRevision || m_libraryRevision != m_savedLibraryRevision; }
     void markSaved();

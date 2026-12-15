@@ -257,6 +257,9 @@ private slots:
         QVERIFY(qAlpha(img.pixel(80, 45)) > 200);
         // Re-exporting replaces the earlier sequence; foreign files in the folder stop it.
         QVERIFY2(exportMovie(p, {}, o, {}, &error), qPrintable(error));
+        // The old folder was set aside and removed once the new one was in place: nothing is left over.
+        QCOMPARE(QDir(dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size(), 1);
+        QVERIFY(QDir(o.path).entryList(QDir::Files).size() >= 5);
         QFile(QDir(o.path).filePath("note.txt")).open(QIODevice::WriteOnly);
         QVERIFY(!exportMovie(p, {}, o, {}, &error));
         QVERIFY(QFile::exists(QDir(o.path).filePath("note.txt")));
@@ -356,6 +359,7 @@ private slots:
         QFile f(dir.filePath("c.srt"));
         QVERIFY(f.open(QIODevice::ReadOnly));
         QVERIFY(QString::fromUtf8(f.readAll()).contains("señor"));
+        f.close(); // an open handle would stop Windows from replacing the file below
         QVERIFY(!exportCaptions(baseProject(), {}, dir.filePath("none.srt"), 0, 0, &error) && !error.isEmpty());
         QVERIFY(!QFile::exists(dir.filePath("none.srt")));
 
@@ -365,6 +369,25 @@ private slots:
         o.captions = true;
         QVERIFY2(exportMovie(p, {}, o, {}, &error), qPrintable(error));
         QVERIFY(QFile::exists(dir.filePath("movie.srt")));
+
+        // An existing .srt is never replaced silently: the API needs overwrite, the export refuses early.
+        QFile mark(dir.filePath("c.srt"));
+        QVERIFY(mark.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        mark.write("keep");
+        mark.close();
+        QVERIFY(!exportCaptions(p, {}, dir.filePath("c.srt"), 0, 0, &error) && error.contains("already exists"));
+        QVERIFY(mark.open(QIODevice::ReadOnly));
+        QCOMPARE(mark.readAll(), QByteArray("keep"));
+        mark.close();
+        QVERIFY2(exportCaptions(p, {}, dir.filePath("c.srt"), 0, 0, &error, true), qPrintable(error));
+        ExportOptions again;
+        again.path = dir.filePath("movie2.mp4");
+        again.captions = true;
+        QVERIFY(QFile::copy(dir.filePath("c.srt"), dir.filePath("movie2.srt")));
+        QVERIFY(!exportMovie(p, {}, again, {}, &error) && error.contains("already exists"));
+        QVERIFY(!QFile::exists(dir.filePath("movie2.mp4")));
+        again.overwriteCaptions = true;
+        QVERIFY2(exportMovie(p, {}, again, {}, &error), qPrintable(error));
     }
 };
 

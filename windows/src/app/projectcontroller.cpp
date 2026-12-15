@@ -1362,6 +1362,21 @@ void ProjectController::endEdit()
     refresh();
 }
 
+std::optional<QString> ProjectController::parkGesture()
+{
+    if (!m_session.inGesture() || m_drag)
+        return std::nullopt;
+    const QString name = m_session.gestureName();
+    m_session.commitGesture();
+    return name;
+}
+
+void ProjectController::resumeGesture(const QString &name)
+{
+    if (!m_session.inGesture())
+        m_session.beginGesture(name);
+}
+
 void ProjectController::setTransitionKind(const QString &kind)
 {
     const Clip *c = clip(primary());
@@ -1489,6 +1504,7 @@ void ProjectController::setLayer3D(const QString &clipId, bool on)
 
 QStringList ProjectController::importLottie(const QString &path)
 {
+    m_lottieNotes.clear();
     QString local = path;
     if (local.startsWith(QLatin1String("file:")))
         local = QUrl(local).toLocalFile();
@@ -1508,6 +1524,7 @@ QStringList ProjectController::importLottie(const QString &path)
         setStatus(QStringLiteral("Nothing in %1 could be imported.").arg(QFileInfo(local).fileName()), true);
         return {};
     }
+    m_lottieNotes = lottie.omitted;
     refresh();
     setStatus(lottie.omitted.isEmpty()
                   ? QStringLiteral("Imported %1 Lottie layers.").arg(ids.size())
@@ -1965,7 +1982,17 @@ QUrl ProjectController::defaultExportFolder() const
                      : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
 }
 
-bool ProjectController::exportCaptions(const QUrl &url, bool useRange)
+bool ProjectController::captionsFileExists(const QUrl &url) const
+{
+    if (!url.isLocalFile())
+        return false;
+    QString path = url.toLocalFile();
+    if (!path.endsWith(QLatin1String(".srt"), Qt::CaseInsensitive))
+        path += QStringLiteral(".srt");
+    return QFileInfo::exists(path);
+}
+
+bool ProjectController::exportCaptions(const QUrl &url, bool useRange, bool overwrite)
 {
     if (!url.isLocalFile())
         return false;
@@ -1984,7 +2011,7 @@ bool ProjectController::exportCaptions(const QUrl &url, bool useRange)
     if (!path.endsWith(QLatin1String(".srt"), Qt::CaseInsensitive))
         path += QStringLiteral(".srt");
     QString error;
-    if (!moga::exportCaptions(m_original ? *m_original : m_session.project(), m_session.activeCompositionId(), path, start, end, &error)) {
+    if (!moga::exportCaptions(m_original ? *m_original : m_session.project(), m_session.activeCompositionId(), path, start, end, &error, overwrite)) {
         setStatus(error, true);
         return false;
     }
@@ -2028,6 +2055,7 @@ bool ProjectController::exportWith(const QVariantMap &settings)
     options.codec = settings.value("codec").toString();
     options.loudness = settings.value("loudness").toDouble();
     options.captions = settings.value("captions").toBool();
+    options.overwriteCaptions = settings.value("overwrite").toBool();
     if (options.loudness != 0)
         options.report = std::make_shared<ExportReport>();
     const int resolution = settings.value("resolution").toInt();

@@ -1143,6 +1143,25 @@ PanelFrame {
                                             }
                                         }
                                     }
+                                    // Any colour, beyond the eight swatches.
+                                    Rectangle {
+                                        objectName: "maskStrokeColorPick_" + maskItem.index
+                                        width: 16; height: 16; radius: 3
+                                        color: "transparent"
+                                        border.color: Theme.text
+                                        border.width: 1
+                                        Text { anchors.centerIn: parent; text: "…"; color: Theme.text; font.pixelSize: 11 }
+                                        MouseArea { anchors.fill: parent; onClicked: strokeColorDialog.open() }
+                                    }
+                                }
+                                ColorDialog {
+                                    id: strokeColorDialog
+                                    title: "Stroke Color"
+                                    onAccepted: {
+                                        const hex = v => Math.round(v * 255).toString(16).padStart(2, "0")
+                                        panel.controller.setVectorMask(maskItem.index, "strokeColor",
+                                            "#" + hex(selectedColor.r) + hex(selectedColor.g) + hex(selectedColor.b))
+                                    }
                                 }
                             }
                             Item {
@@ -1178,7 +1197,11 @@ PanelFrame {
                                     {label: "Gap", key: "dashGap", def: 0, from: 0, to: 1000, step: 0.5, factor: 1, suffix: " pt"},
                                     {label: "Dash offset", key: "dashOffset", def: 0, from: -2000, to: 2000, step: 0.5, factor: 1, suffix: " pt"},
                                     {label: "Taper start", key: "taperStartLength", def: 0, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"},
-                                    {label: "Taper end", key: "taperEndLength", def: 0, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"}
+                                    {label: "Taper end", key: "taperEndLength", def: 0, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"},
+                                    {label: "Miter limit", key: "miterLimit", def: 4, from: 1, to: 20, step: 0.1, factor: 1, suffix: ""},
+                                    {label: "Wave amount", key: "waveAmount", def: 0, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"},
+                                    {label: "Wave length", key: "waveLength", def: 40, from: 4, to: 1000, step: 0.5, factor: 1, suffix: " pt"},
+                                    {label: "Wave phase", key: "wavePhase", def: 0, from: -3600, to: 3600, step: 1, factor: 1, suffix: " °"}
                                 ]
                                 delegate: Item {
                                     id: strokeRow

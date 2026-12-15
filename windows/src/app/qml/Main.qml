@@ -185,6 +185,41 @@ ApplicationWindow {
         }
     }
     FileDialog {
+        id: lottieDialog
+        objectName: "lottieDialog"
+        title: "Import Lottie"
+        nameFilters: ["Lottie animation (*.json *.lottie)", "All files (*)"]
+        onAccepted: {
+            if (window.showHome) window.newProject(1920, 1080, 30)
+            window.controller.importLottie(selectedFile.toString())
+            const left = window.controller.lottieNotes()
+            lottieNotes.notes = left
+            if (left.length > 0)
+                lottieNotes.open()
+        }
+    }
+    Dialog {
+        id: lottieNotes
+        objectName: "lottieNotes"
+        property var notes: []
+        width: 460
+        anchors.centerIn: parent
+        modal: true
+        title: "Lottie Import"
+        closePolicy: Popup.CloseOnEscape
+        contentItem: Text {
+            wrapMode: Text.Wrap
+            text: "Left out of the import:\n\n• " + lottieNotes.notes.join("\n• ")
+            textFormat: Text.PlainText
+            color: Theme.text
+        }
+        footer: Row {
+            spacing: 8
+            padding: 12
+            MogaButton { text: "OK"; accented: true; onClicked: lottieNotes.close() }
+        }
+    }
+    FileDialog {
         id: captionsFile
         objectName: "captionsFile"
         title: "Export Captions"
@@ -192,7 +227,43 @@ ApplicationWindow {
         defaultSuffix: "srt"
         currentFolder: window.controller.folderUrl
         nameFilters: ["SubRip captions (*.srt)"]
-        onAccepted: window.controller.exportCaptions(selectedFile, false)
+        onAccepted: {
+            if (window.controller.captionsFileExists(selectedFile))
+                captionsReplace.open()
+            else
+                window.controller.exportCaptions(selectedFile, false, false)
+        }
+    }
+    Dialog {
+        id: captionsReplace
+        objectName: "captionsReplace"
+        width: 420
+        anchors.centerIn: parent
+        modal: true
+        title: "Replace Captions?"
+        closePolicy: Popup.CloseOnEscape
+        contentItem: Text {
+            wrapMode: Text.WrapAnywhere
+            text: "A captions file with that name already exists. Replace it?"
+            textFormat: Text.PlainText
+            color: Theme.text
+        }
+        footer: Row {
+            spacing: 8
+            padding: 12
+            MogaButton {
+                text: "Replace"
+                accented: true
+                onClicked: {
+                    captionsReplace.close()
+                    window.controller.exportCaptions(captionsFile.selectedFile, false, true)
+                }
+            }
+            MogaButton {
+                text: "Cancel"
+                onClicked: captionsReplace.close()
+            }
+        }
     }
     FileDialog {
         id: exportFile
@@ -429,6 +500,7 @@ ApplicationWindow {
             MogaMenuItem { text: "Save As…"; keys: "Ctrl+Shift+S"; onTriggered: saveDialog.open() }
             MogaSeparator {}
             MogaMenuItem { text: "Import Media…"; keys: "Ctrl+I"; onTriggered: importDialog.open() }
+            MogaMenuItem { text: "Import Lottie…"; onTriggered: lottieDialog.open() }
             MogaMenuItem {
                 text: "Export…"
                 keys: "Ctrl+E"

@@ -105,3 +105,4 @@ Trabajo aprobado con reservas (sin commit en `windows/` hasta esta fecha). Pendi
 22. **3D:** el sentido de giro de rotX/rotY/rotZ no está comparado con After Effects ni con la versión de Mac.
 
 **Licencia:** `windows/` pasa a **AGPL-3.0** (`windows/LICENSE`) por código portado de Deathcore, autorizado por el titular.
+**Actualizacion 2026-12-15 (E:):** reservas 2, 5, 9, 10 y 12 cerradas; File > Import Lottie, controles Wave/Miter y color libre en strokes. list_shortcuts/set_shortcut siguen sin soporte (atajos fijos en QML). Repo de trabajo movido a E:/antigravity/Moga Video Edit.

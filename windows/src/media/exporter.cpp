@@ -396,6 +396,11 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
             if (!asset.resolvedPath.isEmpty() && QFileInfo(asset.resolvedPath).canonicalFilePath() == canonical)
                 return fail(QStringLiteral("The destination is one of the project's source files"));
 
+    const QString srt = options.sequence ? destination.absoluteFilePath() + QStringLiteral(".srt")
+                                         : destination.absoluteDir().filePath(destination.completeBaseName() + QStringLiteral(".srt"));
+    if (options.captions && !options.overwriteCaptions && QFileInfo::exists(srt))
+        return fail(QStringLiteral("%1 already exists: captions would replace it").arg(QFileInfo(srt).fileName()));
+
     Settings s;
     s.comp = compId;
     s.width = (options.width > 0 ? options.width : comp.width) & ~1;
@@ -550,6 +555,7 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
     }
 
     std::error_code code;
+    QString aside;
     if (options.sequence) {
         // Replace only an earlier sequence of the same name; anything else in the folder is not ours.
         const QDir old(destination.absoluteFilePath());
@@ -565,21 +571,32 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
                 if (!f.isFile() || !n.startsWith(prefix) || !n.endsWith(QLatin1String(".png")) || !digits)
                     return fail(QStringLiteral("The destination folder already has other files in it"));
             }
-            QDir(old).removeRecursively();
+            // Set the old sequence aside instead of deleting it: it is removed only once the new one is in place.
+            aside = destination.absoluteFilePath() + QStringLiteral(".moga-old");
+            QDir(aside).removeRecursively();
+            std::filesystem::rename(nativePath(destination.absoluteFilePath()), nativePath(aside), code);
+            if (code) {
+                aside.clear();
+                return fail(QStringLiteral("Cannot replace the destination: %1").arg(QString::fromStdString(code.message())));
+            }
         }
     }
     std::filesystem::rename(nativePath(temporary.path), nativePath(destination.absoluteFilePath()), code);
-    if (code)
-        return fail(QStringLiteral("Cannot replace the destination: %1").arg(QString::fromStdString(code.message())));
+    if (code) {
+        const std::string why = code.message();
+        if (!aside.isEmpty())
+            std::filesystem::rename(nativePath(aside), nativePath(destination.absoluteFilePath()), code);
+        return fail(QStringLiteral("Cannot replace the destination: %1").arg(QString::fromStdString(why)));
+    }
     temporary.path.clear();
+    if (!aside.isEmpty())
+        QDir(aside).removeRecursively();
     if (options.captions) {
-        const QString srt = options.sequence ? destination.absoluteFilePath() + QStringLiteral(".srt")
-                                             : destination.absoluteDir().filePath(destination.completeBaseName() + QStringLiteral(".srt"));
         if (QString::compare(srt, destination.absoluteFilePath(), Qt::CaseInsensitive) == 0)
             return fail(QStringLiteral("The file was exported but its captions would overwrite it: name it other than .srt"));
         QString why;
         if (!captionsSrt(project, compId, s.start, s.start + duration).isEmpty()
-            && !exportCaptions(project, compId, srt, s.start, s.start + duration, &why))
+            && !exportCaptions(project, compId, srt, s.start, s.start + duration, &why, true))
             return fail(QStringLiteral("The file was exported but its captions were not: %1").arg(why));
     }
     if (error)

@@ -218,6 +218,14 @@ void Tools::call(const QString &name, const QJsonObject &arguments, const Reply 
     }
     try {
         if (const auto handler = d->registry.sync.constFind(name); handler != d->registry.sync.constEnd()) {
+            // A gesture the person has open in the Inspector is closed as its own undo step while the tool runs
+            // (never merged with it) and reopened afterwards, so their drag goes on.
+            struct Park {
+                ProjectController &c;
+                std::optional<QString> name;
+                explicit Park(ProjectController &controller) : c(controller), name(controller.parkGesture()) {}
+                ~Park() { if (name) c.resumeGesture(*name); }
+            } park(d->ctx.c);
             reply(success((*handler)(arguments)));
             return;
         }

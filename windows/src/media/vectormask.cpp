@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numbers>
 #include <vector>
 
@@ -14,7 +15,11 @@ namespace {
 
 double num(const QJsonObject &o, const char *key, double fallback)
 {
-    return o.value(QLatin1String(key)).toDouble(fallback);
+    const double v = o.value(QLatin1String(key)).toDouble(fallback);
+    // A project from outside can hold any width; the hardness blur grows with it, so it stops at 2000 pt.
+    if (std::strcmp(key, "strokeWidth") == 0)
+        return std::isfinite(v) ? std::clamp(v, 0.0, 2000.0) : 0.0;
+    return v;
 }
 
 QPainterPath painterPath(const QJsonObject &path, double ox, double oy, QSize size)

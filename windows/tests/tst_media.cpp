@@ -712,6 +712,10 @@ private slots:
         QCOMPARE(img.pixelColor(160, 70).alpha(), 0);
         QCOMPARE(img.pixelColor(160, 90).red(), 255);
         QCOMPARE(img.pixelColor(160, 90).green(), 255);
+        // A loaded width is held to 0..2000 pt: an absurd one draws exactly like the limit, a negative one nothing.
+        const QImage limit = draw(line({{"strokeWidth", 2000.0}, {"brushHardness", 0.0}}));
+        QVERIFY(draw(line({{"strokeWidth", 1e9}, {"brushHardness", 0.0}})) == limit);
+        QVERIFY(draw(line({{"strokeWidth", -50.0}})) == draw(line({{"strokeWidth", 0.0}})));
         // Nothing is reported as unsupported any more.
         for (Clip &c : p.clips)
             c.raw["vectorMasks"] = QJsonArray{line({})};

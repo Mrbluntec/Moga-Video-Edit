@@ -9,8 +9,8 @@ namespace moga {
 QString captionsSrt(const Project &project, const QString &compId, double start = 0, double end = 0);
 
 // Writes captionsSrt as UTF-8, replaced atomically. False with `error` when the
-// range holds no titles or the file cannot be written.
+// range holds no titles, the file cannot be written, or it exists and `overwrite` is false.
 bool exportCaptions(const Project &project, const QString &compId, const QString &path, double start, double end,
-                    QString *error);
+                    QString *error, bool overwrite = false);
 
 } // namespace moga

@@ -24,6 +24,7 @@ struct ExportOptions {
     bool sequence = false;
     double loudness = 0;  // integrated target in LUFS (e.g. -14, -16, -23); 0 leaves the levels
     bool captions = false; // also write the titles as <name>.srt beside the file
+    bool overwriteCaptions = false; // replace an existing <name>.srt; otherwise the export is refused
     std::shared_ptr<ExportReport> report;
     int width = 0; // 0: the composition's size (rounded down to even)
     int height = 0;

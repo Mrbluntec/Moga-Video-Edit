@@ -1,5 +1,6 @@
 #include "captions.h"
 
+#include <QFileInfo>
 #include <QSaveFile>
 
 #include <algorithm>
@@ -53,7 +54,7 @@ QString captionsSrt(const Project &project, const QString &compId, double start,
 }
 
 bool exportCaptions(const Project &project, const QString &compId, const QString &path, double start, double end,
-                    QString *error)
+                    QString *error, bool overwrite)
 {
     const QString srt = captionsSrt(project, compId, start, end);
     const auto fail = [error](const QString &what) {
@@ -63,6 +64,8 @@ bool exportCaptions(const Project &project, const QString &compId, const QString
     };
     if (srt.isEmpty())
         return fail(QStringLiteral("There are no titles to export as captions."));
+    if (!overwrite && QFileInfo::exists(path))
+        return fail(QStringLiteral("%1 already exists.").arg(QFileInfo(path).fileName()));
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
         return fail(QStringLiteral("Cannot write %1").arg(path));

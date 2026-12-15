@@ -1131,7 +1131,9 @@ struct FrameRenderer::Impl {
         } else {
             // The mean of the samples, summed in integers so dim edges do not round away.
             const int w = canvas.width(), h = canvas.height(), n = int(shutter.size());
-            std::vector<quint32> sum(size_t(w) * h * 4, 0);
+            // At most 64 samples of 255 (mblur::Settings::samples): 16320 fits a quint16, a quarter of the memory.
+            std::vector<quint16> sum(size_t(w) * h * 4, 0);
+            Q_ASSERT(n <= 257);
             QImage sample(canvas, QImage::Format_ARGB32_Premultiplied);
             for (const QTransform &place : shutter) {
                 sample.fill(Qt::transparent);
@@ -1141,16 +1143,16 @@ struct FrameRenderer::Impl {
                 }
                 for (int y = 0; y < h; ++y) {
                     const uchar *row = sample.constScanLine(y);
-                    quint32 *acc = sum.data() + size_t(y) * w * 4;
+                    quint16 *acc = sum.data() + size_t(y) * w * 4;
                     for (int i = 0; i < w * 4; ++i)
-                        acc[i] += row[i];
+                        acc[i] = quint16(acc[i] + row[i]);
                 }
             }
             for (int y = 0; y < h; ++y) {
                 uchar *row = layer.scanLine(y);
-                const quint32 *acc = sum.data() + size_t(y) * w * 4;
+                const quint16 *acc = sum.data() + size_t(y) * w * 4;
                 for (int i = 0; i < w * 4; ++i)
-                    row[i] = uchar((acc[i] + n / 2) / n);
+                    row[i] = uchar((int(acc[i]) + n / 2) / n);
             }
         }
         if (effects) fx::render(layer,clip,u,time);

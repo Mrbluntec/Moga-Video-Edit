@@ -493,6 +493,26 @@ private slots:
         QVERIFY(call("save_project_as", {{"path", path}, {"overwrite", true}}).value("ok").toBool());
     }
 
+    void anInspectorGestureSurvivesAnMcpEdit()
+    {
+        QVERIFY(call("new_project", {{"width", 1280}, {"height", 720}, {"fps", 30}}).value("ok").toBool());
+        auto &s = const_cast<std::remove_cvref_t<decltype(c->session())> &>(c->session());
+        s.beginGesture("Drag");
+        QVERIFY(s.setSequence(640, 360, 30)); // the person's drag so far
+        QVERIFY(call("set_sequence", {{"width", 800}, {"height", 450}}).value("ok").toBool());
+        // Their gesture is still open, under its own name, and the tool's edit is not folded into it.
+        QVERIFY(s.inGesture());
+        QCOMPARE(s.gestureName(), QStringLiteral("Drag"));
+        QCOMPARE(s.project().width, 800);
+        c->endEdit();
+        QVERIFY(!s.inGesture());
+        QVERIFY(s.undo()); // the tool's change
+        QCOMPARE(s.project().width, 640);
+        QVERIFY(s.undo()); // the drag, on its own
+        QCOMPARE(s.project().width, 1280);
+        QVERIFY(call("close_project", {{"discard", true}}).value("ok").toBool());
+    }
+
     void dropsIdleConnectionsAndCapsTheirNumber()
     {
         Server small(tools);

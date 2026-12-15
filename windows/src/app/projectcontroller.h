@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 // Bridge between the editing session, the player and the QML panels.
 class ProjectController : public QObject {
@@ -193,6 +194,10 @@ public:
     Q_INVOKABLE void setClipValue(const QString &key, const QVariant &value);
     Q_INVOKABLE void setSolidColor(const QColor &color);
     Q_INVOKABLE void endEdit();
+    // For code that edits behind the Inspector's back (MCP): closes an open Inspector gesture as its own undo
+    // step and returns its name (nullopt when none is open or a timeline drag owns it); resumeGesture reopens it.
+    std::optional<QString> parkGesture();
+    void resumeGesture(const QString &name);
     Q_INVOKABLE void setTransitionKind(const QString &kind); // "" removes it
     Q_INVOKABLE void setTransitionDuration(double seconds);
 
@@ -218,6 +223,7 @@ public:
     // Imports a Lottie animation (.json) as layers on new tracks at the playhead; what the model cannot
     // hold is listed in the status line. Returns the ids of the clips made.
     Q_INVOKABLE QStringList importLottie(const QString &path);
+    Q_INVOKABLE QStringList lottieNotes() const { return m_lottieNotes; } // what the last import left out
     Q_INVOKABLE void setBlendFor(const QString &clipId, const QString &mode);
     Q_INVOKABLE void addVectorMask(const QString &shape);
     Q_INVOKABLE void setVectorMask(int index, const QString &field, const QVariant &value);
@@ -262,7 +268,8 @@ public:
     // quality ("high" or "web"), audio, overwrite.
     Q_INVOKABLE bool exportWith(const QVariantMap &settings);
     // Writes the titles as SubRip (.srt) to `url`; false (with a status message) when there are none.
-    Q_INVOKABLE bool exportCaptions(const QUrl &url, bool useRange = false);
+    Q_INVOKABLE bool exportCaptions(const QUrl &url, bool useRange = false, bool overwrite = false);
+    Q_INVOKABLE bool captionsFileExists(const QUrl &url) const;
     Q_INVOKABLE QString exportPath(const QVariantMap &settings) const; // "" when the name is unusable
     Q_INVOKABLE bool fileExists(const QString &path) const;
     Q_INVOKABLE QUrl defaultExportFolder() const;
@@ -354,6 +361,7 @@ private:
     QString m_status;
     bool m_statusIsError = false;
 
+    QStringList m_lottieNotes;
     void scanProxies();
     void scheduleShortfall();
     void checkShortfall();
