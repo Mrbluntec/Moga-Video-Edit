@@ -66,6 +66,32 @@ QPainter::CompositionMode blendMode(const QString &name)
     return modes.value(name, QPainter::CompositionMode_SourceOver);
 }
 
+// MOGA: the track matte (MatteMode, like the Deathcore matte composite): the other clip's alpha
+// or luminance, read from its premultiplied image, cuts this one. The premultiplied channels
+// already fold their alpha, so scaling every channel by the coverage is the whole story.
+void matteCut(QImage &layer, const QImage &matte, const QString &mode)
+{
+    if (layer.isNull() || matte.isNull() || layer.size() != matte.size())
+        return;
+    if (layer.format() != QImage::Format_ARGB32_Premultiplied)
+        layer = layer.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const bool inverted = mode == QLatin1String("alphaInverted") || mode == QLatin1String("lumaInverted");
+    const bool luma = mode.startsWith(QLatin1String("luma"));
+    for (int y = 0; y < layer.height(); ++y) {
+        QRgb *row = reinterpret_cast<QRgb *>(layer.scanLine(y));
+        const QRgb *cut = reinterpret_cast<const QRgb *>(matte.constScanLine(y));
+        for (int x = 0; x < layer.width(); ++x) {
+            double cover = luma
+                ? (0.2126 * qRed(cut[x]) + 0.587 * qGreen(cut[x]) + 0.114 * qBlue(cut[x])) / 255.0
+                : qAlpha(cut[x]) / 255.0;
+            cover = inverted ? 1.0 - cover : cover;
+            cover = std::clamp(cover, 0.0, 1.0);
+            row[x] = qRgba(int(qRed(row[x]) * cover), int(qGreen(row[x]) * cover),
+                           int(qBlue(row[x]) * cover), int(qAlpha(row[x]) * cover));
+        }
+    }
+}
+
 // MOGA: a vector shape (ShapeSpec) is drawn as a full-frame image, transparent outside the
 // shape, like the Mac's ShapeRenderer. width/height are fractions of the frame's short side;
 // star and polygon vertices follow Shape.swift's unitVertices (radius 1, first tip up) stretched
@@ -560,10 +586,33 @@ struct FrameRenderer::Impl {
     void compose(const Project &project, const Composition &comp, double time, QImage &target, int depth)
     {
         QList<QString> mattes;
+        QHash<QString, QImage> matteImages;
         for (const Clip &c : comp.clips) {
             const QString matte = c.raw.value(QLatin1String("matteClipID")).toString();
             if (!matte.isEmpty())
                 mattes.append(matte);
+        }
+        if (!mattes.isEmpty()) {
+            // The matte providers are drawn once and stay out of the mix (like the Mac's
+            // isMatte layers). Hidden tracks skip, so a hidden matte simply stops cutting.
+            for (const Track &track : comp.videoTracks) {
+                if (track.hidden)
+                    continue;
+                const QList<const Clip *> clips = timeline::trackClips(comp, track.id);
+                for (qsizetype i = 0; i < clips.size(); ++i) {
+                    const Clip &clip = *clips.at(i);
+                    if (!mattes.contains(clip.id) || clip.kind == QLatin1String("audio")
+                        || clip.kind == QLatin1String("text"))
+                        continue;
+                    const timeline::Plan plan = timeline::transitionPlan(project, comp.fps, clips, i);
+                    if (time < clip.start - 1e-9 || time >= clip.end())
+                        continue;
+                    QImage scratch(target.size(), QImage::Format_ARGB32_Premultiplied);
+                    scratch.fill(Qt::transparent);
+                    drawClip(project, clip, plan, time, scratch, depth, &matteImages);
+                    matteImages.insert(clip.id, std::move(scratch));
+                }
+            }
         }
         for (const Track &track : comp.videoTracks) {
             if (track.hidden)
@@ -580,13 +629,14 @@ struct FrameRenderer::Impl {
                 const timeline::Plan plan = timeline::transitionPlan(project, comp.fps, clips, i);
                 if (time < clip.start - plan.leadIn - 1e-9 || time >= clip.end() + plan.tailOut - 1e-9)
                     continue;
-                drawClip(project, clip, plan, time, target, depth);
+                drawClip(project, clip, plan, time, target, depth,
+                         matteImages.isEmpty() ? nullptr : &matteImages);
             }
         }
     }
 
     void drawClip(const Project &project, const Clip &clip, const timeline::Plan &plan, double time,
-                  QImage &target, int depth)
+                  QImage &target, int depth, const QHash<QString, QImage> *mattes = nullptr)
     {
         // In the extra a transition shows, fades and keyframes hold their value at that end.
         const double held = std::clamp(time, clip.start, clip.end());
@@ -731,9 +781,17 @@ struct FrameRenderer::Impl {
         const auto customMode = blend::modeFor(blendKey);
         const QPainter::CompositionMode mode = blendMode(blendKey);
 
+        // The track matte: whatever the layer ends up being is cut by another clip's coverage.
+        const QString matteRef = clip.raw.value(QLatin1String("matteClipID")).toString();
+        QImage mateImage = mattes && !matteRef.isEmpty() ? mattes->value(matteRef) : QImage();
+        if (!mateImage.isNull() && mateImage.size() != target.size())
+            mateImage = QImage(); // a matte of another size cuts nothing
+        const QImage *mate = mateImage.isNull() ? nullptr : &mateImage;
+
         const bool effects = !clip.raw.value("fx").toArray().isEmpty() || clip.raw.value("stylize").isObject();
         const bool finish = clipfx::enabled(clip.raw,"mask") || clipfx::enabled(clip.raw,"dropShadow");
-        if (!effects && !finish && wipeAt < 0 && white <= 0 && !extraTransition && customMode == blend::Mode::Native) {
+        if (!effects && !finish && wipeAt < 0 && white <= 0 && !extraTransition
+            && customMode == blend::Mode::Native && !mate) {
             QPainter painter(&target);
             painter.setOpacity(opacity);
             painter.setCompositionMode(mode);
@@ -757,6 +815,8 @@ struct FrameRenderer::Impl {
             painter.setCompositionMode(QPainter::CompositionMode_SourceAtop);
             painter.fillRect(layer.rect(), QColor::fromRgbF(1, 1, 1, float(white)));
         }
+        if (mate)
+            matteCut(layer, *mate, clip.raw.value(QLatin1String("matteMode")).toString(QStringLiteral("alpha")));
         if (customMode != blend::Mode::Native) {
             blend::composite(target, layer, customMode, opacity);
             return;
@@ -833,8 +893,6 @@ QStringList unsupportedFeatures(const Project &project)
                 add(QStringLiteral("Masks"));
             if (has("particles"))
                 add(QStringLiteral("Particles"));
-            if (!o.value(QLatin1String("matteClipID")).toString().isEmpty())
-                add(QStringLiteral("Track mattes"));
             if (has("layer3D"))
                 add(QStringLiteral("3D layers and parenting"));
             if (isOn(o.value(QLatin1String("voiceIsolation"))))

@@ -126,6 +126,12 @@ public:
                  double startSpeed, double midSpeed, double endSpeed);
     bool removeRamp(const QString &clipId);
 
+    // --- Track matte (MatteMode) -----------------------------------------------------------------
+    // Another visual clip's alpha or luminance (mode it: alpha, alphaInverted, luma, lumaInverted)
+    // cuts this one, like the track matte of After Effects. The other clip must sit on an earlier
+    // video track. An empty matteClipId takes the matte out. One undo step.
+    bool setMatte(const QString &clipId, const QString &matteClipId, const QString &mode);
+
     // --- Keyframes ------------------------------------------------------------------------------
     // Tracks: "x", "y", "scale", "rotation", "opacity". `atTime` is in timeline seconds.
     static bool isAnimatable(const QString &track);

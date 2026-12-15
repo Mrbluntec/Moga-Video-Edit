@@ -2040,6 +2040,50 @@ bool EditSession::removeRamp(const QString &clipId)
     });
 }
 
+bool EditSession::setMatte(const QString &clipId, const QString &matteClipId, const QString &mode)
+{
+    return edit(QStringLiteral("Track Matte"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.precompId || c.kind == kAudio || c.kind == QLatin1String("camera")
+            || c.kind == QLatin1String("light") || c.kind == QLatin1String("model3D"))
+            return false;
+        if (matteClipId.isEmpty()) {
+            if (c.raw.value(QLatin1String("matteClipID")).toString().isEmpty())
+                return false; // taking an absent matte out changes nothing
+            c.raw.remove(QLatin1String("matteClipID"));
+            c.raw.remove(QLatin1String("matteMode"));
+            return true;
+        }
+        // The other clip has to sit on an earlier video track, like the Mac's candidates.
+        const qsizetype source = indexOfClip(p, matteClipId);
+        if (source < 0)
+            return false;
+        const Clip &other = p.clips[source];
+        if (other.kind == kAudio || other.kind == QLatin1String("text")
+            || other.kind == QLatin1String("camera") || other.kind == QLatin1String("light"))
+            return false;
+        const QList<Track> videoTracks = p.videoTracks;
+        const int mine = std::distance(videoTracks.cbegin(),
+                                       std::find_if(videoTracks.cbegin(), videoTracks.cend(),
+                                                    [&](const Track &t) { return t.id == c.trackId; }));
+        const int their = std::distance(videoTracks.cbegin(),
+                                        std::find_if(videoTracks.cbegin(), videoTracks.cend(),
+                                                     [&](const Track &t) { return t.id == other.trackId; }));
+        if (mine <= 0 || their < 0 || their >= mine)
+            return false;
+        const QString how = mode == QLatin1String("alphaInverted") || mode == QLatin1String("luma")
+                || mode == QLatin1String("lumaInverted")
+            ? mode
+            : QStringLiteral("alpha");
+        c.raw.insert(QLatin1String("matteClipID"), matteClipId);
+        c.raw.insert(QLatin1String("matteMode"), how);
+        return true;
+    });
+}
+
 bool EditSession::setClipProperty(const QString &clipId, ClipProperty property, const QVariant &value,
                                   std::optional<double> atTime)
 {

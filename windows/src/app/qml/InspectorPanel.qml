@@ -729,6 +729,48 @@ PanelFrame {
                     }
                 }
 
+                // MOGA: the track matte (MatteMode): another clip's alpha or luminance cuts this
+                // one; the candidates sit on earlier video tracks, like on the Mac.
+                Section {
+                    id: matteSection
+                    title: "Matte"
+                    visible: panel.clip.visual === true
+                    readonly property var chosen: panel.clip.matte ?? {}
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Matte" }
+                        MogaCombo {
+                            x: 84
+                            width: Math.max(0, parent.width - x)
+                            readonly property var candidates: [{id: "", name: "None"}]
+                                .concat(panel.clip.matteCandidates ?? [])
+                            model: candidates.map(item => item.name)
+                            currentIndex: {
+                                const id = matteSection.chosen.id ?? ""
+                                return candidates.findIndex(item => item.id === id)
+                            }
+                            onActivated: index =>
+                                panel.controller.setMatte(candidates[index].id,
+                                                          (matteSection.chosen.mode ?? "alpha"))
+                        }
+                    }
+                    Item {
+                        visible: (matteSection.chosen.id ?? "") !== ""
+                        width: parent.width
+                        height: visible ? 28 : 0
+                        Label { text: "Cut by" }
+                        MogaCombo {
+                            x: 84
+                            width: Math.max(0, parent.width - x)
+                            readonly property var modes: ["alpha", "alphaInverted", "luma", "lumaInverted"]
+                            model: ["Alpha", "Alpha Inverted", "Luminance", "Luminance Inverted"]
+                            currentIndex: modes.indexOf(matteSection.chosen.mode ?? "alpha")
+                            onActivated: index => panel.controller.setMatteMode(modes[index])
+                        }
+                    }
+                }
+
                 Section {
                     title: "Effects"
                     visible: panel.clip.visual === true

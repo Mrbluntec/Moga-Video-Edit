@@ -434,6 +434,44 @@ private slots:
         QVERIFY2(inked > strip.width() / 3, "a steady tone peaks on most columns");
     }
 
+    void trackMatte()
+    {
+        // A shape on the top track, the footage below cut by its alpha.
+        Project p = emptyProject();
+        Clip shape = clip("shape", "solid", "V2", 0, 2);
+        shape.raw["color"] = QJsonObject{{"r", 0.5}, {"g", 0.5}, {"b", 0.5}, {"a", 1.0}};
+        shape.raw["shape"] = QJsonObject{{"kind", "rectangle"}, {"width", 0.5}, {"height", 0.5}};
+        p.clips << shape;
+        Clip cut = clip("cut", "video", "V1", 0, 2);
+        cut.assetId = "a";
+        cut.sourceStart = 0;
+        cut.raw["matteClipID"] = "shape";
+        cut.raw["matteMode"] = "alpha";
+        p.clips << cut;
+        // A copy went into the project: from here on the mode flips go through the project's clip.
+        const auto setMode = [&](const char *mode) {
+            for (Clip &c : p.clips)
+                if (c.id == "cut")
+                    c.raw["matteMode"] = mode;
+        };
+        // The box reaches 0.5 of the short side (90) around (160, 90): in at (160, 90),
+        // out at (2, 2).
+        FrameRenderer renderer;
+        const QImage cutOut = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        QVERIFY(cutOut.pixelColor(160, 90).alpha() > 200); // the footage shows through
+        QCOMPARE(cutOut.pixelColor(2, 2).alpha(), 0);      // outside the matte it is empty — and
+                                                           // the matte source is out of the mix
+        // Inverted, the same pixels swap: the corners show, the box goes away.
+        setMode("alphaInverted");
+        const QImage inverted = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        QVERIFY(inverted.pixelColor(2, 2).alpha() > 200);
+        QVERIFY(inverted.pixelColor(160, 90).alpha() < 30);
+        // The luminance of a grey shape halves the coverage.
+        setMode("luma");
+        const QImage lumaCut = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        QVERIFY(lumaCut.pixelColor(160, 90).alpha() > 60 && lumaCut.pixelColor(160, 90).alpha() < 180);
+    }
+
     void exportMp4AndMov()
     {
         QString error;

@@ -456,6 +456,24 @@ private slots:
         CHECK_SCHEMA(f.s);
     }
 
+    void trackMatte()
+    {
+        Fixture f;
+        const QString up = f.s.addClip(f.film, v(f.s, 0), 0);    // the matte lives higher
+        const QString down = f.s.addClip(f.film, v(f.s, 1), 0);  // the clip cut lower
+        QVERIFY(f.s.setMatte(down, up, "luma"));
+        QCOMPARE(clip(f.s, down)->raw.value("matteClipID").toString(), up);
+        QCOMPARE(clip(f.s, down)->raw.value("matteMode").toString(), "luma");
+        QVERIFY(f.s.setMatte(down, {}, {})); // an empty id takes it out
+        QCOMPARE(clip(f.s, down)->raw.value("matteClipID").toString(), "");
+        QVERIFY(f.s.setMatte(down, up, {})); // nothing said: the plain alpha matte
+        QCOMPARE(clip(f.s, down)->raw.value("matteMode").toString(), "alpha");
+        QVERIFY(!f.s.setMatte(up, down, {})); // the matte may only look upwards
+        QVERIFY(!f.s.setMatte(down, QStringLiteral("no-such"), {}));
+        const QString sound = f.s.addClip(f.sound, au(f.s, 0), 0);
+        QVERIFY(!f.s.setMatte(sound, up, {})); // sound has nothing the matte would cut
+    }
+
     void keyframeAuthoring()
     {
         EditSession s;

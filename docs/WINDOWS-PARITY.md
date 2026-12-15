@@ -21,7 +21,7 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 | 2 | Títulos, keyframes (rombos U/P/S/R/T + color + parámetros de FX) | hecho (`tst_edit`, keys de ajustes en `adjustments.h`, keys FX en `tst_fx`) |
 | 3 | Text-anim (6 presets × unidades, stagger), export por rango, marcadores, ducking, curvas de fundido, rampa | hecho: text-anim, rango, marcadores, ducking, fades, waveform en clips, **rampa de velocidad con gráfico** (`RampGraph` en `InspectorPanel`, toggle estilo Mac, 2026-12-15). **Pendientes:** proxies (0 hits) |
 | 4 | Compositor GPU | pendiente: hoy CPU/QPainter (`renderer.cpp`); sin QRhi/shaders |
-| 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`, 2026-12-15, selftest por píxel). **Pendientes:** mattes, máscaras vectoriales |
+| 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`), **mattes con los 4 modos** (`matteCut`, 2026-12-15). **Pendientes:** máscaras vectoriales |
 | 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, partículas, parenting | **Pendientes:** las transiciones sin kernel propio caen a dissolve (`transitions.cpp`), motion blur, partículas, parenting |
 | 7 | 3D: capas, cámara, luces, extrusión, modelos | pendiente (solo round-trip JSON; el JSON se conserva `editsession.cpp:829`) |
 | 8 | Export H.264/ProRes 4444 alfa + audio WAV/FLAC/AAC | hecho lo básico; **Pendientes:** FFV1, loudness, pitch, transcripción/SRT |
@@ -52,6 +52,14 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
   Y velocidad en log 5..2000 %; eje de referencia; una sola acción de deshacer al soltar).
   El estado llega por `selected().ramp` (fracciones p1..p4 + velocidades). Prueba:
   `EditTest::speedRamp` + 6 comprobaciones del controlador en el selftest, captura `ramp.png`.
+- **Track mattes** (2026-12-15, relevo): el render captura la imagen de los clips usados como
+  mate (y los deja fuera de la mezcla), y `matteCut()` recorta el clip por cobertura en los
+  cuatro modos (`alpha`, `alphaInverted`, `luma`, `lumaInverted`) con los canales premult-
+  plicados. `EditSession::setMatte` valida candidatos (pista de video superior, sin audio/texto)
+  y controller+Inspector dan la sección Matte con «Cut by». Prueba por píxeles:
+  `TestMedia::trackMatte` (los 3 modos, con la trampa documentada: mutar `cut.raw` tras
+  `p.clips << cut` no llega al proyecto — se muta a través de `p.clips`). Fuera el falso aviso
+  de mattes en `unsupportedFeatures`.
 - Arnés: 107 comprobaciones OK; `ctest` 11/11. Sin commit aún.
 
 ## Peculiaridades de Mac a decidir

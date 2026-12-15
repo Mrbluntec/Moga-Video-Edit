@@ -108,6 +108,11 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint Windows · 2026-12-15
 - Rama de trabajo local en windows/ con Qt 6.10.3, C++ y FFmpeg. El registro de macOS anterior es independiente.
-- Relevo de la sesión de Codex (verificado, sin commit): build limpio y `ctest` 11/11, arnés 107 OK. Recuperación con todas las pestañas (v2), shapes dibujadas 1:1 con `ShapeRenderer.swift` + verificación por píxeles, import síncrona confirmada, DLLs FFmpeg junto a los exes. Después: waveform en clips de audio (proveedor `image://wave/` + elevado a carrel). Después aún: rampa de velocidad con gráfico arrastrable en el Inspector. En detalle, [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md).
-- **Enterrado (2026-12-15):** `f1a083c` sesión Mac 2026-12-14; `ddca50e` port Windows (96 archivos, 19,615 líneas); `944546b` waveforms; el commit de la rampa va después.
-- Siguiente: transiciones con kernel propio ya cubren los 38 reveals (la nota «13 dibujadas» es errónea); quedan mattes, máscaras vectoriales, partículas, parenting, proxies, fase 4 GPU, MCP.
+- Relevo de la sesión de Codex (verificado, sin commit): build limpio y `ctest` 11/11, arnés 107 OK. Recuperación con todas las pestañas (v2), shapes dibujadas 1:1 con `ShapeRenderer.swift` + verificación por píxeles, import síncrona confirmada, DLLs FFmpeg junto a los exes. Después: waveform en clips de audio (proveedor `image://wave/` + elevado a carrel). Después aún: rampa de velocidad con gráfico arrastrable en el Inspector. Track mattes con los 4 modos validados por píxeles. En detalle, [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md).
+- **Sesión paralela detectada (2026-12-15):** otro agente edita en el mismo árbol los paneles
+  especializados (ExportSheet +368, ProjectPanel +490, SourceMonitor +78, `relinkAsset` en el
+  controlador). Su WIP rompió compilar (`probeMedia` a 1 argumento; **arreglado por el relevo**)
+  y bloquea exes durante sus ciclos → taller independiente `moga-win-build-relevo` para no
+  chocar. Sus QML de paneles quedan SIN commit hasta que pasen sus pruebas.
+- **Enterrado (2026-12-15):** `f1a083c` sesión Mac 2026-12-14; `ddca50e` port Windows (96 archivos, 19,615 líneas); `944546b` waveforms; `71950bd` rampa. El commit del matte va después.
+- Siguiente: partículas, parenting, proxies (su turno de paneles sigue), fase 4 GPU, MCP.

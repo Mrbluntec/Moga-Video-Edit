@@ -12,6 +12,8 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -118,6 +120,9 @@ void ProjectController::refresh()
                              {"duration", a.duration},
                              {"kind", a.kind},
                              {"detail", detail.join(QStringLiteral(" · "))},
+                             {"width", a.width},
+                             {"height", a.height},
+                             {"fps", a.kind == QLatin1String("video") ? a.fps : 0.0},
                              {"offline", a.isOffline()}};
     }
     QVariantList compositions{QVariantMap{{"id", QString()}, {"name", QStringLiteral("Main Comp")}}};
@@ -630,6 +635,33 @@ QVariantMap ProjectController::selected() const
                                            {"mid", c->speed}});
         }
     }
+    // The track matte, with the clips earlier video tracks offer to cut with.
+    if (isVisual(*c)) {
+        QVariantList candidates;
+        const qsizetype mine = [this, &c] {
+            for (qsizetype i = 0; i < m_view.videoTracks.size(); ++i)
+                if (m_view.videoTracks.at(i).id == c->trackId)
+                    return i;
+            return qsizetype(-1);
+        }();
+        for (qsizetype i = 0; i < m_view.videoTracks.size() && i < mine; ++i)
+            for (const Clip &other : m_view.clips)
+                if (other.trackId == m_view.videoTracks.at(i).id && other.kind != QLatin1String("audio")
+                    && other.kind != QLatin1String("text"))
+                    candidates << QVariantMap{{"id", other.id},
+                                              {"name", m_session.project().clipName(other)}};
+        map.insert("matteCandidates", candidates);
+        const QString matteRef = c->raw.value(QLatin1String("matteClipID")).toString();
+        if (!matteRef.isEmpty()) {
+            const Clip *other = nullptr;
+            for (const Clip &seek : m_view.clips)
+                if (seek.id == matteRef)
+                    other = &seek;
+            map.insert("matte", QVariantMap{{"id", matteRef},
+                                            {"name", other ? m_session.project().clipName(*other) : QString()},
+                                            {"mode", c->raw.value(QLatin1String("matteMode")).toString(QStringLiteral("alpha"))}});
+        }
+    }
     if (isVisual(*c)) {
         map.insert("footage", c->kind == "video" || c->kind == "image" || c->precompId.has_value());
         for (auto it = moga::adjust::schema().begin(); it != moga::adjust::schema().end(); ++it)
@@ -794,11 +826,114 @@ void ProjectController::importUrls(const QList<QUrl> &urls)
         setStatus(QStringLiteral("Media imported: %1").arg(added), false);
 }
 
-void ProjectController::removeAsset(const QString &assetId)
+void ProjectController::removeAsset(const QString &assetId) { removeAssets({assetId}); }
+
+void ProjectController::removeAssets(const QStringList &assetIds)
 {
     m_drag.reset();
-    m_session.removeAsset(assetId);
+    m_session.removeAssets(assetIds);
     refresh();
+}
+
+const MediaAsset *ProjectController::asset(const QString &id) const { return m_session.project().asset(id); }
+
+int ProjectController::clipsUsing(const QStringList &assetIds) const
+{
+    const Project &project = m_session.project();
+    int used = 0;
+    const auto scan = [&](const QList<Clip> &clips) {
+        for (const Clip &c : clips)
+            used += c.assetId && assetIds.contains(*c.assetId);
+    };
+    scan(m_view.clips);
+    if (project.compositions)
+        for (const Composition &comp : *project.compositions)
+            if (comp.id != m_view.id)
+                scan(comp.clips);
+    if (project.mainCompSnapshot && m_view.id != project.mainCompSnapshot->id)
+        scan(project.mainCompSnapshot->clips);
+    return used;
+}
+
+bool ProjectController::relinkAsset(const QString &assetId, const QUrl &url)
+{
+    const MediaAsset *found = asset(assetId);
+    if (!found || !url.isLocalFile())
+        return false;
+    const QString path = QFileInfo(url.toLocalFile()).absoluteFilePath();
+    QString error;
+    const std::optional<MediaInfo> info = probeMedia(path, &error);
+    if (!info || info->kind != found->kind) {
+        setStatus(QStringLiteral("%1 is not a usable %2 file.").arg(QFileInfo(path).fileName(), found->kind), true);
+        return false;
+    }
+    MediaAsset next = *found;
+    if (path != next.path)
+        next.relativePath.reset();
+    next.path = path;
+    next.resolvedPath = path;
+    next.duration = info->duration;
+    next.width = info->width;
+    next.height = info->height;
+    next.fps = info->fps;
+    next.hasAudio = info->hasAudio;
+    if (!m_session.updateAsset(next))
+        return false;
+    refresh();
+    setStatus(QStringLiteral("Located: %1").arg(QDir::toNativeSeparators(path)), false);
+    return true;
+}
+
+void ProjectController::revealAsset(const QString &assetId)
+{
+    const MediaAsset *found = asset(assetId);
+    if (!found || found->isOffline())
+        return;
+#ifdef Q_OS_WIN
+    QProcess explorer;
+    explorer.setProgram(QStringLiteral("explorer.exe"));
+    explorer.setNativeArguments(QStringLiteral("/select,\"%1\"").arg(QDir::toNativeSeparators(found->resolvedPath)));
+    explorer.startDetached();
+#endif
+}
+
+void ProjectController::matchSequenceTo(const QString &assetId)
+{
+    const MediaAsset *found = asset(assetId);
+    if (!found || found->width < 1 || found->height < 1)
+        return;
+    const double fps = found->kind == QLatin1String("video") && found->fps >= 1 ? found->fps : m_session.project().fps;
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_session.setSequence(found->width, found->height, fps))
+        refresh();
+}
+
+bool ProjectController::insertAssetRange(const QString &assetId, double from, double to)
+{
+    const MediaAsset *found = asset(assetId);
+    if (!found)
+        return false;
+    std::optional<double> start, length;
+    if (found->kind != QLatin1String("image") && (from >= 0 || to >= 0)) {
+        start = std::max(0.0, from);
+        length = (to >= 0 ? to : found->duration) - *start;
+        if (*length <= 0)
+            return false;
+    }
+    pause();
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addClip(assetId, {}, m_playhead, start, length);
+    if (id.isEmpty()) {
+        setStatus(QStringLiteral("Could not add the media to the timeline."), true);
+        return false;
+    }
+    refresh();
+    selectOnly(withLinked(id));
+    if (const Clip *added = clip(id))
+        jumpTo(added->end());
+    return true;
 }
 
 QStringList ProjectController::withLinked(const QString &id) const
@@ -1226,6 +1361,28 @@ void ProjectController::removeRamp()
     refresh();
 }
 
+void ProjectController::setMatte(const QString &matteClipId, const QString &mode)
+{
+    if (primary().isEmpty())
+        return;
+    m_session.commitGesture();
+    m_session.setMatte(primary(), matteClipId, mode);
+    refresh();
+}
+
+void ProjectController::setMatteMode(const QString &mode)
+{
+    const moga::Clip *c = clip(primary());
+    if (!c)
+        return;
+    const QString set = c->raw.value(QLatin1String("matteClipID")).toString();
+    if (set.isEmpty())
+        return;
+    m_session.commitGesture();
+    m_session.setMatte(primary(), set, mode);
+    refresh();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Keyframes
 
@@ -1529,7 +1686,88 @@ bool ProjectController::exportTo(const QUrl &url, bool prores, int resolution, b
         scale = double(resolution) / std::min(m_view.width, m_view.height);
     options.width = std::max(2, int(std::lround(m_view.width * scale)) & ~1);
     options.height = std::max(2, int(std::lround(m_view.height * scale)) & ~1);
+    return startExport(options);
+}
 
+QString ProjectController::exportPath(const QVariantMap &settings) const
+{
+    const QUrl folder = settings.value("folder").toUrl();
+    QString name = settings.value("name").toString().trimmed();
+    const QString format = settings.value("format").toString();
+    static const QStringList formats{"mp4", "mov", "mkv", "wav", "m4a", "flac"};
+    if (!folder.isLocalFile() || !formats.contains(format))
+        return {};
+    const QString suffix = QStringLiteral(".") + format;
+    if (name.endsWith(suffix, Qt::CaseInsensitive))
+        name.chop(suffix.size());
+    const QString forbidden = QStringLiteral("<>:\"/\\|?*");
+    if (name.isEmpty() || name.endsWith(QLatin1Char('.')) || std::any_of(name.cbegin(), name.cend(), [&](QChar c) {
+            return c < QLatin1Char(' ') || forbidden.contains(c);
+        }))
+        return {};
+    return QDir(folder.toLocalFile()).filePath(name + suffix);
+}
+
+bool ProjectController::fileExists(const QString &path) const { return QFileInfo::exists(path); }
+
+QUrl ProjectController::defaultExportFolder() const
+{
+    return hasPath() ? folderUrl()
+                     : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
+}
+
+bool ProjectController::exportWith(const QVariantMap &settings)
+{
+    if (m_exportThread)
+        return false;
+    ExportOptions options;
+    options.path = exportPath(settings);
+    if (options.path.isEmpty()) {
+        setStatus(QStringLiteral("Type a file name without \\ / : * ? \" < > | and choose a folder."), true);
+        return false;
+    }
+    if (!settings.value("overwrite").toBool() && QFileInfo::exists(options.path)) {
+        setStatus(QStringLiteral("%1 already exists: choose another name.").arg(QFileInfo(options.path).fileName()), true);
+        return false;
+    }
+    pause();
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_view.duration() <= 0) {
+        setStatus(QStringLiteral("The composition is empty: there is nothing to export."), true);
+        return false;
+    }
+    if (settings.value("range").toBool()) {
+        const auto range = markedRange(m_session.project(), m_view.duration());
+        if (!range.valid()) {
+            setStatus(QStringLiteral("Set Out after In before exporting."), true);
+            return false;
+        }
+        options.start = range.start;
+        options.end = range.end;
+    }
+    options.alpha = settings.value("alpha").toBool() && settings.value("format").toString() == QLatin1String("mov");
+    options.audio = settings.value("audio", true).toBool();
+    const int resolution = settings.value("resolution").toInt();
+    double scale = 1;
+    if (resolution == -2)
+        scale = 0.5;
+    else if (resolution > 0)
+        scale = double(resolution) / std::min(m_view.width, m_view.height);
+    options.width = std::max(2, int(std::lround(m_view.width * scale)) & ~1);
+    options.height = std::max(2, int(std::lround(m_view.height * scale)) & ~1);
+    if (settings.value("quality").toString() == QLatin1String("web"))
+        options.videoBitrate = int(std::clamp(options.width * options.height * m_view.fps * 0.07, 5e5, 4e7));
+    for (const MediaAsset &a : m_session.project().assets)
+        if (!a.isOffline() && sameFile(a.resolvedPath, options.path)) {
+            setStatus(QStringLiteral("Cannot export over one of the project's media files."), true);
+            return false;
+        }
+    return startExport(options);
+}
+
+bool ProjectController::startExport(const ExportOptions &options)
+{
     struct Result {
         bool ok = false;
         QString error;

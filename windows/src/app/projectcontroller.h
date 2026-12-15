@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editsession.h"
+#include "exporter.h"
 #include "player.h"
 #include "projectio.h"
 
@@ -118,6 +119,13 @@ public:
     // --- Media and clips ---
     Q_INVOKABLE void importUrls(const QList<QUrl> &urls);
     Q_INVOKABLE void removeAsset(const QString &assetId);
+    Q_INVOKABLE void removeAssets(const QStringList &assetIds); // one undo step
+    Q_INVOKABLE int clipsUsing(const QStringList &assetIds) const; // in every composition
+    Q_INVOKABLE bool relinkAsset(const QString &assetId, const QUrl &url); // "Locate…"
+    Q_INVOKABLE void revealAsset(const QString &assetId);
+    Q_INVOKABLE void matchSequenceTo(const QString &assetId);
+    // The Source Monitor's range (seconds into the footage; a negative one is unset) at the playhead.
+    Q_INVOKABLE bool insertAssetRange(const QString &assetId, double from, double to);
     Q_INVOKABLE bool addAssetToTimeline(const QString &assetId, double time, const QString &trackId = {});
     Q_INVOKABLE void addTitle();
     Q_INVOKABLE void addShape(const QString &preset);
@@ -167,6 +175,10 @@ public:
     Q_INVOKABLE void toggleRamp();
     Q_INVOKABLE void removeRamp();
 
+    // Track matte of the selected clip: the other clip (id) cuts it; empty id takes it out.
+    Q_INVOKABLE void setMatte(const QString &matteClipId, const QString &mode);
+    Q_INVOKABLE void setMatteMode(const QString &mode);
+
     // Keyframes of the selected clip at the playhead. track: x, y, scale, rotation, opacity.
     Q_INVOKABLE void toggleKey(const QString &track);    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
     Q_INVOKABLE void setKeyEase(const QString &track, const QString &ease);
@@ -199,6 +211,12 @@ public:
     // --- Export --- resolution: 0 as the composition, -2 half, otherwise the short side in pixels
     Q_INVOKABLE bool exportTo(const QUrl &url, bool prores, int resolution, bool useRange = false,
                               bool alpha = false);
+    // settings: folder (url), name, format (mp4 mov mkv wav m4a flac), alpha (mov), resolution, range,
+    // quality ("high" or "web"), audio, overwrite.
+    Q_INVOKABLE bool exportWith(const QVariantMap &settings);
+    Q_INVOKABLE QString exportPath(const QVariantMap &settings) const; // "" when the name is unusable
+    Q_INVOKABLE bool fileExists(const QString &path) const;
+    Q_INVOKABLE QUrl defaultExportFolder() const;
     Q_INVOKABLE void cancelExport();
 
 signals:
@@ -231,6 +249,8 @@ private:
     void selectOnly(const QStringList &ids);
     double snapped(double delta, const QList<double> &edges, double threshold) const;
     void removeRecovery();
+    const moga::MediaAsset *asset(const QString &id) const;
+    bool startExport(const moga::ExportOptions &options);
 
     struct Tab {
         moga::EditSession session;
