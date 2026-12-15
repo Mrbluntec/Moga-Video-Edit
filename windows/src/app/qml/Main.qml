@@ -424,6 +424,15 @@ ApplicationWindow {
                 MogaMenuItem { text: "Star"; onTriggered: window.controller.addShape("star") }
                 MogaMenuItem { text: "Line"; onTriggered: window.controller.addShape("line") }
             }
+            MogaMenu {
+                title: "Add Particles"
+                MogaMenuItem { text: "Sparks"; onTriggered: window.controller.addParticles("sparks") }
+                MogaMenuItem { text: "Snow"; onTriggered: window.controller.addParticles("snow") }
+                MogaMenuItem { text: "Embers"; onTriggered: window.controller.addParticles("embers") }
+                MogaMenuItem { text: "Fireflies"; onTriggered: window.controller.addParticles("fireflies") }
+                MogaMenuItem { text: "Stars"; onTriggered: window.controller.addParticles("stars") }
+                MogaMenuItem { text: "Confetti"; onTriggered: window.controller.addParticles("confetti") }
+            }
             MogaSeparator {}
             MogaMenuItem { text: "Add Video Track"; onTriggered: window.controller.addTrack("video") }
             MogaMenuItem { text: "Add Audio Track"; onTriggered: window.controller.addTrack("audio") }

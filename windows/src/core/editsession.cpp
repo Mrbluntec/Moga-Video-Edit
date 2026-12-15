@@ -1746,6 +1746,103 @@ bool EditSession::setShape(const QString &clipId, const QString &field, const QV
     });
 }
 
+QString EditSession::addParticles(double start, const QString &preset)
+{
+    // The Mac panel's presets (Particles.swift), each with its end colour; the solid's own
+    // colour is the birth one.
+    static const QHash<QString, QJsonObject> table{
+        {"sparks", {{"sprite", "spark"}, {"rate", 60.}, {"life", 1.2}, {"speed", .55}, {"angle", 0.},
+                    {"spread", 50.}, {"gravity", .6}, {"size", .022}, {"sizeEnd", .2}, {"x", .5}, {"y", .85},
+                    {"endColor", QJsonObject{{"r", 1.}, {"g", .25}, {"b", .05}, {"a", 1.}}}}},
+        {"snow", {{"sprite", "soft"}, {"rate", 45.}, {"life", 6.}, {"speed", .06}, {"angle", 180.},
+                  {"spread", 40.}, {"gravity", .02}, {"size", .018}, {"sizeEnd", 1.}, {"x", .5}, {"y", -.05},
+                  {"width", 1.1}, {"endColor", QJsonObject{{"r", 1.}, {"g", 1.}, {"b", 1.}, {"a", 1.}}},
+                  {"fadeColor", false}, {"prewarm", true}}},
+        {"embers", {{"sprite", "soft"}, {"rate", 35.}, {"life", 3.}, {"speed", .16}, {"angle", 0.},
+                    {"spread", 60.}, {"gravity", -.05}, {"size", .02}, {"sizeEnd", .1}, {"x", .5}, {"y", 1.02},
+                    {"width", .9}, {"endColor", QJsonObject{{"r", .9}, {"g", .1}, {"b", .02}, {"a", 1.}}},
+                    {"prewarm", true}}},
+        {"fireflies", {{"sprite", "soft"}, {"rate", 14.}, {"life", 5.}, {"speed", .05}, {"angle", 0.},
+                       {"spread", 360.}, {"gravity", 0.}, {"size", .03}, {"sizeEnd", 1.}, {"x", .5}, {"y", .5},
+                       {"width", .9}, {"endColor", QJsonObject{{"r", .7}, {"g", 1.}, {"b", .3}, {"a", 1.}}},
+                       {"prewarm", true}}},
+        {"stars", {{"sprite", "spark"}, {"rate", 25.}, {"life", 2.2}, {"speed", .22}, {"angle", 0.},
+                   {"spread", 360.}, {"gravity", 0.}, {"size", .03}, {"sizeEnd", .1}, {"x", .5}, {"y", .5},
+                   {"endColor", QJsonObject{{"r", 1.}, {"g", 1.}, {"b", 1.}, {"a", 1.}}}, {"fadeColor", false}}},
+        {"confetti", {{"sprite", "square"}, {"rate", 70.}, {"life", 3.5}, {"speed", .35}, {"angle", 0.},
+                      {"spread", 70.}, {"gravity", .55}, {"size", .016}, {"sizeEnd", 1.}, {"x", .5}, {"y", .1},
+                      {"width", .2}, {"endColor", QJsonObject{{"r", .2}, {"g", .6}, {"b", 1.}, {"a", 1.}}}}},
+    };
+    const auto it = table.find(preset);
+    if (!validTime(start) || it == table.constEnd())
+        return {};
+    static const QHash<QString, Rgba> births{
+        {"sparks", {1., .85, .3}}, {"snow", {1., 1., 1.}},   {"embers", {1., .75, .3}},
+        {"fireflies", {.95, 1., .6}}, {"stars", {1., 1., 1.}}, {"confetti", {1., .95, .5}},
+    };
+    QString id;
+    const bool done = edit(QStringLiteral("Add Particles"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("solid"), {}, std::max(0.0, snapFrame(p, start)), 5.0);
+        clip.raw.insert("color", colorJson(births.value(preset, Rgba{1., 1., .6, 1.})));
+        clip.raw.insert("particles", it.value());
+        id = clip.id;
+        return placeGenerated(p, clip, {});
+    });
+    return done ? id : QString();
+}
+
+bool EditSession::setParticles(const QString &clipId, const QString &field, const QVariant &value)
+{
+    return edit(QStringLiteral("Particles"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.precompId || c.kind != "solid" || !c.raw.value("particles").isObject())
+            return false;
+        QJsonObject spec = c.raw.value("particles").toObject();
+        if (field == "sprite") {
+            const QString sprite = value.toString();
+            if (sprite != "soft" && sprite != "dot" && sprite != "spark" && sprite != "square")
+                return false;
+            spec.insert("sprite", sprite);
+        } else if (field == "endColor") {
+            const auto rgba = value.toList();
+            if (rgba.size() != 4)
+                return false;
+            bool ok = true;
+            double v[4];
+            for (int k = 0; k < 4; ++k) {
+                v[k] = rgba.at(k).toDouble(&ok);
+                if (!ok || !std::isfinite(v[k]))
+                    return false;
+            }
+            spec.insert("endColor", colorJson({v[0], v[1], v[2], std::clamp(v[3], 0., 1.)}));
+        } else {
+            bool ok = false;
+            const double n = value.toDouble(&ok);
+            if (!ok || !std::isfinite(n))
+                return false;
+            if (field == "rate") spec.insert(field, std::clamp(n, 1., 300.));
+            else if (field == "life") spec.insert(field, std::clamp(n, .2, 8.));
+            else if (field == "speed") spec.insert(field, std::clamp(n, 0., 10.));
+            else if (field == "angle") spec.insert(field, std::clamp(n, -360., 360.));
+            else if (field == "spread") spec.insert(field, std::clamp(n, 0., 360.));
+            else if (field == "gravity") spec.insert(field, std::clamp(n, -5., 5.));
+            else if (field == "size") spec.insert(field, std::clamp(n, .001, 1.));
+            else if (field == "sizeEnd") spec.insert(field, std::clamp(n, 0., 3.));
+            else if (field == "x" || field == "y") spec.insert(field, std::clamp(n, -1., 2.));
+            else if (field == "width") spec.insert(field, std::clamp(n, 0., 2.));
+            else if (field == "seed") spec.insert(field, qRound(std::clamp(n, 0., 1e6)));
+            else return false;
+        }
+        if (spec == c.raw.value("particles").toObject())
+            return false;
+        c.raw.insert("particles", spec);
+        return true;
+    });
+}
+
 QString EditSession::addSolid(double start, const Rgba &color, double duration, const QString &trackId)
 {
     if (!validTime(start) || !validTime(duration) || duration <= 0)
@@ -1761,8 +1858,7 @@ QString EditSession::addSolid(double start, const Rgba &color, double duration, 
     return done ? id : QString();
 }
 
-QString EditSession::addTitle(const QString &text, double start, double duration, const QString &trackId)
-{
+QString EditSession::addTitle(const QString &text, double start, double duration, const QString &trackId){
     if (!validTime(start) || !validTime(duration) || duration <= 0)
         return {};
     QString id;

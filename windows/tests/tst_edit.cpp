@@ -474,6 +474,25 @@ private slots:
         QVERIFY(!f.s.setMatte(sound, up, {})); // sound has nothing the matte would cut
     }
 
+    void particles()
+    {
+        Fixture f;
+        const QString id = f.s.addParticles(0, "sparks");
+        QVERIFY(!id.isEmpty());
+        const QJsonObject spec = clip(f.s, id)->raw.value("particles").toObject();
+        QCOMPARE(spec.value("sprite").toString(), "spark");
+        QCOMPARE(spec.value("rate").toDouble(), 60.0);
+        QCOMPARE(clip(f.s, id)->duration, 5.0);
+        QVERIFY(f.s.setParticles(id, "rate", 30.0));
+        QCOMPARE(clip(f.s, id)->raw.value("particles").toObject().value("rate").toDouble(), 30.0);
+        QVERIFY(f.s.setParticles(id, "rate", 9000.0)); // clamped, not rejected
+        QCOMPARE(clip(f.s, id)->raw.value("particles").toObject().value("rate").toDouble(), 300.0);
+        QVERIFY(!f.s.setParticles(id, "sprite", "hexagon")); // no such sprite
+        QVERIFY(f.s.addParticles(2, "wtf") == QString()); // no such preset
+        QVERIFY(f.s.setParticles(id, "sprite", "dot"));
+        QCOMPARE(clip(f.s, id)->raw.value("particles").toObject().value("sprite").toString(), "dot");
+    }
+
     void keyframeAuthoring()
     {
         EditSession s;

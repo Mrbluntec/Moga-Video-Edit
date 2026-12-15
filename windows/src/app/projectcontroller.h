@@ -130,6 +130,8 @@ public:
     Q_INVOKABLE void addTitle();
     Q_INVOKABLE void addShape(const QString &preset);
     Q_INVOKABLE void setShape(const QString &field, const QVariant &value);
+    Q_INVOKABLE void addParticles(const QString &preset);
+    Q_INVOKABLE void setParticles(const QString &field, const QVariant &value);
     Q_INVOKABLE void addSolid();
 
     Q_INVOKABLE void select(const QString &clipId, bool additive);

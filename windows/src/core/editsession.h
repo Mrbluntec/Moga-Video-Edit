@@ -87,8 +87,12 @@ public:
     QString addClip(const QString &assetId, const QString &trackId, double start,
                     std::optional<double> sourceStart = std::nullopt,
                     std::optional<double> duration = std::nullopt);
+    // Other visual kinds live on the same kind of clip: a shape (ShapeSpec) or an emitter of
+    // particles (ParticleSpec, Particles.swift). The emitter's birth colour is the solid's.
     QString addShape(double start, const QString &preset);
     bool setShape(const QString &clipId, const QString &field, const QVariant &value);
+    QString addParticles(double start, const QString &preset);
+    bool setParticles(const QString &clipId, const QString &field, const QVariant &value);
     QString addSolid(double start, const Rgba &color = {}, double duration = 5, const QString &trackId = {});
     QString addTitle(const QString &text, double start = 0, double duration = 5, const QString &trackId = {});
 

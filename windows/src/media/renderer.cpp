@@ -1,6 +1,7 @@
 #include "renderer.h"
 #include "clipfx.h"
 #include "looks.h"
+#include "particles.h"
 #include "fxstack.h"
 #include "fxcatalog.h"
 #include "blend.h"
@@ -726,10 +727,8 @@ struct FrameRenderer::Impl {
                 const Composition inner = project.view(sub->id);
                 compose(project, inner, time - clip.start + clip.sourceStart, source, depth + 1);
             } else {
-                // Particles and vector masks are not drawn yet; a full-frame block would hide what
-                // is below.
-                if (clip.raw.value(QLatin1String("particles")).isObject()
-                    || !clip.raw.value(QLatin1String("vectorMasks")).toArray().isEmpty())
+                // Vector masks are not drawn yet; a full-frame block would hide what is below.
+                if (!clip.raw.value(QLatin1String("vectorMasks")).toArray().isEmpty())
                     return;
                 // A vector shape is drawn in place of the plain colour: its fill is that colour,
                 // and masks, effects and blends compose over it like over any image.
@@ -741,6 +740,14 @@ struct FrameRenderer::Impl {
                     if (source.isNull())
                         solid = color(clip.raw.value(QLatin1String("color")).toObject(),
                                       QColor::fromRgbF(0.16f, 0.16f, 0.2f));
+                } else if (clip.raw.value(QLatin1String("particles")).isObject()) {
+                    // The emitter draws on its own image; nothing alive keeps the frame empty.
+                    source = particles::image(clip.raw.value(QLatin1String("particles")).toObject(),
+                                              color(clip.raw.value(QLatin1String("color")).toObject(),
+                                                    QColor::fromRgbF(1.0f, 0.9f, 0.4f)),
+                                              u, canvas);
+                    if (source.isNull())
+                        return;
                 } else {
                     solid = color(clip.raw.value(QLatin1String("color")).toObject(),
                                   QColor::fromRgbF(0.16f, 0.16f, 0.2f));
@@ -891,8 +898,6 @@ QStringList unsupportedFeatures(const Project &project)
                 add(QStringLiteral("3D models"));
             if (hasList("vectorMasks"))
                 add(QStringLiteral("Masks"));
-            if (has("particles"))
-                add(QStringLiteral("Particles"));
             if (has("layer3D"))
                 add(QStringLiteral("3D layers and parenting"));
             if (isOn(o.value(QLatin1String("voiceIsolation"))))

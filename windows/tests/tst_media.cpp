@@ -472,6 +472,34 @@ private slots:
         QVERIFY(lumaCut.pixelColor(160, 90).alpha() > 60 && lumaCut.pixelColor(160, 90).alpha() < 180);
     }
 
+    void particleRender()
+    {
+        Project p = emptyProject();
+        Clip emitter = clip("emit", "solid", "V1", 0, 2);
+        emitter.raw["color"] = QJsonObject{{"r", 1.0}, {"g", 0.9}, {"b", 0.4}, {"a", 1.0}};
+        // The toggle default uses no prewarm: nothing alive at t = 0.
+        emitter.raw["particles"] = QJsonObject{{"sprite", "dot"}, {"rate", 40.0}, {"life", 1.0},
+                                               {"speed", 0.2}, {"angle", 180.0}, {"seed", 7},
+                                               {"size", 0.03}, {"opacity", 1.0}};
+        p.clips << emitter;
+        FrameRenderer renderer;
+        const QImage start = renderer.render(p, {}, 0.0, QSize(320, 180), true);
+        QCOMPARE(start.pixelColor(160, 90).alpha(), 0); // the emitter's block stays hidden, and
+                                                       // without prewarm nothing has been born yet
+        const QImage at = renderer.render(p, {}, 1.0, QSize(320, 180), true);
+        bool ink = false;
+        int painted = 0;
+        for (int y = 0; y < at.height(); ++y)
+            for (int x = 0; x < at.width(); ++x)
+                if (at.pixelColor(x, y).alpha())
+                    ++painted;
+        ink = painted > 12;
+        QVERIFY2(ink, "particles are drawn");
+        // Stateless: the same instant draws the same picture.
+        const QImage again = renderer.render(p, {}, 1.0, QSize(320, 180), true);
+        QCOMPARE(again, at);
+    }
+
     void exportMp4AndMov()
     {
         QString error;

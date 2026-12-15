@@ -637,6 +637,8 @@ QVariantMap ProjectController::selected() const
     }
     // The track matte, with the clips earlier video tracks offer to cut with.
     if (isVisual(*c)) {
+        if (c->raw.value(QLatin1String("particles")).isObject())
+            map.insert("particles", c->raw.value(QLatin1String("particles")).toObject().toVariantMap());
         QVariantList candidates;
         const qsizetype mine = [this, &c] {
             for (qsizetype i = 0; i < m_view.videoTracks.size(); ++i)
@@ -1575,6 +1577,22 @@ void ProjectController::redo()
 {
     m_drag.reset();
     if (m_session.redo())
+        refresh();
+}
+
+void ProjectController::addParticles(const QString &preset)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addParticles(m_playhead, preset);
+    refresh();
+    if (!id.isEmpty())
+        selectOnly({id});
+}
+
+void ProjectController::setParticles(const QString &field, const QVariant &value)
+{
+    if (m_session.setParticles(primary(), field, value))
         refresh();
 }
 
