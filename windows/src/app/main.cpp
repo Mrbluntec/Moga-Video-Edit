@@ -3,6 +3,7 @@
 #include "thumbnailprovider.h"
 #include "projectcontroller.h"
 #include "selftest.h"
+#include "startup.h"
 #include "mcpserver.h"
 
 #include <QCommandLineParser>
@@ -11,11 +12,18 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QQmlApplicationEngine>
+#include <QQmlError>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
+
+#ifdef Q_OS_WIN
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 #include <cstdio>
 #include <memory>
@@ -25,6 +33,20 @@ namespace {
 void printError(const QString &message)
 {
     std::fprintf(stderr, "moga_video_edit: %s\n", qPrintable(message));
+}
+
+// The GUI build has no console, so a startup failure would vanish: tell the person in a message box.
+// Never shown by --selftest, --screenshot or an offscreen run (CI), which read the exit code instead.
+void reportFatal(const QString &message, bool interactive)
+{
+    printError(message);
+#ifdef Q_OS_WIN
+    if (interactive)
+        MessageBoxW(nullptr, reinterpret_cast<const wchar_t *>(message.utf16()),
+                    L"Moga Video Edit", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#else
+    Q_UNUSED(interactive)
+#endif
 }
 
 bool writePng(const QImage &image, const QString &path)
@@ -68,7 +90,10 @@ int main(int argc, char *argv[])
                                       QStringLiteral("Test the application end to end in <folder> and quit."),
                                       QStringLiteral("folder"));
     const QCommandLineOption noMcp(QStringLiteral("no-mcp"), QStringLiteral("Do not start the MCP server on 127.0.0.1:47920."));
-    parser.addOptions({screenshot, selftest, noMcp});
+    const QCommandLineOption themeOption(QStringLiteral("theme"),
+                                         QStringLiteral("Draw with <name> (auto, moga, dark, grey, amber, light) for this run, e.g. with --screenshot."),
+                                         QStringLiteral("name"));
+    parser.addOptions({screenshot, selftest, noMcp, themeOption});
     parser.process(app);
 
     const QStringList files = parser.positionalArguments();
@@ -111,6 +136,8 @@ int main(int argc, char *argv[])
             printError(QStringLiteral("--screenshot needs a project."));
         return 2;
     }
+    if (parser.isSet(themeOption))
+        controller.setPref(QStringLiteral("appearance"), parser.value(themeOption)); // this run only unless prefs are on
     if (testing)
         controller.player().setVolume(0);
     else if (!capture) {
@@ -123,15 +150,28 @@ int main(int argc, char *argv[])
     engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
     engine.addImageProvider(QStringLiteral("wave"), new WaveformProvider);
     engine.addImageProvider(QStringLiteral("skim"), new SkimProvider);
-    engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}, {"history", QVariant::fromValue(&history)}, {"showHome", !testing && !capture && (files.isEmpty() || !opened)}});
+    engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}, {"history", QVariant::fromValue(&history)}, {"showHome", startsOnHome(testing, capture, files, opened)}});
+    QStringList loadProblems;
+    QObject::connect(&engine, &QQmlApplicationEngine::warnings, &engine, [&loadProblems](const QList<QQmlError> &list) {
+        for (const QQmlError &e : list)
+            loadProblems << e.toString();
+    });
     engine.loadFromModule("MogaVideoEdit", "Main");
+    const bool interactive = !testing && !capture && QGuiApplication::platformName() != QLatin1String("offscreen");
     if (engine.rootObjects().isEmpty()) {
         for (const auto &message : qmlWarnings) printError(message);
+        loadProblems.removeDuplicates();
+        reportFatal(QStringLiteral("The interface could not be loaded. The installation may be incomplete: reinstall "
+                                   "Moga Video Edit, or restore the qml folder next to the program.\n\n%1")
+                        .arg(loadProblems.mid(0, 6).join(QLatin1Char('\n'))),
+                    interactive);
         return 1;
     }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
-    if (!window)
+    if (!window) {
+        reportFatal(QStringLiteral("The main window could not be created."), interactive);
         return 1;
+    }
 
     if (testing) {
         const QString out = QDir::current().absoluteFilePath(parser.value(selftest));

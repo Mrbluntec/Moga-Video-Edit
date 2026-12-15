@@ -7,11 +7,24 @@ Rectangle {
     objectName: "timeline"
     required property var controller
 
-    readonly property int headerWidth: 400
+    readonly property int headerWidth: 456
+    // Skimming (K): hovering over the lanes moves the playhead while nothing plays.
+    property bool skimming: controller.pref("timeline.skimming", false) === true
+    function toggleSkimming() {
+        skimming = !skimming
+        controller.setPref("timeline.skimming", skimming)
+    }
+    // The Mac toolbar's Strip (filmstrips), Sticky Edges and Audio Scrubbing are not here: Windows draws no
+    // filmstrips, does not ripple neighbours when a clip's length changes and does not play sound while
+    // scrubbing, so a switch for them would do nothing (see docs/WINDOWS-UI-PARITY.md, "Pendiente").
+    // Pen Tool (G): lit here and in the viewer; the window owns the state.
+    property bool penActive: false
+    signal penToggled
     readonly property int rowHeight: 40
     readonly property int toolbarY: 30
-    readonly property int rulerY: 64
-    readonly property int lanesY: 88
+    readonly property int toolbarHeight: 44 // the Mac's toolbar (TimelinePanel.swift)
+    readonly property int rulerY: toolbarY + toolbarHeight
+    readonly property int lanesY: rulerY + 24
     // "select" or "cut": clicking a clip with the cut tool splits it there.
     property string tool: "select"
     // Times of the keyframe being dragged, in seconds into its clip.
@@ -78,7 +91,8 @@ Rectangle {
     ListView {
         x: 1
         y: 1
-        width: parent.width - 2
+        id: compTabs
+        width: Math.max(0, Math.min(contentWidth, parent.width - 2 - tabTail.width))
         height: 28
         orientation: ListView.Horizontal
         boundsBehavior: Flickable.StopAtBounds
@@ -139,15 +153,93 @@ Rectangle {
         }
     }
 
+    // After the tabs, as on the Mac: "+" (New Composition), "Back to Main Comp" inside a pre-comp, WxH · fps.
+    Row {
+        id: tabTail
+        x: 1 + compTabs.width + 4
+        y: 3
+        height: 22
+        spacing: 6
+        Rectangle {
+            width: 22
+            height: 22
+            radius: 5
+            color: plusArea.containsMouse ? Theme.hover : Qt.rgba(Theme.field.r, Theme.field.g, Theme.field.b, 0.6)
+            Text {
+                anchors.centerIn: parent
+                text: "+"
+                color: Theme.dim
+                font.pixelSize: 14
+                font.bold: true
+            }
+            MouseArea {
+                id: plusArea
+                anchors.fill: parent
+                hoverEnabled: true
+                onClicked: {
+                    timeline.interacted()
+                    timeline.controller.createComposition()
+                }
+            }
+            ToolTip.visible: plusArea.containsMouse
+            ToolTip.text: "New Composition"
+        }
+        Rectangle {
+            visible: timeline.controller.currentComposition !== ""
+            width: backText.implicitWidth + 18
+            height: 22
+            radius: 11
+            color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, backArea.containsMouse ? 0.24 : 0.14)
+            Text {
+                id: backText
+                anchors.centerIn: parent
+                text: "↩ Back to Main Comp"
+                color: Theme.accent
+                font.pixelSize: 10
+                font.bold: true
+            }
+            MouseArea {
+                id: backArea
+                anchors.fill: parent
+                hoverEnabled: true
+                onClicked: {
+                    timeline.interacted()
+                    timeline.controller.openComposition("")
+                }
+            }
+            ToolTip.visible: backArea.containsMouse
+            ToolTip.text: "Return to Main Composition"
+        }
+        Text {
+            anchors.verticalCenter: undefined
+            height: 22
+            verticalAlignment: Text.AlignVCenter
+            text: timeline.controller.composition.width + "×" + timeline.controller.composition.height + " · "
+                  + Math.round(timeline.controller.composition.fps) + " fps"
+            color: Theme.faint
+            font.family: Theme.mono
+            font.pixelSize: 10
+        }
+    }
+
     component ToolButton: MogaButton {
+        id: tool
         property bool active: false
         property string tip
+        property string glyph // an icon (TransportIcon) instead of the text
         implicitHeight: 24
+        implicitWidth: glyph !== "" ? 30 : Math.max(implicitBackgroundWidth, implicitContentWidth + leftPadding + rightPadding)
         leftPadding: 7
         rightPadding: 7
         opacity: enabled ? 1 : 0.4
         ToolTip.visible: hovered && tip !== ""
         ToolTip.text: tip
+        TransportIcon {
+            visible: tool.glyph !== ""
+            anchors.centerIn: parent
+            name: tool.glyph
+            tint: tool.active ? Theme.accent : Theme.text
+        }
         Rectangle {
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
@@ -160,20 +252,39 @@ Rectangle {
 
     // Toolbar
     Row {
+        id: leftTools
         x: 8
-        y: timeline.toolbarY + 4
+        y: timeline.toolbarY + (timeline.toolbarHeight - height) / 2
+        height: 24
         spacing: 4
         ToolButton {
-            text: "Select"
-            tip: "Selection tool"
-            active: timeline.tool === "select"
-            onClicked: timeline.tool = "select"
+            objectName: "selectTool"
+            glyph: "select"
+            tip: "Select (V or A)"
+            active: timeline.tool === "select" && !timeline.penActive
+            onClicked: {
+                if (timeline.penActive)
+                    timeline.penToggled()
+                timeline.tool = "select"
+            }
         }
         ToolButton {
-            text: "Cut"
-            tip: "Cut tool"
-            active: timeline.tool === "cut"
-            onClicked: timeline.tool = "cut"
+            objectName: "cutTool"
+            glyph: "cut"
+            tip: "Cut (C)"
+            active: timeline.tool === "cut" && !timeline.penActive
+            onClicked: {
+                if (timeline.penActive)
+                    timeline.penToggled()
+                timeline.tool = "cut"
+            }
+        }
+        ToolButton {
+            objectName: "penTool"
+            glyph: "pen"
+            tip: "Pen Tool (G)"
+            active: timeline.penActive
+            onClicked: timeline.penToggled()
         }
         Item { width: 8; height: 1 }
         ToolButton {
@@ -200,8 +311,29 @@ Rectangle {
             text: "■  Solid"
             onClicked: timeline.controller.addSolid()
         }
+        ToolButton {
+            objectName: "camChip"
+            visible: timeline.width >= 900
+            text: "Cam"
+            tip: "New 3D Camera (50 mm)"
+            onClicked: timeline.controller.addCamera3D(50)
+        }
+        ToolButton {
+            objectName: "lightChip"
+            visible: timeline.width >= 900
+            text: "Light"
+            tip: "New 3D Light (point)"
+            onClicked: timeline.controller.addLight3D("point")
+        }
+        ToolButton {
+            objectName: "nullChip"
+            visible: timeline.width >= 900
+            text: "Null"
+            tip: "New 3D Null Object"
+            onClicked: timeline.controller.addNull3D()
+        }
         Row {
-            visible: viewTools.x > 600
+            visible: viewTools.x > 600 + 160
             spacing: 4
             ToolButton {
                 text: "I"
@@ -216,7 +348,8 @@ Rectangle {
                 onClicked: timeline.controller.setRangePoint(false)
             }
             ToolButton {
-                text: "?"
+                text: "✕"
+                font.family: "Segoe UI Symbol"
                 tip: "Clear In and Out (Shift+X)"
                 enabled: timeline.limits.hasIn || timeline.limits.hasOut
                 onClicked: timeline.controller.clearRange()
@@ -228,7 +361,7 @@ Rectangle {
         anchors.right: parent.right
         id: viewTools
         anchors.rightMargin: 8
-        y: timeline.toolbarY + 4
+        y: timeline.toolbarY + (timeline.toolbarHeight - 24) / 2
         spacing: 4
         ToolButton {
             text: "+ V"
@@ -242,8 +375,15 @@ Rectangle {
         }
         ToolButton {
             text: "Snap"
+            tip: "Snapping (N)"
             active: timeline.controller.snapping
             onClicked: timeline.controller.snapping = !timeline.controller.snapping
+        }
+        ToolButton {
+            text: "Skim"
+            tip: "Skimming (K)"
+            active: timeline.skimming
+            onClicked: timeline.toggleSkimming()
         }
         ToolButton {
             text: "−"
@@ -662,6 +802,11 @@ Rectangle {
             color: Theme.accent
         }
 
+        HoverHandler {
+            enabled: timeline.skimming && !timeline.controller.playing
+            onPointChanged: if (!pointer.pressed && point.position.x >= 0)
+                timeline.controller.playhead = Math.max(0, (point.position.x + timeline.scrollX) / timeline.pps)
+        }
         MouseArea {
             id: pointer
             anchors.fill: parent

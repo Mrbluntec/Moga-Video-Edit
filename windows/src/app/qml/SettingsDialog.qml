@@ -7,7 +7,7 @@ Dialog {
     id: dialog
     required property var controller
     objectName: "settingsDialog"
-    width: 460
+    width: 520
     anchors.centerIn: parent
     modal: true
     title: "Settings"
@@ -66,8 +66,111 @@ Dialog {
         }
     }
 
+    // The editor in miniature in a theme's colours (the Mac's ThemePreview): media, viewer and inspector over the timeline.
+    component ThemePreview: Item {
+        property var pal
+        property real from: 0 // Auto draws two halves: this is the left edge shown of the preview
+        clip: true
+        Rectangle { anchors.fill: parent; color: pal.bg }
+        Rectangle { width: parent.width; height: parent.height * 0.11; color: pal.panel }
+        Rectangle { x: parent.width * 0.84; y: parent.height * 0.028; width: parent.width * 0.12; height: parent.height * 0.055; radius: height / 2; color: pal.text }
+        Rectangle { y: parent.height * 0.11; width: parent.width * 0.22; height: parent.height * 0.45; color: pal.panel }
+        Repeater {
+            model: 3
+            Rectangle {
+                required property int index
+                x: parent.width * 0.025; y: parent.height * (0.17 + index * 0.11); width: parent.width * 0.08; height: parent.height * 0.07
+                radius: 1.5; color: pal.video
+            }
+        }
+        Rectangle { x: parent.width * 0.29; y: parent.height * 0.16; width: parent.width * 0.42; height: parent.height * 0.33; color: "black" }
+        Rectangle { x: parent.width * 0.78; y: parent.height * 0.11; width: parent.width * 0.22; height: parent.height * 0.45; color: pal.panel }
+        Repeater {
+            model: 3
+            Rectangle {
+                required property int index
+                x: parent.width * 0.81; y: parent.height * (0.19 + index * 0.09); width: parent.width * 0.16; height: 2
+                color: Qt.rgba(Qt.color(pal.ink).r, Qt.color(pal.ink).g, Qt.color(pal.ink).b, 0.25)
+            }
+        }
+        Rectangle { y: parent.height * 0.56; width: parent.width; height: parent.height * 0.07; color: pal.panel }
+        Repeater {
+            model: 3
+            Rectangle {
+                required property int index
+                y: parent.height * (0.65 + index * 0.12); width: parent.width; height: parent.height * 0.1; color: pal.lane
+            }
+        }
+        Repeater {
+            model: [[0.04, 0.2], [0.25, 0.28], [0.54, 0.16]]
+            Item {
+                required property var modelData
+                Rectangle {
+                    x: parent.parent.width * modelData[0]; y: parent.parent.height * 0.65; width: parent.parent.width * modelData[1]
+                    height: parent.parent.height * 0.1; radius: 2; color: pal.video; border.color: pal.clipStroke
+                }
+                Rectangle {
+                    x: parent.parent.width * modelData[0]; y: parent.parent.height * 0.77; width: parent.parent.width * modelData[1]
+                    height: parent.parent.height * 0.1; radius: 2; color: pal.audio; border.color: pal.clipStroke
+                }
+            }
+        }
+        Rectangle { x: parent.width * 0.04; y: parent.height * 0.89; width: parent.width * 0.66; height: parent.height * 0.1; radius: 2; color: pal.audio; border.color: pal.clipStroke }
+        Rectangle { x: parent.width * 0.36; y: parent.height * 0.56; width: 1.5; height: parent.height * 0.44; color: pal.accent }
+    }
+    component ThemeChoice: Item {
+        id: choice
+        required property string key
+        readonly property bool selected: Theme.appearance === key
+        width: 68
+        height: 66
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 48; radius: 9; color: "transparent"
+            border.width: 2
+            border.color: choice.selected ? Theme.accent : (area.containsMouse ? Theme.hairline : "transparent")
+            Item {
+                x: 3; y: 3; width: parent.width - 6; height: parent.height - 6
+                // Auto: Light on the left, Dark on the right.
+                ThemePreview { anchors.fill: parent; pal: Theme.palettes[choice.key === "auto" ? "light" : choice.key] }
+                Item {
+                    visible: choice.key === "auto"
+                    x: parent.width / 2; width: parent.width / 2; height: parent.height; clip: true
+                    ThemePreview { x: -parent.width; width: parent.width * 2; height: parent.height; pal: Theme.palettes.dark }
+                }
+            }
+        }
+        Text {
+            y: 52
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: Theme.titles[choice.key]
+            color: choice.selected ? Theme.text : Theme.dim
+            font.pixelSize: 11
+            font.bold: choice.selected
+        }
+        MouseArea {
+            id: area
+            objectName: "theme_" + choice.key
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: {
+                Theme.appearance = choice.key
+                dialog.controller.setPref("appearance", choice.key)
+            }
+        }
+    }
+
     contentItem: Column {
         spacing: 2
+        Heading { text: "APPEARANCE" }
+        Row {
+            spacing: 10
+            bottomPadding: 6
+            Repeater {
+                model: Theme.names
+                ThemeChoice { required property string modelData; key: modelData }
+            }
+        }
         Heading { text: "GENERAL" }
         Row2 {
             label: "Autosave a recovery copy every 15 seconds"
@@ -135,18 +238,7 @@ Dialog {
                 }
             }
         }
-        Heading { text: "LANGUAGE" }
-        Row2 {
-            label: "Speech language (captions, transcripts)"
-            MogaCombo {
-                objectName: "prefLanguage"
-                implicitWidth: 150
-                readonly property var names: ["English", "Español", "Português", "Français", "Deutsch", "Italiano"]
-                model: names
-                currentIndex: Math.max(0, names.indexOf(dialog.value("speechLanguage", "English")))
-                onActivated: index => dialog.controller.setPref("speechLanguage", names[index])
-            }
-        }
+        // The Mac's "Speech language" is left out: Windows has no speech recognition, so it would change nothing.
         Text {
             width: parent.width
             topPadding: 8

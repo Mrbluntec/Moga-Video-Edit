@@ -28,8 +28,10 @@ ApplicationWindow {
     // The Mac's 1480x940, or what the screen leaves (title bar and taskbar included).
     width: Math.max(minimumWidth, Math.min(1480, Screen.desktopAvailableWidth))
     height: Math.max(minimumHeight, Math.min(940, Screen.desktopAvailableHeight - 40))
-    minimumWidth: 1080
-    minimumHeight: 680
+    // Logical pixels: at 150-200% display scaling a 1080p screen is only 1280x720 or 960x540, so the minimum
+    // never asks for more than the screen has (title bar and taskbar included).
+    minimumWidth: Math.min(1080, Math.max(800, Screen.desktopAvailableWidth))
+    minimumHeight: Math.min(680, Math.max(480, Screen.desktopAvailableHeight - 40))
     visible: true
     color: Theme.bg
     title: controller.fileName + (controller.dirty ? " •" : "") + " — Moga Video Edit"
@@ -55,6 +57,17 @@ ApplicationWindow {
     property var afterSave: null
     property bool viewerOnly: false // F: only the viewer, full screen
     property int visibilityBefore: Window.Windowed
+    property bool alignToSafe: false // Clip > Align > Align to Safe Margin (80%)
+    property bool penTool: false // Clip > Pen Tool (G): draws Bézier masks in the viewer (the controller owns the tool)
+    onPenToolChanged: if (controller.penOn !== penTool) controller.penOn = penTool
+    Connections {
+        target: window.controller
+        function onPenChanged() {
+            if (window.penTool !== window.controller.penOn)
+                window.penTool = window.controller.penOn
+        }
+    }
+    readonly property real zoomStep: 1.4 // as on the Mac (model.zoom(by: 1.4))
     property bool mediaShown: true
     property bool inspectorShown: true
 
@@ -130,7 +143,9 @@ ApplicationWindow {
 
     onClosing: close => {
         if (controller.exporting) {
+            // Closing now would throw the export away: show its progress with the Cancel button instead.
             close.accepted = false
+            progressDialog.open()
             return
         }
         if (controller.activateDirtyTab()) {
@@ -142,7 +157,24 @@ ApplicationWindow {
         }
     }
 
+    // True when the window started on Home (always, except when a project was opened from the command line):
+    // work restored from the last session then waits behind Home instead of taking the screen.
+    property bool launchedHome: false
+    function recoverAtLaunch() {
+        controller.recover()
+        if (launchedHome)
+            showHome = true
+    }
+
+    // The theme chosen in Settings > Appearance (a preference, like the Mac's "appearance").
+    Connections {
+        target: window.controller
+        function onPrefsChanged() { Theme.appearance = String(window.controller.pref("appearance", "moga")) }
+    }
+
     Component.onCompleted: {
+        Theme.appearance = String(controller.pref("appearance", "moga"))
+        launchedHome = showHome
         if (!showHome) root.forceActiveFocus()
         history.record(recentUrl)
         if (controller.hasRecovery())
@@ -194,14 +226,53 @@ ApplicationWindow {
             window.controller.importLottie(selectedFile.toString())
             const left = window.controller.lottieNotes()
             lottieNotes.notes = left
+            lottieNotes.title = "Lottie Import"
+            lottieNotes.heading = "Left out of the import:"
             if (left.length > 0)
                 lottieNotes.open()
+        }
+    }
+    FileDialog {
+        id: lottieExportDialog
+        objectName: "lottieExportDialog"
+        title: "Export Lottie"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        currentFolder: window.controller.folderUrl
+        nameFilters: ["Lottie animation (*.json)"]
+        onAccepted: {
+            if (window.controller.exportLottie(selectedFile.toString())) {
+                const left = window.controller.lottieExportNotes()
+                if (left.length > 0) {
+                    lottieNotes.heading = "Lottie cannot express these; they were left out of the export:"
+                    lottieNotes.title = "Lottie Export"
+                    lottieNotes.notes = left
+                    lottieNotes.open()
+                }
+            }
+        }
+    }
+    FolderDialog {
+        id: packageDialog
+        objectName: "packageDialog"
+        title: "Package Project: choose the destination folder"
+        onAccepted: {
+            if (window.controller.packageProject(selectedFolder.toString())) {
+                const missing = window.controller.packageNotes()
+                if (missing.length > 0) {
+                    lottieNotes.heading = "These media files could not be found and were not copied:"
+                    lottieNotes.title = "Package Project"
+                    lottieNotes.notes = missing
+                    lottieNotes.open()
+                }
+            }
         }
     }
     Dialog {
         id: lottieNotes
         objectName: "lottieNotes"
         property var notes: []
+        property string heading: "Left out of the import:"
         width: 460
         anchors.centerIn: parent
         modal: true
@@ -209,7 +280,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnEscape
         contentItem: Text {
             wrapMode: Text.Wrap
-            text: "Left out of the import:\n\n• " + lottieNotes.notes.join("\n• ")
+            text: lottieNotes.heading + "\n\n• " + lottieNotes.notes.join("\n• ")
             textFormat: Text.PlainText
             color: Theme.text
         }
@@ -340,7 +411,7 @@ ApplicationWindow {
             MogaButton {
                 text: "Recover"
                 onClicked: {
-                    window.controller.recover()
+                    window.recoverAtLaunch()
                     recoveryDialog.close()
                 }
             }
@@ -423,7 +494,7 @@ ApplicationWindow {
         onClosed: window.focusBack()
     }
 
-    AboutDialog { id: aboutDialog; onClosed: window.focusBack() }
+    AboutDialog { id: aboutDialog; noticesUrl: window.controller.noticesUrl(); onClosed: window.focusBack() }
     SettingsDialog { id: settingsDialog; controller: window.controller; onClosed: window.focusBack() }
     ShortcutsDialog { id: shortcutsDialog; onClosed: window.focusBack() }
     Dialog {
@@ -495,12 +566,38 @@ ApplicationWindow {
                 MogaMenuItem { text: "Square 1080×1080"; onTriggered: window.newProject(1080, 1080, 30) }
             }
             MogaMenuItem { text: "Open…"; keys: "Ctrl+O"; onTriggered: window.openProject() }
+            MogaMenu {
+                id: recentMenu
+                title: "Open Recent"
+                property var recents: []
+                onAboutToShow: recents = window.history ? window.history.list() : []
+                Repeater {
+                    model: recentMenu.recents
+                    delegate: MogaMenuItem {
+                        required property var modelData
+                        text: modelData.name.replace("&", "&&")
+                        enabled: !modelData.missing
+                        onTriggered: {
+                            const path = modelData.path
+                            window.guarded(() => window.controller.open(window.history.local(path)))
+                        }
+                    }
+                }
+                MogaSeparator { visible: recentMenu.recents.length > 0 }
+                MogaMenuItem {
+                    text: "Clear Menu"
+                    enabled: recentMenu.recents.length > 0
+                    onTriggered: { window.history.clear(); recentMenu.recents = [] }
+                }
+            }
             MogaSeparator {}
             MogaMenuItem { text: "Save"; keys: "Ctrl+S"; onTriggered: window.saveThen(null) }
             MogaMenuItem { text: "Save As…"; keys: "Ctrl+Shift+S"; onTriggered: saveDialog.open() }
             MogaSeparator {}
             MogaMenuItem { text: "Import Media…"; keys: "Ctrl+I"; onTriggered: importDialog.open() }
-            MogaMenuItem { text: "Import Lottie…"; onTriggered: lottieDialog.open() }
+            MogaMenuItem { text: "Import Lottie…"; onTriggered: { lottieNotes.title = "Lottie Import"; lottieNotes.heading = "Left out of the import:"; lottieDialog.open() } }
+            MogaMenuItem { text: "Export Lottie…"; enabled: window.controller.rows.length > 0; onTriggered: lottieExportDialog.open() }
+            MogaMenuItem { text: "Package Project…"; onTriggered: packageDialog.open() }
             MogaMenuItem {
                 text: "Export…"
                 keys: "Ctrl+E"
@@ -516,7 +613,8 @@ ApplicationWindow {
             MogaMenuItem { text: "Make Proxies for All Media"; enabled: !window.controller.proxiesBusy; onTriggered: window.controller.makeProxies([]) }
             MogaSeparator {}
             MogaMenuItem { text: "Close Other Projects"; enabled: window.controller.tabs.length > 1; onTriggered: window.closeOthers() }
-            MogaMenuItem { text: "Close"; keys: "Ctrl+W"; onTriggered: window.close() }
+            MogaMenuItem { text: "Close Tab"; keys: "Ctrl+W"; onTriggered: window.guarded(() => window.controller.closeTab()) }
+            MogaMenuItem { text: "Exit"; keys: "Alt+F4"; onTriggered: window.close() }
         }
         MogaMenu {
             title: "Edit"
@@ -533,13 +631,91 @@ ApplicationWindow {
             readonly property bool picked: window.controller.selection.length > 0
             MogaMenuItem { text: "Split at Playhead"; keys: "Ctrl+K"; onTriggered: window.controller.splitAtPlayhead() }
             MogaMenuItem { text: "Pre-compose Selected"; keys: "Ctrl+Alt+P"; enabled: clipMenu.picked; onTriggered: window.controller.precomposeSelection() }
+            MogaMenuItem { text: "New Composition"; onTriggered: window.controller.createComposition() }
             MogaMenuItem { text: "Add Dissolve"; keys: "Ctrl+D"; enabled: clipMenu.picked; onTriggered: window.addDissolve() }
+            MogaMenuItem { text: "Even Out Audio Levels"; onTriggered: window.controller.evenOutLevels() }
             MogaMenuItem { text: "Duplicate"; keys: "Ctrl+Shift+D"; enabled: clipMenu.picked; onTriggered: window.controller.duplicateSelection() }
+            MogaMenuItem { text: "Detach Audio"; keys: "Ctrl+Shift+L"; enabled: clipMenu.picked; onTriggered: window.controller.detachAudio() }
+            MogaMenuItem { text: "Freeze Frame"; keys: "Alt+F"; enabled: clipMenu.picked; onTriggered: window.controller.freezeFrame() }
+            MogaMenuItem { text: "Reverse"; keys: "Alt+R"; enabled: clipMenu.picked; onTriggered: window.controller.reverseSelection() }
+            MogaMenuItem { objectName: "penMenu"; text: window.penTool ? "Exit Pen Tool" : "Pen Tool"; keys: "G"; onTriggered: window.penTool = !window.penTool }
+            MogaMenuItem {
+                text: "3D Layer"
+                checkable: true
+                checked: window.controller.selected.is3D === true
+                enabled: clipMenu.picked
+                onTriggered: window.controller.toggle3DSelection()
+            }
+            MogaMenu {
+                title: "New 3D Camera"
+                Repeater {
+                    model: [15, 24, 35, 50, 80, 135]
+                    delegate: MogaMenuItem {
+                        required property int modelData
+                        text: modelData + " mm"
+                        onTriggered: window.controller.addCamera3D(modelData)
+                    }
+                }
+            }
+            MogaMenu {
+                title: "New 3D Light"
+                MogaMenuItem { text: "Point Light"; onTriggered: window.controller.addLight3D("point") }
+                MogaMenuItem { text: "Spot Light"; onTriggered: window.controller.addLight3D("spot") }
+                MogaMenuItem { text: "Directional Light"; onTriggered: window.controller.addLight3D("directional") }
+                MogaMenuItem { text: "Ambient Light"; onTriggered: window.controller.addLight3D("ambient") }
+            }
+            MogaMenuItem { text: "New 3D Null Object"; onTriggered: window.controller.addNull3D() }
+            MogaMenuItem {
+                objectName: "safeMarginsMenu"
+                text: viewer.safeMargins ? "Hide Safe Margins" : "Show Safe Margins"
+                keys: "'"
+                onTriggered: viewer.toggleViewerFlag("safeMargins")
+            }
+            MogaMenu {
+                title: "Align"
+                enabled: clipMenu.picked
+                MogaMenuItem { text: "Align Left"; onTriggered: window.controller.alignSelection("left", window.alignToSafe) }
+                MogaMenuItem { text: "Center Horizontally"; onTriggered: window.controller.alignSelection("center_h", window.alignToSafe) }
+                MogaMenuItem { text: "Align Right"; onTriggered: window.controller.alignSelection("right", window.alignToSafe) }
+                MogaSeparator {}
+                MogaMenuItem { text: "Align Top"; onTriggered: window.controller.alignSelection("top", window.alignToSafe) }
+                MogaMenuItem { text: "Center Vertically"; onTriggered: window.controller.alignSelection("center_v", window.alignToSafe) }
+                MogaMenuItem { text: "Align Bottom"; onTriggered: window.controller.alignSelection("bottom", window.alignToSafe) }
+                MogaSeparator {}
+                MogaMenuItem { text: "Center in Frame"; onTriggered: window.controller.alignSelection("center_frame", window.alignToSafe) }
+                MogaSeparator {}
+                MogaMenuItem {
+                    text: "Distribute Horizontally"
+                    enabled: window.controller.selection.length > 2
+                    onTriggered: window.controller.distributeSelection(true)
+                }
+                MogaMenuItem {
+                    text: "Distribute Vertically"
+                    enabled: window.controller.selection.length > 2
+                    onTriggered: window.controller.distributeSelection(false)
+                }
+                MogaSeparator {}
+                MogaMenuItem {
+                    text: "Align to Safe Margin (80%)"
+                    checkable: true
+                    checked: window.alignToSafe
+                    onTriggered: window.alignToSafe = checked
+                }
+            }
+            MogaSeparator {}
+            MogaMenuItem { text: "Copy Properties"; keys: "Ctrl+Alt+C"; enabled: clipMenu.picked; onTriggered: window.controller.copyProperties(false) }
+            MogaMenuItem { text: "Paste Properties"; keys: "Ctrl+Alt+V"; enabled: clipMenu.picked; onTriggered: window.controller.pasteProperties(false) }
+            MogaMenuItem { text: "Copy Grade"; keys: "Ctrl+Shift+C"; enabled: clipMenu.picked; onTriggered: window.controller.copyProperties(true) }
+            MogaMenuItem { text: "Paste Grade"; keys: "Ctrl+Shift+V"; enabled: clipMenu.picked; onTriggered: window.controller.pasteProperties(true) }
+            MogaSeparator {}
+            MogaMenuItem { text: "Match Sequence to Clip"; enabled: clipMenu.picked; onTriggered: window.controller.matchSequenceToSelection() }
+            MogaMenuItem { text: "Reveal in Media"; keys: "Shift+F"; enabled: clipMenu.picked; onTriggered: window.controller.revealSelectedInMedia() }
             MogaSeparator {}
             MogaMenuItem { text: "Delete"; keys: "Backspace"; enabled: clipMenu.picked; onTriggered: window.controller.deleteSelection(false) }
             MogaMenuItem { text: "Ripple Delete"; keys: "Shift+Backspace"; enabled: clipMenu.picked; onTriggered: window.controller.deleteSelection(true) }
-            MogaMenuItem { text: "Ripple Trim Previous Edit to Playhead"; keys: "Q"; onTriggered: window.controller.rippleTrim(false) }
-            MogaMenuItem { text: "Ripple Trim Next Edit to Playhead"; keys: "W"; onTriggered: window.controller.rippleTrim(true) }
+            MogaMenuItem { text: "Ripple Trim Start to Playhead"; keys: "Q"; onTriggered: window.controller.rippleTrim(false) }
+            MogaMenuItem { text: "Ripple Trim End to Playhead"; keys: "W"; onTriggered: window.controller.rippleTrim(true) }
+            MogaMenuItem { text: "Close All Gaps"; onTriggered: window.controller.closeAllGaps() }
             MogaSeparator {}
             MogaMenuItem { text: "Add Text"; keys: "Ctrl+T"; onTriggered: window.controller.addTitle() }
             MogaMenuItem { text: "Add Solid"; onTriggered: window.controller.addSolid() }
@@ -578,11 +754,12 @@ ApplicationWindow {
         }
         MogaMenu {
             title: "View"
-            MogaMenuItem { text: "Zoom In"; keys: "Ctrl+="; onTriggered: timeline.zoomBy(1.25, timeline.laneWidth / 2) }
-            MogaMenuItem { text: "Zoom Out"; keys: "Ctrl+-"; onTriggered: timeline.zoomBy(0.8, timeline.laneWidth / 2) }
+            MogaMenuItem { text: "Zoom In"; keys: "Ctrl+="; onTriggered: timeline.zoomBy(window.zoomStep, timeline.laneWidth / 2) }
+            MogaMenuItem { text: "Zoom Out"; keys: "Ctrl+-"; onTriggered: timeline.zoomBy(1 / window.zoomStep, timeline.laneWidth / 2) }
             MogaMenuItem { text: "Zoom to Fit"; keys: "Ctrl+0"; onTriggered: timeline.fit() }
             MogaSeparator {}
             MogaMenuItem { text: "Snapping"; keys: "N"; checkable: true; checked: window.controller.snapping; onTriggered: window.controller.snapping = checked }
+            MogaMenuItem { text: "Skimming"; keys: "K"; checkable: true; checked: timeline.skimming; onTriggered: timeline.toggleSkimming() }
             MogaMenuItem { text: "Loop Playback"; keys: "L"; checkable: true; checked: viewer.loop; onTriggered: viewer.loop = checked }
             MogaSeparator {}
             MogaMenuItem { text: "Full Screen Viewer"; keys: "F"; onTriggered: window.toggleViewerOnly() }
@@ -603,7 +780,13 @@ ApplicationWindow {
             }
             MogaSeparator {}
             MogaMenuItem { text: "Media"; checkable: true; checked: window.mediaShown; onTriggered: window.mediaShown = checked }
+            MogaMenuItem { text: "Effects"; onTriggered: workspace.showPanel("effects") }
+            MogaMenuItem { text: "Text && Shapes"; onTriggered: workspace.showPanel("textShape") }
+            MogaMenuItem { text: "Color"; onTriggered: workspace.showPanel("color") }
             MogaMenuItem { text: "Inspector"; checkable: true; checked: window.inspectorShown; onTriggered: window.inspectorShown = checked }
+            MogaSeparator {}
+            MogaMenuItem { text: "Show Previous Tab"; keys: "Ctrl+Shift+["; enabled: window.controller.tabs.length > 1; onTriggered: window.controller.activateNextTab(-1) }
+            MogaMenuItem { text: "Show Next Tab"; keys: "Ctrl+Shift+]"; enabled: window.controller.tabs.length > 1; onTriggered: window.controller.activateNextTab(1) }
         }
         MogaMenu {
             title: "Help"
@@ -679,6 +862,7 @@ ApplicationWindow {
 
     // Files from outside: a project replaces the current one, anything else is imported.
     DropArea {
+        id: fileDrop
         anchors.fill: parent
         onEntered: drag => drag.accepted = drag.hasUrls
         onDropped: drop => {
@@ -715,12 +899,18 @@ ApplicationWindow {
             if (ctrl && alt) {
                 if (event.key === Qt.Key_P)
                     c.precomposeSelection()
+                else if (event.key === Qt.Key_C)
+                    c.copyProperties(false)
+                else if (event.key === Qt.Key_V)
+                    c.pasteProperties(false)
                 else
                     used = false
             } else if (alt) {
                 switch (event.key) {
                 case Qt.Key_I: c.clearRangePoint(true); break
                 case Qt.Key_O: c.clearRangePoint(false); break
+                case Qt.Key_F: c.freezeFrame(); break
+                case Qt.Key_R: c.reverseSelection(); break
                 default: used = false
                 }
             } else if (ctrl) {
@@ -729,6 +919,11 @@ ApplicationWindow {
                 case Qt.Key_Comma: settingsDialog.open(); break
                 case Qt.Key_Tab: c.activateNextTab(1); break
                 case Qt.Key_Backtab: c.activateNextTab(-1); break
+                // Show Previous / Next Tab. Shift turns [ and ] into { and } on most layouts.
+                case Qt.Key_BracketLeft:
+                case Qt.Key_BraceLeft: if (shift) c.activateNextTab(-1); else used = false; break
+                case Qt.Key_BracketRight:
+                case Qt.Key_BraceRight: if (shift) c.activateNextTab(1); else used = false; break
                 case Qt.Key_Z: shift ? c.redo() : c.undo(); break
                 case Qt.Key_Y: c.redo(); break
                 case Qt.Key_S: shift ? saveDialog.open() : window.saveThen(null); break
@@ -736,14 +931,17 @@ ApplicationWindow {
                 case Qt.Key_N: window.newProject(1920, 1080, 30); break
                 case Qt.Key_I: importDialog.open(); break
                 case Qt.Key_E: window.openExport(); break
-                case Qt.Key_W: window.close(); break
+                case Qt.Key_W: window.guarded(() => window.controller.closeTab()); break
                 case Qt.Key_K: c.splitAtPlayhead(); break
+                case Qt.Key_L: if (shift) c.detachAudio(); else used = false; break
+                case Qt.Key_C: if (shift) c.copyProperties(true); else used = false; break
+                case Qt.Key_V: if (shift) c.pasteProperties(true); else used = false; break
                 case Qt.Key_D: shift ? c.duplicateSelection() : window.addDissolve(); break
                 case Qt.Key_T: c.addTitle(); break
                 case Qt.Key_A: c.selectAll(); break
                 case Qt.Key_Plus:
-                case Qt.Key_Equal: timeline.zoomBy(1.25, timeline.laneWidth / 2); break
-                case Qt.Key_Minus: timeline.zoomBy(0.8, timeline.laneWidth / 2); break
+                case Qt.Key_Equal: timeline.zoomBy(window.zoomStep, timeline.laneWidth / 2); break
+                case Qt.Key_Minus: timeline.zoomBy(1 / window.zoomStep, timeline.laneWidth / 2); break
                 case Qt.Key_0: timeline.fit(); break
                 default: used = false
                 }
@@ -756,10 +954,9 @@ ApplicationWindow {
                 case Qt.Key_Down: viewer.jumpEdit(1); break
                 case Qt.Key_Home: c.playhead = 0; break
                 case Qt.Key_End: c.playhead = c.composition.duration; break
-                case Qt.Key_J: c.shuttle(-1); break
-                case Qt.Key_K: c.shuttle(0); break
+                case Qt.Key_K: timeline.toggleSkimming(); break
                 case Qt.Key_L: viewer.loop = !viewer.loop; break
-                case Qt.Key_F: window.toggleViewerOnly(); break
+                case Qt.Key_F: if (shift) c.revealSelectedInMedia(); else window.toggleViewerOnly(); break
                 case Qt.Key_C: timeline.tool = "cut"; break
                 case Qt.Key_V:
                 case Qt.Key_A: timeline.tool = "select"; break
@@ -771,9 +968,19 @@ ApplicationWindow {
                 case Qt.Key_Q: c.rippleTrim(false); break
                 case Qt.Key_W: c.rippleTrim(true); break
                 case Qt.Key_Delete:
-                case Qt.Key_Backspace: c.deleteSelection(shift !== 0); break
+                case Qt.Key_Backspace:
+                    // A picked mask point goes first (Delete Point); otherwise the clips go.
+                    if (c.penVertex >= 0 && c.penMask >= 0)
+                        c.penDeleteVertex(c.penMask, c.penVertex)
+                    else
+                        c.deleteSelection(shift !== 0)
+                    break
+                case Qt.Key_G: window.penTool = !window.penTool; break
+                case Qt.Key_Apostrophe: viewer.toggleViewerFlag("safeMargins"); break
                 case Qt.Key_Escape:
-                    if (window.viewerOnly) {
+                    if (window.penTool) {
+                        window.penTool = false
+                    } else if (window.viewerOnly) {
                         window.toggleViewerOnly()
                     } else {
                         c.clearSelection()
@@ -781,8 +988,8 @@ ApplicationWindow {
                     }
                     break
                 case Qt.Key_Plus:
-                case Qt.Key_Equal: timeline.zoomBy(1.25, timeline.laneWidth / 2); break
-                case Qt.Key_Minus: timeline.zoomBy(0.8, timeline.laneWidth / 2); break
+                case Qt.Key_Equal: timeline.zoomBy(window.zoomStep, timeline.laneWidth / 2); break
+                case Qt.Key_Minus: timeline.zoomBy(1 / window.zoomStep, timeline.laneWidth / 2); break
                 case Qt.Key_Backslash: timeline.fit(); break
                 case Qt.Key_Z: if (shift) timeline.fit(); else used = false; break
                 default: used = false
@@ -807,7 +1014,13 @@ ApplicationWindow {
     HomeScreen {
         anchors.fill: parent
         visible: window.showHome
-        workspaces: workspace.workspaces
+        tabs: window.controller.tabs
+        tabDirty: window.controller.tabDirty
+        activeTab: window.controller.activeTab
+        hasWork: window.controller.tabs.length > 1 || window.controller.hasPath || window.controller.dirty
+                 || window.controller.media.length > 0 || window.controller.composition.duration > 0
+        activeSize: window.controller.composition.width + "×" + window.controller.composition.height
+        dropping: fileDrop.containsDrag
         recents: visible ? window.history.list() : []
         onCreateRequested: (w,h,fps) => window.newProject(w,h,fps)
         onOpenRequested: window.openProject()
@@ -816,7 +1029,7 @@ ApplicationWindow {
         onRecentRequested: path => window.controller.open(window.history.local(path))
         onRevealRequested: path => window.history.reveal(path)
         onClearRequested: { window.history.clear(); recents = Qt.binding(() => visible ? window.history.list() : []) }
-        onWorkspaceRequested: key => { window.enterEditor(); workspace.applyPreset(key) }
+        onTabRequested: index => { window.controller.activateTab(index); window.enterEditor() }
     }
 }
 

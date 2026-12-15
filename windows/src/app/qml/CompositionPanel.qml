@@ -9,6 +9,38 @@ PanelFrame {
     property bool loop: false
     property bool fullScreen: false
     readonly property var comp: controller.composition
+    // Guides and viewer options, kept in the preferences like the Mac's UserDefaults ("viewer.*").
+    readonly property bool safeMargins: viewerFlag("safeMargins", false)
+    readonly property bool socialSafe: viewerFlag("socialSafe", false)
+    readonly property bool thirdsGrid: viewerFlag("thirdsGrid", false)
+    readonly property bool crosshair: viewerFlag("crosshair", false)
+    readonly property bool transparencyGrid: viewerFlag("transparencyGrid", false)
+    readonly property bool layerControls: viewerFlag("layerControls", true)
+    readonly property bool guidesActive: safeMargins || socialSafe || thirdsGrid || crosshair
+    property bool penTool: false // Pen Tool (G): PenOverlay draws Bézier masks on the picture
+    signal penToolToggled
+    // 0 fits the viewer; otherwise the fraction of the composition's pixels shown (1 = 100 %).
+    property real viewZoom: 0
+    property real panX: 0
+    property real panY: 0
+    function viewerFlag(key, fallback) {
+        return (controller.prefsRevision, controller.pref("viewer." + key, fallback) === true)
+    }
+    function setViewerFlag(key, on) {
+        controller.setPref("viewer." + key, on)
+    }
+    function toggleViewerFlag(key) {
+        setViewerFlag(key, !viewerFlag(key, key === "layerControls"))
+    }
+    function hideGuides() {
+        for (const key of ["safeMargins", "socialSafe", "thirdsGrid", "crosshair"])
+            setViewerFlag(key, false)
+    }
+    function setZoom(factor) {
+        if (factor === 0)
+            panX = panY = 0
+        viewZoom = factor
+    }
     signal importRequested
     signal fullScreenRequested
     signal editingDone
@@ -71,18 +103,76 @@ PanelFrame {
             anchors.fill: parent
             anchors.margins: 16
             anchors.bottomMargin: transport.height + 16
+            clip: true
+
+            // Wheel pans, Ctrl+wheel zooms about the pointer, a middle-button drag pans.
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.MiddleButton
+                property point last
+                onPressed: mouse => last = Qt.point(mouse.x, mouse.y)
+                onPositionChanged: mouse => {
+                    panel.panX += mouse.x - last.x
+                    panel.panY += mouse.y - last.y
+                    last = Qt.point(mouse.x, mouse.y)
+                }
+                onWheel: wheel => {
+                    if (wheel.modifiers & Qt.ControlModifier) {
+                        const base = panel.viewZoom > 0 ? panel.viewZoom : picture.width / Math.max(1, panel.comp.width)
+                        panel.setZoom(Math.max(0.05, Math.min(8, base * (wheel.angleDelta.y > 0 ? 1.1 : 1 / 1.1))))
+                    } else if (panel.viewZoom > 0) {
+                        panel.panY += wheel.angleDelta.y / 2
+                        panel.panX += wheel.angleDelta.x / 2
+                    }
+                }
+            }
 
             Rectangle {
-                readonly property real aspect: panel.comp.width / panel.comp.height
-                anchors.centerIn: parent
-                width: Math.max(0, Math.min(stage.width, stage.height * aspect))
+                id: picture
+                objectName: "picture"
+                readonly property real aspect: panel.comp.width / Math.max(1, panel.comp.height)
+                readonly property real fitWidth: Math.max(0, Math.min(stage.width, stage.height * aspect))
+                width: panel.viewZoom > 0 ? panel.comp.width * panel.viewZoom : fitWidth
                 height: width / aspect
-                color: "black"
+                x: (stage.width - width) / 2 + (panel.viewZoom > 0 ? panel.panX : 0)
+                y: (stage.height - height) / 2 + (panel.viewZoom > 0 ? panel.panY : 0)
+                color: panel.transparencyGrid ? "transparent" : "black"
 
                 VideoView {
                     objectName: "videoView"
                     anchors.fill: parent
                     frame: panel.controller.frame
+                    checker: panel.transparencyGrid
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -1
+                    color: "transparent"
+                    border.color: Qt.alpha(Theme.text, 0.05)
+                }
+                SafeMarginsOverlay {
+                    objectName: "guides"
+                    anchors.fill: parent
+                    visible: panel.guidesActive
+                    safeMargins: panel.safeMargins
+                    socialSafe: panel.socialSafe
+                    thirds: panel.thirdsGrid
+                    crosshair: panel.crosshair
+                }
+                ViewerLayerControls {
+                    objectName: "layerControls"
+                    anchors.fill: parent
+                    visible: panel.layerControls && !panel.penTool && panel.comp.duration > 0
+                    controller: panel.controller
+                    onInteracted: panel.editingDone()
+                }
+                // The Pen's path, points and handles; with the Pen off it still shows the picked clip's masks.
+                PenOverlay {
+                    objectName: "penOverlay"
+                    anchors.fill: parent
+                    visible: panel.penTool || panel.layerControls
+                    controller: panel.controller
+                    onInteracted: panel.editingDone()
                 }
             }
 
@@ -238,6 +328,90 @@ PanelFrame {
                 anchors.rightMargin: 10
                 y: transport.wide ? (transport.height - height) / 2 : transport.height - height - 4
                 spacing: 6
+                IconButton {
+                    id: guidesButton
+                    objectName: "guidesButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: 24
+                    implicitHeight: 22
+                    glyph: "guides"
+                    tip: "Safe Margins & Guides (')"
+                    checked: panel.guidesActive
+                    onClicked: guideMenu.popup(0, -guideMenu.implicitHeight - 4)
+                    MogaMenu {
+                        id: guideMenu
+                        MogaMenuItem {
+                            text: "Title & Action Safe (90% / 80%)"
+                            keys: "'"
+                            checkable: true
+                            checked: panel.safeMargins
+                            onTriggered: { panel.setViewerFlag("safeMargins", checked); checked = Qt.binding(() => panel.safeMargins) }
+                        }
+                        MogaMenuItem {
+                            text: "Social Safe (Reels / TikTok / Shorts)"
+                            checkable: true
+                            checked: panel.socialSafe
+                            onTriggered: { panel.setViewerFlag("socialSafe", checked); checked = Qt.binding(() => panel.socialSafe) }
+                        }
+                        MogaMenuItem {
+                            text: "Rule of Thirds (3×3)"
+                            checkable: true
+                            checked: panel.thirdsGrid
+                            onTriggered: { panel.setViewerFlag("thirdsGrid", checked); checked = Qt.binding(() => panel.thirdsGrid) }
+                        }
+                        MogaMenuItem {
+                            text: "Center Crosshair"
+                            checkable: true
+                            checked: panel.crosshair
+                            onTriggered: { panel.setViewerFlag("crosshair", checked); checked = Qt.binding(() => panel.crosshair) }
+                        }
+                        MogaSeparator {}
+                        MogaMenuItem { text: "Hide All Guides"; enabled: panel.guidesActive; onTriggered: panel.hideGuides() }
+                    }
+                }
+                IconButton {
+                    objectName: "checkerButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitWidth: 24
+                    implicitHeight: 22
+                    glyph: "checker"
+                    tip: panel.transparencyGrid ? "Hide Transparency Grid (Black Background)" : "Show Transparency Grid (Alpha Canvas)"
+                    checked: panel.transparencyGrid
+                    onClicked: panel.toggleViewerFlag("transparencyGrid")
+                }
+                IconButton {
+                    objectName: "layerControlsButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitWidth: 24
+                    implicitHeight: 22
+                    glyph: "bbox"
+                    tip: panel.layerControls ? "Hide Layer Bounding Box & Controls" : "Show Layer Bounding Box & Controls"
+                    checked: panel.layerControls
+                    onClicked: panel.toggleViewerFlag("layerControls")
+                }
+                IconButton {
+                    objectName: "penButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitWidth: 24
+                    implicitHeight: 22
+                    glyph: "pen"
+                    tip: "Pen Tool (G)"
+                    checked: panel.penTool
+                    onClicked: panel.penToolToggled()
+                }
+                MogaCombo {
+                    objectName: "viewerZoom"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitWidth: 72
+                    implicitHeight: 22
+                    model: ["Fit", "25%", "50%", "100%", "200%"]
+                    currentIndex: [0, 0.25, 0.5, 1, 2].indexOf(panel.viewZoom) < 0 ? 0 : [0, 0.25, 0.5, 1, 2].indexOf(panel.viewZoom)
+                    onActivated: index => panel.setZoom([0, 0.25, 0.5, 1, 2][index])
+                }
                 MogaCombo {
                     anchors.verticalCenter: parent.verticalCenter
                     implicitWidth: 92

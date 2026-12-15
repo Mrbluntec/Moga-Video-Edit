@@ -17,6 +17,7 @@ DefaultGroupName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 LicenseFile=..\LICENSE
+InfoBeforeFile=..\THIRD-PARTY-NOTICES.txt
 OutputDir=..\dist\installer
 OutputBaseFilename=MogaVideoEdit-{#AppVersion}-Setup
 Compression=lzma2/max
@@ -40,9 +41,11 @@ Name: "assocproj"; Description: "Associate .mogaproj files with {#AppName}"; Gro
 [Files]
 Source: "..\dist\MogaVideoEdit\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
+Name: "{autoprograms}\{#AppName} - Licenses and notices"; Filename: "{app}\THIRD-PARTY-NOTICES.txt"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]

@@ -49,6 +49,56 @@ Canvas {
             path([4, 4, 12, 12])
             path([12, 4, 4, 12])
             break
+        case "guides": // viewfinder: a frame with a crosshair
+            g.strokeRect(2.5, 3.5, 11, 9)
+            path([8, 6.2, 8, 9.8])
+            path([6.2, 8, 9.8, 8])
+            break
+        case "checker": // transparency grid
+            g.strokeRect(3, 3, 10, 10)
+            g.fillRect(3, 3, 5, 5)
+            g.fillRect(8, 8, 5, 5)
+            break
+        case "bbox": // layer bounding box
+            g.setLineDash([2, 1.5])
+            g.strokeRect(3.5, 3.5, 9, 9)
+            g.setLineDash([])
+            for (const p of [[2, 2], [11, 2], [2, 11], [11, 11]])
+                g.fillRect(p[0], p[1], 3, 3)
+            break
+        case "pen":
+            g.beginPath()
+            g.moveTo(3, 13)
+            g.lineTo(3.8, 9.4)
+            g.lineTo(10.6, 2.6)
+            g.lineTo(13.4, 5.4)
+            g.lineTo(6.6, 12.2)
+            g.closePath()
+            g.stroke()
+            path([9, 4.2, 11.8, 7])
+            break
+        case "select": // arrow
+            g.beginPath()
+            g.moveTo(4, 2.5)
+            g.lineTo(4, 12.5)
+            g.lineTo(6.6, 10)
+            g.lineTo(8.8, 14)
+            g.lineTo(10.4, 13.2)
+            g.lineTo(8.3, 9.3)
+            g.lineTo(11.8, 9.3)
+            g.closePath()
+            g.fill()
+            break
+        case "cut": // scissors
+            g.beginPath()
+            g.arc(5, 12, 2, 0, Math.PI * 2)
+            g.stroke()
+            g.beginPath()
+            g.arc(11, 12, 2, 0, Math.PI * 2)
+            g.stroke()
+            path([5.8, 10.2, 11.2, 2.8])
+            path([10.2, 10.2, 4.8, 2.8])
+            break
         case "fullScreen":
             path([3, 6.5, 3, 3, 6.5, 3])
             path([9.5, 3, 13, 3, 13, 6.5])

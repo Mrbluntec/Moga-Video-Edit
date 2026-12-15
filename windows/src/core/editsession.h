@@ -68,6 +68,9 @@ public:
     Composition activeComposition() const;
     bool setActiveComposition(const QString &compId);
     QString precompose(const QStringList &clipIds, const QString &name = {}); // id of the new composition
+    // An empty composition of the sequence's size (two video tracks, one audio) that becomes the open one
+    // (Clip > New Composition). Returns its id. One undo step.
+    QString createComposition(const QString &name = {});
     bool renameComposition(const QString &compId, const QString &name);
     bool deleteComposition(const QString &compId);
     bool setSequence(int width, int height, double fps);
@@ -220,6 +223,15 @@ public:
     // shape or its measures redraws the path (except for freeform masks).
     bool setVectorMask(const QString &clipId, int index, const QString &field, const QVariant &value);
     bool removeVectorMask(const QString &clipId, int index);
+    // The Pen tool (PreviewView.swift VectorMaskHandles): a new freeform mask that starts with `path` (an
+    // open path with no points when empty). Returns its index, or -1. One undo step.
+    int addFreeformMask(const QString &clipId, const QJsonObject &path = {});
+    // Replaces the Bézier path of a mask: it becomes freeform and its x/y/width/height follow the points
+    // (VectorMask.syncBounds). The path must have finite numbers. One undo step.
+    bool setVectorMaskPath(const QString &clipId, int index, const QJsonObject &path);
+    // A solid with a freeform line on it (Pen with no layer picked: a Shape Layer, stroke 8) starting at `start`,
+    // with `path` as its first mask. Returns the clip id. One undo step.
+    QString addPenLayer(double start, const QJsonObject &path);
 
     // --- Keyframes ------------------------------------------------------------------------------
     // Tracks: "x", "y", "scale", "rotation", "opacity". `atTime` is in timeline seconds.

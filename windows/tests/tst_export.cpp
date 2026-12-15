@@ -97,7 +97,8 @@ QString writeSine(const QString &path, double seconds, double dbfs, double spike
     h += "RIFF"; u32(quint32(36 + pcm.size())); h += "WAVEfmt "; u32(16); u16(1); u16(2); u32(48000); u32(48000 * 4);
     u16(4); u16(16); h += "data"; u32(quint32(pcm.size()));
     QFile f(path);
-    f.open(QIODevice::WriteOnly);
+    if (!f.open(QIODevice::WriteOnly))
+        return {};
     f.write(h);
     f.write(pcm);
     return path;
@@ -260,7 +261,7 @@ private slots:
         // The old folder was set aside and removed once the new one was in place: nothing is left over.
         QCOMPARE(QDir(dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size(), 1);
         QVERIFY(QDir(o.path).entryList(QDir::Files).size() >= 5);
-        QFile(QDir(o.path).filePath("note.txt")).open(QIODevice::WriteOnly);
+        QVERIFY(QFile(QDir(o.path).filePath("note.txt")).open(QIODevice::WriteOnly));
         QVERIFY(!exportMovie(p, {}, o, {}, &error));
         QVERIFY(QFile::exists(QDir(o.path).filePath("note.txt")));
         QCOMPARE(QDir(dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size(), 1);

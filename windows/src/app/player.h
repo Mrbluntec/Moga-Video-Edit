@@ -27,6 +27,7 @@ public:
         QString compId;
         double time = 0;
         QSize size;
+        bool transparent = false; // leave the canvas clear (the viewer draws its checkerboard behind)
     };
 
     PreviewWorker();
@@ -90,6 +91,7 @@ public:
     double rate() const { return m_rate; }
     bool audioDriven() const { return m_audioDriven; } // the sound card is the clock
     void setVolume(float volume) { m_volume = volume; }
+    void setTransparent(bool on) { m_transparent = on; }
 
 signals:
     void positionChanged(double time);
@@ -116,5 +118,6 @@ private:
     float m_volume = 1;
     quint64 m_serial = 0;
     bool m_playing = false;
+    bool m_transparent = false;
     bool m_audioDriven = false;
 };

@@ -6,7 +6,12 @@ import MogaVideoEdit
 Rectangle {
     id: home
     property var recents: [] // { path, name, ext, detail, missing }
-    property var workspaces: [] // { key, name }
+    property var tabs: [] // titles of the open projects
+    property var tabDirty: []
+    property int activeTab: 0
+    property bool hasWork: false // something is open: shows Return to Editor and the tab list
+    property string activeSize // "WxH" of the active tab
+    property bool dropping: false // files are being dragged over the window
     property string query
     Shortcut { enabled: home.visible; sequence: "Ctrl+N"; onActivated: home.createRequested(1920,1080,30) }
     Shortcut { enabled: home.visible; sequence: "Ctrl+O"; onActivated: home.openRequested() }
@@ -20,7 +25,7 @@ Rectangle {
     signal recentRequested(string path)
     signal revealRequested(string path)
     signal clearRequested
-    signal workspaceRequested(string key)
+    signal tabRequested(int index)
 
     readonly property var shown: {
         const q = query.trim().toLowerCase()
@@ -41,21 +46,26 @@ Rectangle {
         property string text
         property string keys
         property bool accented: false
-        property int tall: 28
+        property bool highlighted: false // Return to Editor: accent at 11 %
+        property int tall: 32
         signal clicked
         width: parent ? parent.width : 0
         height: tall
         radius: 9
-        color: accented ? Theme.accent : rowHover.hovered ? Theme.hover : "transparent"
+        color: accented ? Theme.accent
+             : highlighted ? Qt.alpha(Theme.accent, rowHover.hovered ? 0.18 : 0.11)
+             : rowHover.hovered ? Theme.raised : Qt.alpha(Theme.text, 0.03)
+        border.width: accented ? 0 : 1
+        border.color: highlighted ? Qt.alpha(Theme.accent, 0.35) : Qt.alpha(Theme.text, rowHover.hovered ? 0.14 : 0.06)
         HoverHandler { id: rowHover }
         TapHandler { onTapped: row.clicked() }
         Text {
             x: 12
             anchors.verticalCenter: parent.verticalCenter
             text: row.text
-            color: row.accented ? Theme.accentText : Theme.text
+            color: row.accented ? Theme.accentText : row.highlighted || rowHover.hovered ? Theme.text : Theme.dim
             font.pixelSize: 12
-            font.weight: row.accented ? Font.Bold : Font.Normal
+            font.weight: row.accented ? Font.Bold : Font.Medium
         }
         Text {
             anchors.right: parent.right
@@ -67,10 +77,43 @@ Rectangle {
         }
     }
     component Caption: Text {
-        color: Theme.faint
-        font.pixelSize: 10
-        font.weight: Font.DemiBold
-        font.letterSpacing: 1.6
+        color: Theme.dim
+        font.pixelSize: 11
+        font.weight: Font.Bold
+        font.family: Theme.mono
+    }
+    // A rounded dashed outline (QML's Rectangle border is always solid).
+    component DashedFrame: Canvas {
+        id: frame
+        property real radius: 12
+        property color lineColor: "white"
+        property real lineWidth: 1
+        property var dash: [5, 4]
+        onLineColorChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            if (width < 4 || height < 4)
+                return
+            ctx.strokeStyle = lineColor
+            ctx.lineWidth = lineWidth
+            ctx.setLineDash(dash)
+            const x = lineWidth / 2, y = x, w = width - lineWidth, h = height - lineWidth, r = Math.min(radius, w / 2, h / 2)
+            ctx.beginPath()
+            ctx.moveTo(x + r, y)
+            ctx.lineTo(x + w - r, y)
+            ctx.arcTo(x + w, y, x + w, y + r, r)
+            ctx.lineTo(x + w, y + h - r)
+            ctx.arcTo(x + w, y + h, x + w - r, y + h, r)
+            ctx.lineTo(x + r, y + h)
+            ctx.arcTo(x, y + h, x, y + h - r, r)
+            ctx.lineTo(x, y + r)
+            ctx.arcTo(x, y, x + r, y, r)
+            ctx.closePath()
+            ctx.stroke()
+        }
     }
     component Field: TextField {
         implicitWidth: 76
@@ -118,36 +161,105 @@ Rectangle {
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
                     Text { text: "Moga Video Edit"; color: Theme.text; font.pixelSize: 14; font.bold: true }
-                    Text { text: "STUDIO · .mogaproj"; color: Theme.faint; font.pixelSize: 10; font.family: Theme.mono }
+                    Row {
+                        spacing: 5
+                        Text { text: "STUDIO"; color: Theme.accent; font.pixelSize: 10; font.bold: true; font.family: Theme.mono }
+                        Text { text: "· .mogaproj"; color: Theme.faint; font.pixelSize: 10; font.weight: Font.Medium; font.family: Theme.mono }
+                    }
                 }
             }
             SideRow { text: "New Project"; keys: "Ctrl+N"; accented: true; tall: 36; onClicked: home.createRequested(1920, 1080, 30) }
             SideRow { text: "Open Project…"; keys: "Ctrl+O"; onClicked: home.openRequested() }
             SideRow { text: "Import Media to New…"; keys: "Ctrl+I"; onClicked: home.importRequested() }
-            SideRow { text: "Return to Editor"; keys: "Ctrl+Shift+H"; onClicked: home.returnRequested() }
-            Item { width: 1; height: 14 }
-            Caption { text: "OPEN IN WORKSPACE"; leftPadding: 12; bottomPadding: 4 }
+            SideRow { visible: home.hasWork; text: "Return to Editor"; keys: "Ctrl+Shift+H"; highlighted: true; onClicked: home.returnRequested() }
+            Item { width: 1; height: 14; visible: home.hasWork }
+            Caption { visible: home.hasWork; text: "OPEN IN WORKSPACE"; color: Theme.faint; font.pixelSize: 10; leftPadding: 4; bottomPadding: 4 }
             Repeater {
-                model: home.workspaces
-                delegate: SideRow {
-                    required property var modelData
-                    text: modelData.name
-                    onClicked: home.workspaceRequested(modelData.key)
+                model: home.hasWork ? home.tabs : []
+                delegate: Rectangle {
+                    id: tabRow
+                    required property string modelData
+                    required property int index
+                    readonly property bool active: index === home.activeTab
+                    width: parent.width
+                    height: 28
+                    radius: 6
+                    color: tabHover.hovered ? Theme.raised : Qt.alpha(Theme.text, 0.04)
+                    HoverHandler { id: tabHover }
+                    TapHandler { onTapped: home.tabRequested(tabRow.index) }
+                    Rectangle {
+                        x: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 6
+                        height: 6
+                        radius: 3
+                        color: tabRow.active ? Theme.accent : Qt.alpha(Theme.text, 0.35)
+                    }
+                    Text {
+                        x: 24
+                        width: parent.width - x - (sizeText.visible ? sizeText.width + 18 : 10)
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: tabRow.modelData + (home.tabDirty[tabRow.index] === true ? " •" : "")
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: Theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    Text {
+                        id: sizeText
+                        visible: tabRow.active && home.activeSize !== ""
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: home.activeSize
+                        color: Theme.faint
+                        font.pixelSize: 10
+                        font.family: Theme.mono
+                    }
                 }
             }
         }
-        Row {
-            x: 18
+        // What this build really does: the effects are drawn on the CPU and export is FFmpeg's.
+        Rectangle {
+            x: 14
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 16
-            spacing: 8
-            Rectangle { width: 8; height: 8; radius: 4; y: 3; color: "#30D158" }
+            anchors.bottomMargin: 14
+            width: parent.width - 28
+            height: badge.implicitHeight + 24
+            radius: 9
+            color: Qt.alpha(Theme.bg, 0.75)
+            border.color: Qt.alpha(Theme.text, 0.08)
             Column {
-                Text { text: "Engine Ready"; color: Theme.text; font.pixelSize: 11; font.weight: Font.DemiBold }
-                Text { text: "FFmpeg · H.264 · ProRes export"; color: Theme.faint; font.pixelSize: 10 }
+                id: badge
+                x: 12
+                y: 12
+                spacing: 6
+                Row {
+                    spacing: 6
+                    Rectangle { width: 6; height: 6; radius: 3; y: 4; color: "#30D158" }
+                    Text { text: "Engine Ready"; color: Theme.dim; font.pixelSize: 11; font.weight: Font.DemiBold }
+                }
+                Text {
+                    text: "Unified AE 3D · 59 CPU FX\nMCP Tools · H.264 / ProRes / WebM"
+                    color: Theme.faint
+                    font.pixelSize: 10
+                    font.family: Theme.mono
+                    lineHeight: 1.2
+                }
             }
         }
         Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.hairline }
+    }
+
+    Rectangle {
+        visible: home.dropping
+        z: 10
+        anchors.fill: parent
+        anchors.margins: 12
+        radius: 12
+        color: Qt.alpha(Theme.accent, 0.06)
+        DashedFrame { anchors.fill: parent; radius: 12; lineColor: Theme.accent; lineWidth: 2; dash: [8, 6] }
     }
 
     Flickable {
@@ -174,14 +286,36 @@ Rectangle {
                 Column {
                     spacing: 2
                     Text { text: "Projects & Compositions"; color: Theme.text; font.pixelSize: 20; font.bold: true }
-                    Text { text: "Start a composition or pick up where you left off"; color: Theme.dim; font.pixelSize: 12 }
+                    Text { text: "Create a new sequence, choose a format preset, or reopen a .mogaproj file."; color: Theme.dim; font.pixelSize: 12 }
                 }
                 Field {
+                    id: searchField
                     anchors.right: parent.right
                     width: 240
                     height: 30
+                    leftPadding: 26
+                    rightPadding: 24
                     placeholderText: "Search recent projects…"
                     onTextChanged: home.query = text
+                    Text {
+                        x: 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "⌕"
+                        font.family: "Segoe UI Symbol"
+                        color: Theme.faint
+                        font.pixelSize: 14
+                    }
+                    Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: searchField.text !== ""
+                        text: "✕"
+                        font.family: "Segoe UI Symbol"
+                        color: Theme.faint
+                        font.pixelSize: 10
+                        TapHandler { onTapped: searchField.clear() }
+                    }
                 }
             }
 
@@ -205,15 +339,17 @@ Rectangle {
                     spacing: 8
                     property int fps: 30
                     readonly property bool valid: customWidth.acceptableInput && customHeight.acceptableInput
-                    Field { id: customWidth; text: "1920"; validator: IntValidator { bottom: 128; top: 7680 } }
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: "×"; color: Theme.faint }
-                    Field { id: customHeight; text: "1080"; validator: IntValidator { bottom: 128; top: 7680 } }
+                    Caption { anchors.verticalCenter: parent.verticalCenter; text: "W"; color: Theme.faint }
+                    Field { id: customWidth; text: "1920"; font.family: Theme.mono; validator: IntValidator { bottom: 128; top: 7680 } }
+                    Caption { anchors.verticalCenter: parent.verticalCenter; text: "H"; color: Theme.faint }
+                    Field { id: customHeight; text: "1080"; font.family: Theme.mono; validator: IntValidator { bottom: 128; top: 7680 } }
+                    Caption { anchors.verticalCenter: parent.verticalCenter; text: "FPS"; color: Theme.faint }
                     Repeater {
                         model: [24, 25, 30, 60]
                         delegate: MogaButton {
                             required property int modelData
                             height: 28
-                            text: modelData + " fps"
+                            text: String(modelData)
                             checked: custom.fps === modelData
                             onClicked: custom.fps = modelData
                         }
@@ -233,12 +369,12 @@ Rectangle {
                     readonly property int columns: Math.max(1, Math.floor((width + 12) / 177))
                     Repeater {
                         model: [
-                            { name: "Full HD", w: 1920, h: 1080, fps: 30, tint: "#A3E635" },
-                            { name: "4K UHD", w: 3840, h: 2160, fps: 30, tint: "#38BDF8" },
-                            { name: "Reels / TikTok", w: 1080, h: 1920, fps: 30, tint: "#C084FC" },
-                            { name: "4K Vertical 60", w: 2160, h: 3840, fps: 60, tint: "#F472B6" },
-                            { name: "Portrait 4:5", w: 1080, h: 1350, fps: 30, tint: "#FB923C" },
-                            { name: "Square", w: 1080, h: 1080, fps: 30, tint: "#2DD4BF" }
+                            { name: "Full HD 16:9", sub: "YouTube · Web", aspect: "16:9", w: 1920, h: 1080, fps: 30, tint: "#A3E635" },
+                            { name: "4K UHD 16:9", sub: "Master · Cinema", aspect: "16:9", w: 3840, h: 2160, fps: 30, tint: "#38BDF8" },
+                            { name: "Reels / TikTok", sub: "Vertical Social", aspect: "9:16", w: 1080, h: 1920, fps: 30, tint: "#C084FC" },
+                            { name: "4K Vertical 60", sub: "Ultra Smooth", aspect: "9:16", w: 2160, h: 3840, fps: 60, tint: "#F472B6" },
+                            { name: "Portrait 4:5", sub: "Instagram Feed", aspect: "4:5", w: 1080, h: 1350, fps: 30, tint: "#FB923C" },
+                            { name: "Square 1:1", sub: "Ads · Social", aspect: "1:1", w: 1080, h: 1080, fps: 30, tint: "#2DD4BF" }
                         ]
                         delegate: Rectangle {
                             id: preset
@@ -246,8 +382,8 @@ Rectangle {
                             width: Math.min(220, Math.floor((presets.width - 12 * (presets.columns - 1)) / presets.columns))
                             height: 112
                             radius: 11
-                            color: presetHover.hovered ? Theme.sheetHover : Theme.panel
-                            border.color: presetHover.hovered ? modelData.tint : Theme.stroke
+                            color: presetHover.hovered ? Theme.raised : Theme.panel
+                            border.color: presetHover.hovered ? Qt.alpha(modelData.tint, 0.55) : Qt.alpha(Theme.text, 0.09)
                             HoverHandler { id: presetHover }
                             TapHandler {
                                 onTapped: home.createRequested(preset.modelData.w, preset.modelData.h, preset.modelData.fps)
@@ -256,13 +392,29 @@ Rectangle {
                                 anchors.fill: parent
                                 anchors.margins: 13
                                 Rectangle {
-                                    readonly property real aspect: preset.modelData.w / preset.modelData.h
-                                    width: aspect >= 1 ? 40 : 40 * aspect
-                                    height: aspect >= 1 ? 40 / aspect : 40
+                                    readonly property real ratio: preset.modelData.w / preset.modelData.h
+                                    width: ratio >= 1 ? 26 : Math.max(14, 24 * ratio)
+                                    height: ratio >= 1 ? Math.max(14, 26 / ratio) : 24
                                     radius: 3
-                                    color: "transparent"
-                                    border.width: 2
-                                    border.color: preset.modelData.tint
+                                    color: Qt.alpha(preset.modelData.tint, 0.12)
+                                    border.width: 1.5
+                                    border.color: Qt.alpha(preset.modelData.tint, presetHover.hovered ? 1 : 0.75)
+                                }
+                                Rectangle {
+                                    anchors.right: parent.right
+                                    width: aspectText.implicitWidth + 12
+                                    height: aspectText.implicitHeight + 4
+                                    radius: height / 2
+                                    color: Qt.alpha(preset.modelData.tint, 0.14)
+                                    Text {
+                                        id: aspectText
+                                        anchors.centerIn: parent
+                                        text: preset.modelData.aspect
+                                        color: preset.modelData.tint
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        font.family: Theme.mono
+                                    }
                                 }
                                 Column {
                                     anchors.bottom: parent.bottom
@@ -273,14 +425,19 @@ Rectangle {
                                         text: preset.modelData.name
                                         elide: Text.ElideRight
                                         color: Theme.text
-                                        font.pixelSize: 12
+                                        font.pixelSize: 13
                                         font.weight: Font.DemiBold
                                     }
                                     Text {
-                                        text: preset.modelData.w + "×" + preset.modelData.h + " @ " + preset.modelData.fps
+                                        text: preset.modelData.w + "×" + preset.modelData.h + " · " + preset.modelData.fps + " fps"
+                                        color: Theme.dim
+                                        font.pixelSize: 11
+                                        font.family: Theme.mono
+                                    }
+                                    Text {
+                                        text: preset.modelData.sub
                                         color: Theme.faint
                                         font.pixelSize: 10
-                                        font.family: Theme.mono
                                     }
                                 }
                             }
@@ -295,9 +452,27 @@ Rectangle {
                 Item {
                     width: parent.width
                     height: 26
-                    Caption {
+                    Row {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "RECENT PROJECTS  " + home.recents.length
+                        spacing: 8
+                        Caption { anchors.verticalCenter: parent.verticalCenter; text: "RECENT PROJECTS" }
+                        Rectangle {
+                            visible: home.shown.length > 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: countText.implicitWidth + 12
+                            height: countText.implicitHeight + 4
+                            radius: height / 2
+                            color: Qt.alpha(Theme.text, 0.08)
+                            Text {
+                                id: countText
+                                anchors.centerIn: parent
+                                text: home.shown.length
+                                color: Theme.faint
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.family: Theme.mono
+                            }
+                        }
                     }
                     MogaButton {
                         anchors.right: parent.right
@@ -307,18 +482,34 @@ Rectangle {
                     }
                 }
                 Rectangle {
-                    visible: home.recents.length === 0
+                    visible: home.shown.length === 0
                     width: parent.width
-                    height: 120
-                    radius: 11
-                    color: "transparent"
-                    border.color: Theme.stroke
+                    height: emptyColumn.implicitHeight + 84
+                    radius: 12
+                    color: Qt.alpha(Theme.panel, 0.65)
+                    DashedFrame { anchors.fill: parent; radius: 12; lineColor: Qt.alpha(Theme.text, 0.18) }
                     Column {
+                        id: emptyColumn
                         anchors.centerIn: parent
                         spacing: 10
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            text: "No recent projects yet"
+                            text: "▤"
+                            font.family: "Segoe UI Symbol"
+                            color: Theme.faint
+                            font.pixelSize: 28
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: home.query.trim() === "" ? "No recent projects yet" : "No projects match “" + home.query + "”"
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: "Start from a preset above, open an existing .mogaproj file, or drop media anywhere here."
                             color: Theme.dim
                             font.pixelSize: 12
                         }
@@ -328,12 +519,6 @@ Rectangle {
                             onClicked: home.openRequested()
                         }
                     }
-                }
-                Text {
-                    visible: home.recents.length > 0 && home.shown.length === 0
-                    text: "No project matches your search"
-                    color: Theme.faint
-                    font.pixelSize: 12
                 }
                 Flow {
                     id: cards

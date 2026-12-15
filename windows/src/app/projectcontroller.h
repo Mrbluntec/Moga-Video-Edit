@@ -2,8 +2,10 @@
 
 #include "editsession.h"
 #include "exporter.h"
+#include "pentool.h"
 #include "player.h"
 #include "projectio.h"
+#include "viewerxform.h"
 
 #include <QColor>
 #include <QHash>
@@ -181,6 +183,33 @@ public:
     Q_INVOKABLE void duplicateSelection();
     Q_INVOKABLE void precomposeSelection();
 
+    // Clip menu (Mac Clip menu), acting on the selection. Each is one undo step and reports in the status line.
+    Q_INVOKABLE void detachAudio();
+    Q_INVOKABLE void freezeFrame();
+    Q_INVOKABLE void reverseSelection();
+    Q_INVOKABLE void copyProperties(bool gradeOnly);
+    Q_INVOKABLE void pasteProperties(bool gradeOnly);
+    Q_INVOKABLE bool canPaste(bool gradeOnly) const { return !(gradeOnly ? m_copiedGrade : m_copiedProps).isEmpty(); }
+    // alignment: left, center_h, right, top, center_v, bottom, center_frame
+    Q_INVOKABLE void alignSelection(const QString &alignment, bool safeMargin);
+    Q_INVOKABLE void distributeSelection(bool horizontal);
+    Q_INVOKABLE void closeAllGaps();
+    Q_INVOKABLE void notify(const QString &message) { setStatus(message, false); } // a line in the status bar
+    Q_INVOKABLE void evenOutLevels();
+    Q_INVOKABLE void createComposition(); // Clip > New Composition: empty, sequence-sized, opened
+    Q_INVOKABLE void addCamera3D(double lensMm);
+    Q_INVOKABLE void addLight3D(const QString &kind);
+    Q_INVOKABLE void addNull3D();
+    Q_INVOKABLE void toggle3DSelection();
+    Q_INVOKABLE void revealSelectedInMedia();
+    Q_INVOKABLE void matchSequenceToSelection();
+    // Left dock panels (Effects, Text & Shapes, Color): what a double-click does to the selected clips.
+    // Each returns the sentence the panel's footer shows.
+    Q_INVOKABLE QString applyEffect(const QString &kind);
+    Q_INVOKABLE QString applyLook(const QString &name);
+    Q_INVOKABLE QString applyTransition(const QString &kind);
+    Q_INVOKABLE QString applyTextAnimation(const QString &preset);
+
     // Inspector. A drag is beginEdit, any number of setClipValue, endEdit: one undo step.
     Q_INVOKABLE void beginEdit(const QString &name);
     Q_INVOKABLE void beginEditOnce(); // text typing: opens a step only if none is open
@@ -224,10 +253,52 @@ public:
     // hold is listed in the status line. Returns the ids of the clips made.
     Q_INVOKABLE QStringList importLottie(const QString &path);
     Q_INVOKABLE QStringList lottieNotes() const { return m_lottieNotes; } // what the last import left out
+    // File > Export Lottie: the open composition as a Lottie .json (url or path). Returns true when written;
+    // lottieExportNotes() then lists what Lottie could not express.
+    Q_INVOKABLE bool exportLottie(const QString &path);
+    Q_INVOKABLE QStringList lottieExportNotes() const { return m_lottieExportNotes; }
+    // File > Package Project: the project and the media it uses, into `folder` (url or path).
+    Q_INVOKABLE bool packageProject(const QString &folder);
+    Q_INVOKABLE QStringList packageNotes() const { return m_packageNotes; } // files that could not be found
     Q_INVOKABLE void setBlendFor(const QString &clipId, const QString &mode);
     Q_INVOKABLE void addVectorMask(const QString &shape);
     Q_INVOKABLE void setVectorMask(int index, const QString &field, const QVariant &value);
     Q_INVOKABLE void removeVectorMask(int index);
+
+    // --- Pen tool (G): real Bézier masks drawn in the viewer ---
+    // Every point is a fraction of the frame as the viewer shows it (y from the top); `pictureHeight` is the
+    // viewer's picture height in pixels, so grab radii stay the same size on screen. A press .. release is
+    // one undo step. The path being edited is selected().vectorMasks[penMask].
+    Q_PROPERTY(bool penOn READ penOn WRITE setPenOn NOTIFY penChanged)
+    Q_PROPERTY(int penMask READ penMask NOTIFY penChanged)
+    Q_PROPERTY(int penVertex READ penVertex NOTIFY penChanged)
+    bool penOn() const { return m_penOn; }
+    void setPenOn(bool on);
+    int penMask() const { return m_pen.mask(); }
+    int penVertex() const { return m_pen.selected(); }
+    Q_INVOKABLE bool penPress(double x, double y, double pictureHeight);
+    Q_INVOKABLE void penDrag(double x, double y, double pictureHeight, bool alt);
+    Q_INVOKABLE void penRelease();
+    Q_INVOKABLE void penSelect(int mask, int vertex);
+    Q_INVOKABLE void penClosePath();
+    Q_INVOKABLE void penToggleClosed(int mask);
+    Q_INVOKABLE void penToggleSmooth(int mask, int vertex);
+    Q_INVOKABLE void penDeleteVertex(int mask, int vertex);
+    Q_INVOKABLE void penNewPath();
+    Q_INVOKABLE void penToggleStroke();
+    Q_INVOKABLE void penToggleFill();
+    // "Finish Open": keeps the open line with a stroke and leaves the Pen.
+    Q_INVOKABLE void penFinishOpen();
+    // Where a point of the clip's own picture (0..1) lands in the frame: [a, b, c, d, dx, dy] with
+    // x' = a x + c y + dx and y' = b x + d y + dy, all fractions of the frame (empty with no clip picked).
+    Q_INVOKABLE QVariantList pictureToFrame() const;
+
+    // --- Handles of the picked layer in the viewer (ViewerLayerControls.qml) ---
+    // viewerGrab notes where the pointer took a handle (fractions of the frame); viewerScale and
+    // viewerRotation give the Scale / Rotation (degrees, clockwise) that follow the pointer from there.
+    Q_INVOKABLE void viewerGrab(double x, double y);
+    Q_INVOKABLE double viewerScale(double x, double y) const;
+    Q_INVOKABLE double viewerRotation(double x, double y, bool snap) const;
 
     // Keyframes of the selected clip at the playhead. track: x, y, scale, rotation, opacity.
     Q_INVOKABLE void toggleKey(const QString &track);    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
@@ -273,6 +344,8 @@ public:
     Q_INVOKABLE QString exportPath(const QVariantMap &settings) const; // "" when the name is unusable
     Q_INVOKABLE bool fileExists(const QString &path) const;
     Q_INVOKABLE QUrl defaultExportFolder() const;
+    // THIRD-PARTY-NOTICES.txt beside the program (installer and portable package); empty when it is missing.
+    Q_INVOKABLE QUrl noticesUrl() const;
     Q_INVOKABLE void cancelExport();
 
 signals:
@@ -294,6 +367,7 @@ signals:
     void shortfallChanged();
     void proxiesChanged();
     void prefsChanged();
+    void penChanged();
 
 private:
     void setStatus(const QString &message, bool isError);
@@ -324,6 +398,12 @@ private:
     void restoreTab(int index);
     void appendTab();
     moga::EditSession m_session;
+    moga::PenTool m_pen{m_session};
+    bool m_penOn = false;
+    QString m_penPicked; // the clip the Pen was last pointed at
+    moga::viewer::Layer m_grabLayer; // the picked layer when a viewer handle was taken
+    QPointF m_grabAt;                // and where the pointer took it, in frame pixels
+    void syncPen();
     moga::Composition m_view; // timeline of the composition shown
     ProjectSnapshot m_snapshot;  // what the preview and the sound read: proxies where there are any
     ProjectSnapshot m_original;  // what an export reads: always the originals
@@ -362,6 +442,10 @@ private:
     bool m_statusIsError = false;
 
     QStringList m_lottieNotes;
+    QStringList m_lottieExportNotes;
+    QStringList m_packageNotes;
+    QString m_copiedProps; // Copy Properties / Copy Grade: the clip they came from
+    QString m_copiedGrade;
     void scanProxies();
     void scheduleShortfall();
     void checkShortfall();

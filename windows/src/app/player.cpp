@@ -46,7 +46,7 @@ void PreviewWorker::process()
         return;
     if (!d->renderer)
         d->renderer = std::make_unique<FrameRenderer>();
-    const QImage frame = d->renderer->render(*request->project, request->compId, request->time, request->size);
+    const QImage frame = d->renderer->render(*request->project, request->compId, request->time, request->size, request->transparent);
     if (!frame.isNull())
         emit rendered(frame, request->time);
 }
@@ -209,7 +209,7 @@ void Player::setSource(ProjectSnapshot project, const QString &compId, double fp
 void Player::requestFrame(double time, QSize size)
 {
     if (m_project && !size.isEmpty())
-        m_video->post({m_project, m_compId, time, size});
+        m_video->post({m_project, m_compId, time, size, m_transparent});
 }
 
 void Player::play(double from, double rate)

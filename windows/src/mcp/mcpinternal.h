@@ -43,6 +43,7 @@ struct Context {
 
 void registerRead(Registry &registry, Context &ctx);
 void registerEdit(Registry &registry, Context &ctx);
+void registerFiles(Registry &registry, Context &ctx); // export_lottie, package_project
 
 // --- Argument access (all throw ToolError) ---------------------------------------------------------
 constexpr double kHuge = 1.0e7; // the cap of any number that has no range of its own

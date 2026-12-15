@@ -111,12 +111,11 @@ QImage image(const QJsonObject &spec, const QColor &birth, double u, const QSize
     const bool fadeColor = spec.value(QLatin1String("fadeColor")).toBool(true);
     const QJsonObject endObject = spec.value(QLatin1String("endColor")).toObject();
     const QColor end = endObject.isEmpty()
-        ? QColor::fromRgbF(1.0, 0.2, 0.05, 1.0)
+        ? QColor::fromRgbF(1.0f, 0.2f, 0.05f, 1.0f)
         : QColor::fromRgbF(float(number(endObject, "r", 1.0)), float(number(endObject, "g", 0.2)),
                            float(number(endObject, "b", 0.05)), float(number(endObject, "a", 1.0)));
     const QString kind = sprite(spec);
     const bool glows = kind == QLatin1String("soft") || kind == QLatin1String("spark");
-    const int seed = int(number(spec, "seed", 7.0));
 
     QImage image(w, h, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::transparent);
@@ -153,7 +152,7 @@ QImage image(const QJsonObject &spec, const QColor &birth, double u, const QSize
             QColor star = QColor::fromRgbF(tone.redF(), tone.greenF(), tone.blueF(), alpha * tw);
             QPainterPath path;
             path.moveTo(center.x(), center.y() - lon * 0.64);
-            const auto corner = [&](double dx, double dy, int order) {
+            const auto corner = [&](double dx, double dy, int /*order*/) {
                 path.lineTo(center.x() + dx, center.y() - dy);
             };
             path.lineTo(center.x() + thin, center.y() - thin);

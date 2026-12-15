@@ -66,11 +66,16 @@ Dialog {
     }
 
     // Output picture size, as the exporter will round it.
-    readonly property size output: {
+    function sizeFor(shortSide) {
         const w = compInfo.width, h = compInfo.height
-        const scale = resolution > 0 ? resolution / Math.min(w, h) : 1
+        const scale = shortSide > 0 ? shortSide / Math.min(w, h) : 1
         return Qt.size(Math.max(2, Math.round(w * scale) & ~1), Math.max(2, Math.round(h * scale) & ~1))
     }
+    function sizeLabel(name, shortSide) {
+        const s = sizeFor(shortSide)
+        return name + " (" + s.width + " × " + s.height + ")"
+    }
+    readonly property size output: sizeFor(resolution)
     readonly property real seconds: useRange ? compInfo.rangeEnd - compInfo.rangeStart : compInfo.duration
     // A rough size, from the bit rates the exporter picks.
     readonly property real estimate: {
@@ -184,7 +189,7 @@ Dialog {
                     implicitWidth: 192
                     implicitHeight: 28
                     enabled: sheet.validRange
-                    model: ["Entire composition", "In to Out"]
+                    model: ["Whole timeline", "In to out · " + sheet.controller.timecode(Math.max(0, sheet.compInfo.rangeEnd - sheet.compInfo.rangeStart))]
                 }
             }
             Row {
@@ -206,7 +211,9 @@ Dialog {
                     id: size
                     implicitWidth: 192
                     implicitHeight: 28
-                    model: ["Source (" + sheet.compInfo.width + "×" + sheet.compInfo.height + ")", "4K", "1440p", "1080p", "720p"]
+                    // Each names the picture it makes, as the Mac's list does (a vertical frame names its short side).
+                    model: [sheet.sizeLabel("Source", 0), sheet.sizeLabel("4K", 2160), sheet.sizeLabel("1440p", 1440),
+                            sheet.sizeLabel("1080p", 1080), sheet.sizeLabel("720p", 720)]
                 }
             }
             Row {
@@ -247,7 +254,7 @@ Dialog {
                     objectName: "exportLoudness"
                     implicitWidth: 192
                     implicitHeight: 28
-                    model: ["Keep levels", "-14 LUFS (YouTube, social)", "-16 LUFS (podcast)", "-23 LUFS (EBU R128 broadcast)"]
+                    model: ["As mixed", "−14 LUFS · web, YouTube", "−16 LUFS · podcasts", "−23 LUFS · broadcast"]
                 }
             }
             Row {

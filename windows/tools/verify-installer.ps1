@@ -13,6 +13,9 @@ $env:QT_QPA_PLATFORM = 'offscreen'
 $env:QT_QUICK_BACKEND = 'software'
 $s = Start-Process (Join-Path $Dir 'moga_video_edit.exe') -ArgumentList "--selftest","C:\Users\migue\moga-selftest-work",(Join-Path $Dir 'samples') -Wait -PassThru -RedirectStandardOutput "$Log.selftest.out" -RedirectStandardError "$Log.selftest.err"
 "selftest exit: $($s.ExitCode)" | Out-File $Log -Append
+foreach ($f in 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'licenses\LGPL-3.0.txt') {
+    "installed ${f}: $(Test-Path (Join-Path $Dir $f))" | Out-File $Log -Append
+}
 $u = Start-Process (Join-Path $Dir 'unins000.exe') -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait -PassThru
 "uninstall exit: $($u.ExitCode)" | Out-File $Log -Append
 Start-Sleep -Seconds 3

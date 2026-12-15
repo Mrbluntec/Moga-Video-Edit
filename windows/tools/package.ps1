@@ -62,6 +62,16 @@ if (Test-Path $data) {
 Copy-Item (Join-Path $root "..\RUNNING.md") $OutDir -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $root "..\LICENSE") $OutDir -ErrorAction SilentlyContinue
 
+# Licenses and notices: AGPL (LICENSE), third-party notices (FFmpeg, Qt, runtimes) and the LGPL v3 text that FFmpeg ships.
+$notices = Join-Path $root "..\THIRD-PARTY-NOTICES.txt"
+if (-not (Test-Path $notices)) { throw "THIRD-PARTY-NOTICES.txt not found: $notices" }
+Copy-Item $notices $OutDir
+$licenses = Join-Path $OutDir "licenses"
+New-Item -ItemType Directory -Force $licenses | Out-Null
+$ffLicense = Join-Path (Split-Path -Parent $FfmpegBin) "LICENSE.txt"
+if (Test-Path $ffLicense) { Copy-Item $ffLicense (Join-Path $licenses "LGPL-3.0.txt") }
+else { Write-Warning "FFmpeg LICENSE.txt not found next to $FfmpegBin; licenses\LGPL-3.0.txt not written." }
+
 # Smoke test of the packaged exe: the end-to-end selftest, offscreen, with a clean PATH (no Qt/FFmpeg from the build).
 if (-not $SkipSmoke) {
     $work = Join-Path $env:TEMP "moga-package-smoke"

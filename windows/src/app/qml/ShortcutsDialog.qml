@@ -15,19 +15,22 @@ Dialog {
 
     readonly property var groups: [
         { name: "FILE", rows: [["New Project", "Ctrl+N"], ["Open…", "Ctrl+O"], ["Save", "Ctrl+S"], ["Save As…", "Ctrl+Shift+S"],
-            ["Import Media…", "Ctrl+I"], ["Export…", "Ctrl+E"], ["Close Project", "Ctrl+W"], ["Home", "Ctrl+Shift+H"],
-            ["Settings…", "Ctrl+,"], ["Next / Previous Project", "Ctrl+Tab / Ctrl+Shift+Tab"]] },
+            ["Import Media…", "Ctrl+I"], ["Export…", "Ctrl+E"], ["Close Tab", "Ctrl+W"], ["Home", "Ctrl+Shift+H"],
+            ["Settings…", "Ctrl+,"], ["Next / Previous Project", "Ctrl+Tab / Ctrl+Shift+Tab"],
+            ["Show Previous / Next Tab", "Ctrl+Shift+[ / Ctrl+Shift+]"]] },
         { name: "EDIT", rows: [["Undo", "Ctrl+Z"], ["Redo", "Ctrl+Shift+Z"], ["Select All", "Ctrl+A"], ["Split at Playhead", "Ctrl+K"],
             ["Add Dissolve", "Ctrl+D"], ["Duplicate", "Ctrl+Shift+D"], ["Pre-compose", "Ctrl+Alt+P"], ["Add Text", "Ctrl+T"],
             ["Delete", "Backspace"], ["Ripple Delete", "Shift+Backspace"], ["Ripple Trim Previous to Playhead", "Q"],
             ["Ripple Trim Next to Playhead", "W"]] },
-        { name: "TOOLS", rows: [["Selection Tool", "V / A"], ["Cut Tool", "C"], ["Snapping", "N"]] },
+        { name: "TOOLS", rows: [["Selection Tool", "V / A"], ["Cut Tool", "C"], ["Pen Tool", "G"], ["Snapping", "N"],
+            ["Delete Mask Point (Pen)", "Delete"]] },
         { name: "PLAYBACK", rows: [["Play / Pause", "Space"], ["Back / Forward One Frame", "Left / Right"],
-            ["Previous / Next Edit", "Up / Down"], ["Shuttle Back / Stop / Forward", "J / K / L"], ["Loop", "L"],
+            ["Previous / Next Edit", "Up / Down"], ["Skimming", "K"], ["Loop", "L"],
             ["Go to Start / End", "Home / End"], ["Full Screen Viewer", "F"]] },
         { name: "MARKS", rows: [["Set In", "I"], ["Set Out", "O"], ["Clear In", "Alt+I"], ["Clear Out", "Alt+O"],
             ["Clear In and Out", "Shift+X"], ["Add Marker", "M"]] },
-        { name: "VIEW", rows: [["Zoom In / Out", "Ctrl+= / Ctrl+-"], ["Zoom to Fit", "Ctrl+0 or \\"]] }
+        { name: "VIEW", rows: [["Zoom In / Out (×1.4)", "Ctrl+= / Ctrl+-"], ["Zoom to Fit", "Ctrl+0 or \\"],
+            ["Safe Margins", "'"]] }
     ]
     contentItem: ScrollView {
         clip: true

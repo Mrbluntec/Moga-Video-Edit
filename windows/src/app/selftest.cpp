@@ -4,11 +4,14 @@
 #include "proxy.h"
 #include "thumbnail.h"
 #include "projectcontroller.h"
+#include "startup.h"
 
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQuickItem>
@@ -249,11 +252,162 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     check(!c.playing() && c.playhead() == paused, "Space pauses");
     input.key(Qt::Key_Right);
     check(near(c.playhead(), paused + 1.0 / 30, 0.001), "arrow steps one frame");
-    input.key(Qt::Key_J);
-    input.key(Qt::Key_J);
-    check(c.playing() && c.rate() == -2, "J twice plays backwards at 2x");
-    input.key(Qt::Key_K);
-    check(!c.playing(), "K pauses");
+    // K is Skimming, as on the Mac (there is no J/K/L shuttle); L stays Loop.
+    {
+        QObject *timeline = window->findChild<QObject *>("timeline");
+        check(timeline && !timeline->property("skimming").toBool(), "skimming starts off");
+        input.key(Qt::Key_K);
+        check(timeline && timeline->property("skimming").toBool() && !c.playing(), "K turns skimming on");
+        input.key(Qt::Key_K);
+        check(timeline && !timeline->property("skimming").toBool(), "K turns skimming off");
+    }
+    // Viewer guides, Pen state, the new switches and shortcuts of the Mac (Clip/View menus).
+    {
+        const auto flag = [&](const char *key) { return c.pref(QString::fromLatin1(key), false).toBool(); };
+        input.key(Qt::Key_Apostrophe);
+        QQuickItem *guides = find(window->contentItem(), QStringLiteral("guides"));
+        check(flag("viewer.safeMargins") && guides && guides->isVisible() && guides->width() > 100,
+              "' shows the safe margins over the picture");
+        input.key(Qt::Key_Apostrophe);
+        check(!flag("viewer.safeMargins") && guides && !guides->isVisible(), "' hides them again");
+
+        input.key(Qt::Key_G);
+        check(window->property("penTool").toBool(), "G turns the Pen tool on");
+        input.key(Qt::Key_Escape);
+        check(!window->property("penTool").toBool(), "Escape turns the Pen tool off");
+
+        // Switches that would only store a preference are gone: Strip / Sticky / Audio chips and Shift+R, Shift+S.
+        check(find(window->contentItem(), QStringLiteral("stripChip")) == nullptr
+                  && find(window->contentItem(), QStringLiteral("stickyChip")) == nullptr
+                  && find(window->contentItem(), QStringLiteral("audioChip")) == nullptr,
+              "no Strip / Sticky / Audio chips (they did nothing)");
+        input.key(Qt::Key_R, Qt::ShiftModifier);
+        input.key(Qt::Key_S, Qt::ShiftModifier);
+        check(!flag("timeline.sticky") && !flag("timeline.audioScrub"), "Shift+R and Shift+S store nothing");
+
+        QQuickItem *tl = find(window->contentItem(), QStringLiteral("timeline"));
+        const double before = tl->property("pps").toDouble();
+        input.key(Qt::Key_Equal, Qt::ControlModifier);
+        check(near(tl->property("pps").toDouble() / before, 1.4, 0.01), "timeline zoom steps by 1.4");
+        QMetaObject::invokeMethod(tl, "fit");
+        spin(30);
+        check(find(window->contentItem(), QStringLiteral("rotateHandle")) != nullptr, "layer controls exist in the viewer");
+
+        c.setPref(QStringLiteral("viewer.transparencyGrid"), true);
+        spin(200);
+        QQuickItem *view = find(window->contentItem(), QStringLiteral("videoView"));
+        check(view && view->property("checker").toBool(), "transparency grid is drawn behind the picture");
+        c.setPref(QStringLiteral("viewer.transparencyGrid"), false);
+        spin(100);
+
+        c.clearSelection();
+        c.evenOutLevels();
+        if (c.status().contains(QLatin1String("evened"))) {
+            check(c.canUndo(), "Even Out Audio Levels is one undo step");
+            c.undo();
+        } else {
+            check(c.status().contains(QLatin1String("measurable")), "Even Out Audio Levels reports when there is nothing to measure");
+        }
+        c.createComposition();
+        check(!c.currentComposition().isEmpty() && c.compositions().size() == 2, "New Composition opens an empty composition");
+        c.undo();
+        check(c.currentComposition().isEmpty() && c.compositions().size() == 1, "undo goes back to Main Comp");
+        const std::optional<Clip> picked = clipAt(c, "video", 0);
+        if (check(picked.has_value(), "a clip to pick in the viewer")) {
+            c.select(picked->id, false);
+            spin(100);
+            QQuickItem *layer = find(window->contentItem(), QStringLiteral("layerControls"));
+            if (check(layer && layer->isVisible() && layer->width() > 100, "the picked clip has a box in the viewer")) {
+                const QPointF from = layer->mapToScene(QPointF(layer->width() / 2, layer->height() / 2));
+                input.drag(from, from + QPointF(40, 0));
+                check(c.selected().value("x").toDouble() > 0.01, "dragging the viewer moves the clip");
+                input.key(Qt::Key_Z, Qt::ControlModifier);
+                check(near(c.selected().value("x").toDouble(), 0, 1e-6), "one undo reverts the whole move");
+
+                // Corner and round handles, dragged with the mouse: the layer is scaled / turned about its centre.
+                const QPointF centre = layer->mapToScene(QPointF(layer->width() / 2, layer->height() / 2));
+                if (QQuickItem *grip = find(window->contentItem(), QStringLiteral("scaleHandle"))) {
+                    const QPointF g = grip->mapToScene(QPointF(grip->width() / 2, grip->height() / 2));
+                    const QPointF out = g - centre;
+                    const double len = std::hypot(out.x(), out.y());
+                    input.drag(g, centre + out * (1.5 + 0.0 * len));
+                    check(near(c.selected().value("viewScale").toDouble(), 1.5, 0.05), "dragging a corner handle scales by the pointer's distance ratio");
+                    input.key(Qt::Key_Z, Qt::ControlModifier);
+                    check(near(c.selected().value("viewScale").toDouble(), 1.0, 1e-6), "one undo reverts the scale drag");
+                }
+                // At scale 1 the round handle sits above the picture, so shrink the layer first (one more undo step).
+                c.beginEdit(QStringLiteral("Scale Layer"));
+                c.setClipValue(QStringLiteral("scale"), 0.6);
+                c.endEdit();
+                spin(150);
+                if (QQuickItem *grip = find(window->contentItem(), QStringLiteral("rotateHandle"))) {
+                    const QPointF g = grip->mapToScene(QPointF(grip->width() / 2, grip->height() / 2));
+                    const QPointF v = g - centre;
+                    const double r = std::hypot(v.x(), v.y());
+                    const double a0 = std::atan2(v.y(), v.x());
+                    const double a1 = a0 + 40.0 * 3.14159265358979323846 / 180; // 40 degrees clockwise on screen (y is down)
+                    input.drag(g, centre + QPointF(std::cos(a1) * r, std::sin(a1) * r));
+                    check(near(c.selected().value("viewRotation").toDouble(), 40.0, 1.5), "dragging the round handle turns the clip clockwise");
+                    input.key(Qt::Key_Z, Qt::ControlModifier);
+                    check(near(c.selected().value("viewRotation").toDouble(), 0.0, 1e-6), "one undo reverts the rotation drag");
+                }
+                input.key(Qt::Key_Z, Qt::ControlModifier);
+                check(near(c.selected().value("viewScale").toDouble(), 1.0, 1e-6), "and one more undo takes the shrink back");
+
+                // Pen tool: G, then clicks in the viewer draw a real closed Bezier mask, one undo step per click.
+                c.setPlayhead(0.5);
+                spin(100);
+                const auto maskCount = [&] {
+                    const std::optional<Clip> now = clipAt(c, "video", 0);
+                    return now ? now->raw.value("vectorMasks").toArray().size() : -1;
+                };
+                const auto maskPoints = [&] {
+                    const std::optional<Clip> now = clipAt(c, "video", 0);
+                    const QJsonArray ms = now ? now->raw.value("vectorMasks").toArray() : QJsonArray();
+                    return ms.isEmpty() ? -1 : int(ms.last().toObject().value("path").toObject().value("vertices").toArray().size());
+                };
+                const int masksBefore = maskCount();
+                input.key(Qt::Key_G);
+                QQuickItem *capture = find(window->contentItem(), QStringLiteral("penCapture"));
+                if (check(capture && capture->isVisible() && capture->width() > 100, "the Pen tool covers the picture with a capture area")) {
+                    const auto at = [&](double fx, double fy) {
+                        return capture->mapToScene(QPointF(capture->width() * fx, capture->height() * fy));
+                    };
+                    input.click(at(0.3, 0.3));
+                    input.click(at(0.7, 0.3));
+                    input.click(at(0.5, 0.7));
+                    check(maskCount() == masksBefore + 1 && maskPoints() == 3, "three clicks make a mask with three points");
+                    check(c.penMask() >= 0, "the new path is the active one");
+                    input.click(at(0.3, 0.3));
+                    {
+                        const std::optional<Clip> now = clipAt(c, "video", 0);
+                        const QJsonObject path = now->raw.value("vectorMasks").toArray().last().toObject().value("path").toObject();
+                        check(path.value("closed").toBool() && maskPoints() == 3, "clicking the first point closes the path");
+                    }
+                    // A drag while adding a point pulls its handles out.
+                    c.penNewPath();
+                    input.click(at(0.2, 0.8));
+                    input.drag(at(0.4, 0.8), at(0.5, 0.9));
+                    {
+                        const std::optional<Clip> now = clipAt(c, "video", 0);
+                        const QJsonArray vs = now->raw.value("vectorMasks").toArray().last().toObject().value("path").toObject().value("vertices").toArray();
+                        check(vs.size() == 2 && std::abs(vs.at(1).toObject().value("outX").toDouble()) > 0.01,
+                              "dragging while adding a point pulls its tangent");
+                    }
+                    // Each gesture is one undo step: undo twice and the second path is gone.
+                    c.undo();
+                    c.undo();
+                    check(maskCount() == masksBefore + 1, "undo takes the new path back, one gesture at a time");
+                    while (maskCount() > masksBefore && c.canUndo())
+                        c.undo();
+                    check(maskCount() == masksBefore, "undo removes the first mask too");
+                }
+                input.key(Qt::Key_Escape);
+                check(!window->property("penTool").toBool(), "Escape ends the Pen tool");
+            }
+            c.clearSelection();
+        }
+    }
     input.key(Qt::Key_End);
     check(near(c.playhead(), c.composition().value("duration").toDouble()), "End key");
     input.key(Qt::Key_Home);
@@ -690,12 +844,12 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     check(window->grabWindow().save(out.filePath("home.png")), "home screenshot");
     window->setProperty("showHome", false);
     QObject *workspace = window->findChild<QObject *>("editingWorkspace");
-    for (const QString &preset : {QStringLiteral("review"), QStringLiteral("inspect"), QStringLiteral("editing")}) {
+    for (const QString &preset : {QStringLiteral("premiere"), QStringLiteral("audio"), QStringLiteral("editing")}) {
         const bool applied = workspace && QMetaObject::invokeMethod(workspace, "applyPreset", Q_ARG(QVariant, QVariant(preset)));
         spin(150);
-        check(applied && workspace->property("dual").toBool() == (preset == "review")
-              && window->property("mediaShown").toBool() == (preset != "inspect")
-              && window->property("inspectorShown").toBool() == (preset != "review"), "workspace layout");
+        check(applied && workspace->property("dual").toBool() == (preset == "premiere")
+              && window->property("mediaShown").toBool() && window->property("inspectorShown").toBool()
+              && workspace->property("current").toString() == preset, "workspace layout");
         check(window->grabWindow().save(out.filePath(preset + ".png")), "workspace screenshot");
     }
 
@@ -796,16 +950,15 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
             EditSession scratch;
             scratch.newProject(1280, 720, 30);
             MediaAsset source;
-            QString error;
-            if (const auto info = probeMedia(media.filePath("a_clip.mp4"), &error)) {
+            if (const auto clipInfo = probeMedia(media.filePath("a_clip.mp4"), &error)) {
                 source.path = source.resolvedPath = media.filePath("a_clip.mp4");
                 source.name = "a_clip";
-                source.kind = info->kind;
-                source.duration = info->duration;
-                source.width = info->width;
-                source.height = info->height;
-                source.fps = info->fps;
-                source.hasAudio = info->hasAudio;
+                source.kind = clipInfo->kind;
+                source.duration = clipInfo->duration;
+                source.width = clipInfo->width;
+                source.height = clipInfo->height;
+                source.fps = clipInfo->fps;
+                source.hasAudio = clipInfo->hasAudio;
             }
             const QString id = scratch.addAsset(source);
             scratch.addClip(id, {}, 0);
@@ -888,6 +1041,36 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         if (shell)
             QMetaObject::invokeMethod(shell, "applyPreset", Q_ARG(QVariant, QVariant(QStringLiteral("editing"))));
         spin(150);
+
+        // Launch: the window always starts on Home, even with the last session's tabs restored; a project
+        // given on the command line (Explorer double click, path argument) and the test modes skip it.
+        check(startsOnHome(false, false, {}, true), "a plain launch starts on Home");
+        check(!startsOnHome(false, false, {saved}, true), "a project given on the command line opens directly");
+        check(startsOnHome(false, false, {saved}, false), "a project that failed to open falls back to Home");
+        check(!startsOnHome(true, false, {}, true) && !startsOnHome(false, true, {saved}, true),
+              "--selftest and --screenshot skip Home");
+        const QString launch = out.filePath("recovery-launch");
+        QDir(launch).removeRecursively();
+        {
+            ProjectController before;
+            before.enableRecovery(launch);
+            before.openFile(saved);
+            before.addTitle(); // unsaved work, left behind
+            before.writeRecovery();
+        }
+        c.enableRecovery(launch);
+        check(c.hasRecovery(), "the last session's work is offered");
+        window->setProperty("launchedHome", true);
+        window->setProperty("showHome", true);
+        const int tabsBeforeRecover = int(c.tabs().size());
+        const bool recovered = QMetaObject::invokeMethod(window, "recoverAtLaunch");
+        spin(150);
+        check(recovered && c.dirty() && c.tabs().size() >= tabsBeforeRecover && window->property("showHome").toBool(),
+              "restored work stays behind Home");
+        window->setProperty("launchedHome", false); // opened from Explorer: no Home to return to
+        window->setProperty("showHome", true);
+        check(c.openFile(saved) && !window->property("showHome").toBool(), "opening a file directly skips Home");
+        c.discardRecovery();
     }
     for (const QString &warning : warnings)
         std::printf("     %s\n", qPrintable(warning));

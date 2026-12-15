@@ -10,34 +10,46 @@ Item {
     signal importRequested()
     signal renameRequested(string compId, string name)
 
+    // The Mac's five presets, in its order (WorkspacePreset).
     readonly property var workspaces: [
         { key: "editing", name: "Editing" },
-        { key: "review", name: "Source & Program" },
-        { key: "inspect", name: "Inspection" },
-        { key: "premiere", name: "Premiere Dual" },
         { key: "motion", name: "Motion / 3D" },
         { key: "color", name: "Color" },
-        { key: "audio", name: "Audio" }
+        { key: "audio", name: "Audio" },
+        { key: "premiere", name: "Premiere Dual" }
     ]
     property string current: "editing"
-    property var layout: ({left: ["media"], center: ["program", "source"], right: ["inspector", "info"]})
+    property var layout: ({left: ["media", "effects", "textShape", "color"], center: ["program", "source"], right: ["inspector", "info"]})
     property bool dual: false
 
-    // Per preset: panels per dock, what shows, and how big the sides and the timeline are.
+    // Per preset: panels per dock (WorkspaceLayout.apply), and library width, inspector width and timeline
+    // height in pixels (WorkspaceLayout.sizes).
     readonly property var presets: ({
-        editing:  { layout: {left: ["media"], center: ["program", "source"], right: ["inspector", "info"]}, dual: false, media: true,  inspector: true,  share: 0.44, left: 270, right: 300, center: "program" },
-        review:   { layout: {left: ["media"], center: ["program", "source"], right: ["inspector", "info"]}, dual: true,  media: true,  inspector: false, share: 0.44, left: 270, right: 300, center: "program" },
-        inspect:  { layout: {left: ["media"], center: ["program", "source"], right: ["inspector", "info"]}, dual: false, media: false, inspector: true,  share: 0.44, left: 270, right: 300, center: "program" },
-        premiere: { layout: {left: ["media", "info"], center: ["source", "program"], right: ["inspector"]}, dual: true,  media: true,  inspector: true,  share: 0.40, left: 300, right: 300, center: "program" },
-        motion:   { layout: {left: ["media"], center: ["program"], right: ["inspector", "source", "info"]}, dual: false, media: true,  inspector: true,  share: 0.52, left: 230, right: 360, center: "program" },
-        color:    { layout: {left: ["info"], center: ["program"], right: ["inspector"]}, dual: false, media: false, inspector: true,  share: 0.30, left: 270, right: 420, center: "program" },
-        audio:    { layout: {left: ["media"], center: ["program"], right: ["inspector"]}, dual: false, media: true,  inspector: true,  share: 0.62, left: 270, right: 300, center: "program" }
+        editing:  { layout: {left: ["media", "effects", "textShape", "color"], center: ["program", "source"], right: ["inspector", "info"]}, dual: false, media: true, inspector: true, timeline: 430, left: 270, right: 300, center: "program" },
+        premiere: { layout: {left: ["media", "effects", "textShape"], center: ["source", "program"], right: ["inspector"]}, dual: true, media: true, inspector: true, timeline: 300, left: 230, right: 270, center: "program" },
+        motion:   { layout: {left: ["effects", "textShape", "media"], center: ["program"], right: ["inspector", "info"]}, dual: false, media: true, inspector: true, timeline: 500, left: 270, right: 340, center: "program" },
+        color:    { layout: {left: ["color", "media"], center: ["program", "source"], right: ["inspector", "info"]}, dual: false, media: true, inspector: true, timeline: 260, left: 310, right: 390, center: "program" },
+        audio:    { layout: {left: ["media", "effects"], center: ["program", "source"], right: ["inspector"]}, dual: false, media: true, inspector: true, timeline: 520, left: 230, right: 290, center: "program" }
     })
 
     function sizeTo(p) {
         leftDock.SplitView.preferredWidth = p.left
         rightDock.SplitView.preferredWidth = p.right
-        timeline.SplitView.preferredHeight = Math.round(host.height * p.share)
+        timeline.SplitView.preferredHeight = p.timeline
+    }
+
+    // Window menu: brings a panel to the front, wherever it lives (or adds it to the left dock).
+    function showPanel(key) {
+        const d = dockFor(key)
+        if (!d.panels.includes(key)) {
+            move(key, "left")
+            return
+        }
+        d.current = key
+        if (d === leftDock) host.mediaShown = true
+        if (d === rightDock) host.inspectorShown = true
+        save()
+        host.focusBack()
     }
 
     function applyPreset(key) {
@@ -122,7 +134,7 @@ Item {
     component Dock: DockArea {
         controller: root.host.controller
         panels: root.layout[side] ?? []
-        titles: ({media:"Media", source:"Source", program:"Program", inspector:"Inspector", info:"Info"})
+        titles: ({media:"Media", effects:"Effects", textShape:"Text & Shapes", color:"Color", source:"Source", program:"Program", inspector:"Inspector", info:"Info"})
         dual: side === "center" && root.dual
         onPicked: key => { current = key; root.host.focusBack() }
         onMoveRequested: (key, to) => root.move(key, to)
@@ -185,6 +197,8 @@ Item {
             SplitView.maximumHeight: Math.max(170, root.host.height - 300)
             visible: !root.host.viewerOnly
             controller: root.host.controller
+            penActive: root.host.penTool
+            onPenToggled: root.host.penTool = !root.host.penTool
             onInteracted: root.host.focusBack()
             onRenameRequested: (compId, name) => root.renameRequested(compId, name)
         }
@@ -214,6 +228,33 @@ Item {
         }
     }
     Slot {
+        panelKey: "effects"
+        ToolPanel {
+            anchors.fill: parent
+            mode: "effects"
+            controller: root.host.controller
+            onEditingDone: root.host.focusBack()
+        }
+    }
+    Slot {
+        panelKey: "textShape"
+        ToolPanel {
+            anchors.fill: parent
+            mode: "textShape"
+            controller: root.host.controller
+            onEditingDone: root.host.focusBack()
+        }
+    }
+    Slot {
+        panelKey: "color"
+        ToolPanel {
+            anchors.fill: parent
+            mode: "color"
+            controller: root.host.controller
+            onEditingDone: root.host.focusBack()
+        }
+    }
+    Slot {
         panelKey: "program"
         CompositionPanel {
             id: viewer
@@ -221,6 +262,8 @@ Item {
             headerShown: false
             controller: root.host.controller
             fullScreen: root.host.viewerOnly
+            penTool: root.host.penTool
+            onPenToolToggled: root.host.penTool = !root.host.penTool
             onImportRequested: root.importRequested()
             onFullScreenRequested: root.host.toggleViewerOnly()
             onEditingDone: root.host.focusBack()

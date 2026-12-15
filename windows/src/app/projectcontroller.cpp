@@ -1,5 +1,7 @@
 #include "projectcontroller.h"
+#include "lottieexport.h"
 #include "lottieimport.h"
+#include "packager.h"
 
 #include "captions.h"
 #include "adjustments.h"
@@ -7,11 +9,13 @@
 #include "fxcatalog.h"
 
 #include "exporter.h"
+#include "levels.h"
 #include "probe.h"
 #include "proxy.h"
 #include "renderer.h"
 #include "timeline.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QUrl>
@@ -730,6 +734,27 @@ QVariantMap ProjectController::selected() const
         map.insert("x", value(ClipProperty::X));
         map.insert("y", value(ClipProperty::Y));
         map.insert("rotation", value(ClipProperty::Rotation));
+        // The layer at scale 1, as fractions of the frame: footage is fitted inside it, the rest fills it.
+        double fitW = 1, fitH = 1;
+        const MediaAsset *footage = c->assetId ? asset(*c->assetId) : nullptr;
+        if (footage && footage->width > 0 && footage->height > 0 && m_view.width > 0 && m_view.height > 0) {
+            const double own = double(footage->width) / footage->height, frame = double(m_view.width) / m_view.height;
+            if (own > frame)
+                fitH = frame / own;
+            else
+                fitW = own / frame;
+        }
+        map.insert("fitW", fitW);
+        map.insert("fitH", fitH);
+        // Where the renderer really puts the layer (offsets clamped when zoomed in, anchor, keys): the viewer's
+        // box is drawn from these, so it sits on the picture whatever the clip's anchor.
+        const viewer::Layer placed = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
+        const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+        const QPointF mid = viewer::center(placed, canvas);
+        map.insert("viewScale", placed.scale);
+        map.insert("viewRotation", placed.rotation);
+        map.insert("boxCx", mid.x() / canvas.width());
+        map.insert("boxCy", mid.y() / canvas.height());
         map.insert("is3D", m_session.is3D(c->id));
         for (const char *field : {"posZ", "rotX", "rotY", "anchorZ"})
             map.insert(QLatin1String(field), m_session.layer3DValue(c->id, QLatin1String(field), m_playhead));
@@ -1101,10 +1126,17 @@ void ProjectController::select(const QString &clipId, bool additive)
             next.removeAll(id);
         next = group + next;
     }
+    m_pen.select(m_pen.mask(), -1); // a mask point stays picked only until the clips are picked again
     selectOnly(next);
+    emit penChanged();
 }
 
-void ProjectController::clearSelection() { selectOnly({}); }
+void ProjectController::clearSelection()
+{
+    m_pen.select(m_pen.mask(), -1);
+    selectOnly({});
+    emit penChanged();
+}
 
 void ProjectController::selectAll()
 {
@@ -1252,6 +1284,284 @@ void ProjectController::precomposeSelection()
             selectOnly({c.id});
             break;
         }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clip menu and the left dock panels
+
+void ProjectController::detachAudio()
+{
+    bool any = false;
+    m_drag.reset();
+    m_session.commitGesture();
+    for (const QString &id : m_selection) {
+        const Clip *c = clip(id);
+        if (c && c->linkId && m_session.detachAudio(id))
+            any = true;
+    }
+    refresh();
+    if (!any)
+        setStatus(QStringLiteral("Select a clip with linked audio."), false);
+}
+
+void ProjectController::freezeFrame()
+{
+    const Clip *c = clip(primary());
+    if (!c || (c->kind != QLatin1String("video") && c->kind != QLatin1String("image"))) {
+        setStatus(QStringLiteral("Select a video clip to freeze."), false);
+        return;
+    }
+    m_drag.reset();
+    m_session.commitGesture();
+    std::optional<double> at;
+    if (m_playhead > c->start && m_playhead < c->end())
+        at = m_playhead;
+    const QString made = m_session.freezeFrame(c->id, at);
+    refresh();
+    if (made.isEmpty())
+        setStatus(QStringLiteral("Could not freeze that frame."), true);
+    else
+        selectOnly({made});
+}
+
+void ProjectController::reverseSelection()
+{
+    if (m_selection.isEmpty()) {
+        setStatus(QStringLiteral("Select a clip to reverse."), false);
+        return;
+    }
+    m_drag.reset();
+    m_session.commitGesture();
+    QStringList changed;
+    for (const QString &id : m_selection)
+        if (!changed.contains(id))
+            changed << m_session.reverseClip(id);
+    refresh();
+    if (changed.isEmpty())
+        setStatus(QStringLiteral("Could not reverse the selection."), true);
+}
+
+void ProjectController::copyProperties(bool gradeOnly)
+{
+    if (primary().isEmpty()) {
+        setStatus(QStringLiteral("Select a clip to copy from."), false);
+        return;
+    }
+    (gradeOnly ? m_copiedGrade : m_copiedProps) = primary();
+    setStatus(gradeOnly ? QStringLiteral("Grade copied.") : QStringLiteral("Properties copied."), false);
+}
+
+void ProjectController::pasteProperties(bool gradeOnly)
+{
+    const QString from = gradeOnly ? m_copiedGrade : m_copiedProps;
+    QStringList to;
+    for (const QString &id : m_selection)
+        if (id != from)
+            to << id;
+    if (from.isEmpty() || !clip(from) || to.isEmpty()) {
+        setStatus(QStringLiteral("Copy from one clip, then select others to paste onto."), false);
+        return;
+    }
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.copyProperties(from, to, gradeOnly);
+    refresh();
+}
+
+void ProjectController::alignSelection(const QString &alignment, bool safeMargin)
+{
+    if (m_selection.isEmpty())
+        return;
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.alignClips(m_selection, alignment, safeMargin, m_playhead);
+    refresh();
+}
+
+void ProjectController::distributeSelection(bool horizontal)
+{
+    if (m_selection.size() < 3) {
+        setStatus(QStringLiteral("Distribute needs 3 or more clips."), false);
+        return;
+    }
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.distributeClips(m_selection, horizontal, m_playhead);
+    refresh();
+}
+
+// Even Out Audio Levels: the selected audio clips (all of them when none is), each brought to -20 dB.
+void ProjectController::evenOutLevels()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    QStringList wanted;
+    for (const QString &id : m_selection)
+        if (const Clip *c = clip(id); c && c->kind == QLatin1String("audio"))
+            wanted << id;
+    QHash<QString, double> gains;
+    for (const Clip &c : std::as_const(m_view.clips)) {
+        if (c.kind != QLatin1String("audio") || !c.assetId || (!wanted.isEmpty() && !wanted.contains(c.id)))
+            continue;
+        bool locked = false;
+        for (const Track &t : std::as_const(m_view.audioTracks))
+            if (t.id == c.trackId)
+                locked = t.locked;
+        const MediaAsset *a = asset(*c.assetId);
+        if (locked || !a || a->isOffline())
+            continue;
+        const double length = c.duration * (c.speed > 0 ? c.speed : 1);
+        const double from = c.raw.value("reversed").toBool() ? a->duration - c.sourceStart - length : c.sourceStart;
+        const SoundLevel level = measureSoundLevel(a->resolvedPath, from, length);
+        if (level.valid)
+            gains.insert(c.id, std::clamp(std::round((-20 - level.typicalDb) * 10) / 10, -24.0, 12.0));
+    }
+    if (gains.isEmpty()) {
+        setStatus(QStringLiteral("No audio with a measurable level."), false);
+        return;
+    }
+    m_session.setGains(gains);
+    refresh();
+    setStatus(QStringLiteral("Levels evened out on %1 audio clip%2.").arg(gains.size()).arg(gains.size() == 1 ? "" : "s"), false);
+}
+
+void ProjectController::createComposition()
+{
+    pause();
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_session.createComposition().isEmpty())
+        return;
+    m_selection.clear();
+    m_playhead = 0;
+    refresh();
+}
+
+void ProjectController::closeAllGaps()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (!m_session.closeGaps({}))
+        setStatus(QStringLiteral("There are no gaps to close."), false);
+    refresh();
+}
+
+void ProjectController::addCamera3D(double lensMm)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addCameraLayer(m_playhead, 5, lensMm);
+    refresh();
+    if (!id.isEmpty())
+        selectOnly({id});
+}
+
+void ProjectController::addLight3D(const QString &kind)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addLightLayer(m_playhead, 5, kind);
+    refresh();
+    if (!id.isEmpty())
+        selectOnly({id});
+}
+
+void ProjectController::addNull3D()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addNull3D(m_playhead, 5);
+    refresh();
+    if (!id.isEmpty())
+        selectOnly({id});
+}
+
+void ProjectController::toggle3DSelection()
+{
+    const Clip *c = clip(primary());
+    if (!c)
+        return;
+    setLayer3D(c->id, !m_session.is3D(c->id));
+}
+
+void ProjectController::revealSelectedInMedia()
+{
+    const Clip *c = clip(primary());
+    if (c && c->assetId)
+        revealAsset(*c->assetId);
+}
+
+void ProjectController::matchSequenceToSelection()
+{
+    const Clip *c = clip(primary());
+    if (c && c->assetId)
+        matchSequenceTo(*c->assetId);
+}
+
+namespace {
+QString appliedTo(int count, const QString &what)
+{
+    return QStringLiteral("%1 applied to %2 clip%3.").arg(what).arg(count).arg(count == 1 ? "" : "s");
+}
+}
+
+QString ProjectController::applyEffect(const QString &kind)
+{
+    const auto *def = moga::fx::find(kind);
+    if (!def)
+        return QStringLiteral("Unknown effect.");
+    m_drag.reset();
+    m_session.commitGesture();
+    int n = 0;
+    for (const QString &id : m_selection) {
+        const Clip *c = clip(id);
+        if (c && c->kind != QLatin1String("audio") && c->kind != QLatin1String("text")
+            && c->kind != QLatin1String("camera") && c->kind != QLatin1String("light") && m_session.changeEffect(id, kind, QStringLiteral("add")))
+            ++n;
+    }
+    refresh();
+    return n == 0 ? QStringLiteral("Select a video, photo or solid first.") : appliedTo(n, def->name);
+}
+
+QString ProjectController::applyLook(const QString &name)
+{
+    if (!moga::looks::available(name))
+        return QStringLiteral("That look is not available.");
+    m_drag.reset();
+    m_session.commitGesture();
+    int n = 0;
+    for (const QString &id : m_selection) {
+        const Clip *c = clip(id);
+        if (c && (c->kind == QLatin1String("video") || c->kind == QLatin1String("image")) && m_session.setLook(id, name))
+            ++n;
+    }
+    refresh();
+    return n == 0 ? QStringLiteral("Select a video or photo first.") : appliedTo(n, name);
+}
+
+QString ProjectController::applyTransition(const QString &kind)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    int n = 0;
+    for (const QString &id : m_selection) {
+        const Clip *c = clip(id);
+        if (c && c->kind != QLatin1String("audio") && m_session.setTransition(id, kind, 0.5))
+            ++n;
+    }
+    refresh();
+    return n == 0 ? QStringLiteral("Select a clip that follows another one on its track.")
+                  : QStringLiteral("Transition added at the start of %1 clip%2.").arg(n).arg(n == 1 ? "" : "s");
+}
+
+QString ProjectController::applyTextAnimation(const QString &preset)
+{
+    const QString first = primary();
+    const Clip *c = clip(first);
+    if (!c || c->kind != QLatin1String("text"))
+        return QStringLiteral("Select a title first.");
+    setTextStyle(QStringLiteral("anim.preset"), preset);
+    return QStringLiteral("Animation added to the title.");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1533,6 +1843,54 @@ QStringList ProjectController::importLottie(const QString &path)
     return ids;
 }
 
+bool ProjectController::exportLottie(const QString &path)
+{
+    m_lottieExportNotes.clear();
+    QString local = path;
+    if (local.startsWith(QLatin1String("file:")))
+        local = QUrl(local).toLocalFile();
+    if (local.isEmpty()) {
+        setStatus(QStringLiteral("Choose a file to export the Lottie to."), true);
+        return false;
+    }
+    m_session.commitGesture();
+    QString error;
+    int layers = 0;
+    if (!moga::exportLottieFile(m_session.project(), m_session.activeCompositionId(), local, &error,
+                                &m_lottieExportNotes, &layers)) {
+        setStatus(error, true);
+        return false;
+    }
+    setStatus(m_lottieExportNotes.isEmpty()
+                  ? QStringLiteral("Exported %1 Lottie layers to %2.").arg(layers).arg(QFileInfo(local).fileName())
+                  : QStringLiteral("Exported %1 Lottie layers to %2; left out: %3").arg(layers).arg(QFileInfo(local).fileName(),
+                                                                                         m_lottieExportNotes.join(QStringLiteral(" "))),
+              false);
+    return true;
+}
+
+bool ProjectController::packageProject(const QString &folder)
+{
+    m_packageNotes.clear();
+    QString local = folder;
+    if (local.startsWith(QLatin1String("file:")))
+        local = QUrl(local).toLocalFile();
+    m_session.commitGesture();
+    const moga::PackageResult r = moga::packageProject(m_session.document(), local);
+    if (!r.ok) {
+        setStatus(QStringLiteral("Could not package the project: %1").arg(r.error), true);
+        return false;
+    }
+    m_packageNotes = r.missing;
+    setStatus(r.missing.isEmpty()
+                  ? QStringLiteral("Packaged %1 into %2 (%3 media file%4 copied).")
+                        .arg(QFileInfo(r.projectPath).fileName(), QFileInfo(local).fileName()).arg(r.copied).arg(r.copied == 1 ? "" : "s")
+                  : QStringLiteral("Packaged %1 (%2 copied); files not found: %3.")
+                        .arg(QFileInfo(r.projectPath).fileName()).arg(r.copied).arg(r.missing.join(QStringLiteral(", "))),
+              !r.missing.isEmpty());
+    return true;
+}
+
 void ProjectController::setBlendFor(const QString &clipId, const QString &mode)
 {
     m_session.commitGesture();
@@ -1564,6 +1922,217 @@ void ProjectController::removeVectorMask(int index)
     m_session.commitGesture();
     if (m_session.removeVectorMask(primary(), index))
         refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pen tool and the layer handles of the viewer
+
+namespace {
+
+bool maskable(const Clip &c) { return isVisual(c) && c.kind != QLatin1String("text"); }
+
+} // namespace
+
+void ProjectController::syncPen()
+{
+    const Clip *c = clip(primary());
+    const QString want = c && maskable(*c) ? c->id : QString();
+    if (want != m_penPicked) {
+        m_penPicked = want;
+        m_pen.setClip(want);
+    }
+}
+
+void ProjectController::setPenOn(bool on)
+{
+    if (on == m_penOn)
+        return;
+    m_pen.release();
+    m_penOn = on;
+    if (on) {
+        pause();
+        m_penPicked = QStringLiteral("?"); // read the picked clip again
+        syncPen();
+    }
+    emit penChanged();
+}
+
+QVariantList ProjectController::pictureToFrame() const
+{
+    const Clip *c = clip(primary());
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    viewer::Layer layer;
+    if (c && maskable(*c))
+        layer = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
+    const QTransform t = viewer::placement(layer, canvas);
+    const auto at = [&](double x, double y) {
+        const QPointF p = t.map(QPointF(x * canvas.width(), y * canvas.height()));
+        return QPointF(p.x() / canvas.width(), p.y() / canvas.height());
+    };
+    const QPointF o = at(0, 0), ex = at(1, 0), ey = at(0, 1);
+    return {ex.x() - o.x(), ex.y() - o.y(), ey.x() - o.x(), ey.y() - o.y(), o.x(), o.y()};
+}
+
+bool ProjectController::penPress(double x, double y, double pictureHeight)
+{
+    syncPen();
+    const Clip *c = clip(m_pen.clip());
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    viewer::Layer layer;
+    if (c)
+        layer = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
+    const QTransform inverse = viewer::placement(layer, canvas).inverted();
+    QPointF at = inverse.map(QPointF(x * canvas.width(), y * canvas.height()));
+    at = QPointF(at.x() / canvas.width(), at.y() / canvas.height());
+    PenTool::Metrics metrics;
+    metrics.aspect = canvas.width() / canvas.height();
+    const double pixels = std::max(1.0, pictureHeight) * std::max(0.05, layer.scale);
+    metrics.vertexTol = 10.0 / pixels;
+    metrics.dragTol = 3.0 / pixels;
+    const bool ok = m_pen.press(at, metrics, m_penOn, m_playhead);
+    refresh();
+    if (ok && m_pen.clip() != m_penPicked) { // a press made a Shape Layer: it is the picked clip now
+        m_penPicked = m_pen.clip();
+        selectOnly({m_penPicked});
+    }
+    emit selectedChanged();
+    emit penChanged();
+    return ok;
+}
+
+void ProjectController::penDrag(double x, double y, double pictureHeight, bool alt)
+{
+    if (!m_pen.dragging())
+        return;
+    const Clip *c = clip(m_pen.clip());
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    viewer::Layer layer;
+    if (c)
+        layer = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
+    QPointF at = viewer::placement(layer, canvas).inverted().map(QPointF(x * canvas.width(), y * canvas.height()));
+    at = QPointF(at.x() / canvas.width(), at.y() / canvas.height());
+    PenTool::Metrics metrics;
+    metrics.aspect = canvas.width() / canvas.height();
+    metrics.dragTol = 3.0 / (std::max(1.0, pictureHeight) * std::max(0.05, layer.scale));
+    m_pen.drag(at, metrics, alt);
+    refresh();
+    emit selectedChanged();
+}
+
+void ProjectController::penRelease()
+{
+    m_pen.release();
+    refresh();
+    emit selectedChanged();
+    emit penChanged();
+}
+
+void ProjectController::penSelect(int mask, int vertex)
+{
+    m_pen.select(mask, vertex);
+    emit penChanged();
+}
+
+void ProjectController::penClosePath()
+{
+    syncPen();
+    m_session.commitGesture();
+    if (m_pen.closePath(m_pen.mask()))
+        refresh();
+    emit selectedChanged();
+    emit penChanged();
+}
+
+void ProjectController::penToggleClosed(int mask)
+{
+    syncPen();
+    m_session.commitGesture();
+    if (m_pen.toggleClosed(mask))
+        refresh();
+    emit selectedChanged();
+    emit penChanged();
+}
+
+void ProjectController::penToggleSmooth(int mask, int vertex)
+{
+    syncPen();
+    m_session.commitGesture();
+    if (m_pen.toggleSmooth(mask, vertex))
+        refresh();
+    emit selectedChanged();
+}
+
+void ProjectController::penDeleteVertex(int mask, int vertex)
+{
+    syncPen();
+    m_session.commitGesture();
+    if (m_pen.deleteVertex(mask, vertex))
+        refresh();
+    emit selectedChanged();
+    emit penChanged();
+}
+
+void ProjectController::penNewPath()
+{
+    m_pen.release();
+    m_pen.newPath();
+    emit penChanged();
+}
+
+void ProjectController::penToggleStroke()
+{
+    syncPen();
+    m_session.commitGesture();
+    if (m_pen.toggleStroke(m_pen.mask()))
+        refresh();
+    emit selectedChanged();
+}
+
+void ProjectController::penToggleFill()
+{
+    syncPen();
+    m_session.commitGesture();
+    if (m_pen.toggleFill(m_pen.mask()))
+        refresh();
+    emit selectedChanged();
+}
+
+void ProjectController::penFinishOpen()
+{
+    syncPen();
+    m_session.commitGesture();
+    const int mask = m_pen.mask();
+    const QJsonObject path = m_pen.path(mask);
+    bool stroked = false;
+    if (const Clip *c = clip(m_pen.clip()); c && mask >= 0)
+        stroked = c->raw.value(QLatin1String("vectorMasks")).toArray().at(mask).toObject().value("strokeWidth").toDouble() > 0;
+    if (mask >= 0 && !path.value("closed").toBool() && path.value("vertices").toArray().size() >= 2 && !stroked) {
+        m_pen.toggleStroke(mask);
+        refresh();
+    }
+    emit selectedChanged();
+    setPenOn(false);
+}
+
+void ProjectController::viewerGrab(double x, double y)
+{
+    const Clip *c = clip(primary());
+    m_grabLayer = {};
+    if (c)
+        m_grabLayer = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
+    m_grabAt = QPointF(x * std::max(1, m_view.width), y * std::max(1, m_view.height));
+}
+
+double ProjectController::viewerScale(double x, double y) const
+{
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    return viewer::scaleByDrag(m_grabLayer, canvas, m_grabAt, QPointF(x * canvas.width(), y * canvas.height()));
+}
+
+double ProjectController::viewerRotation(double x, double y, bool snap) const
+{
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    return viewer::rotateByDrag(m_grabLayer, canvas, m_grabAt, QPointF(x * canvas.width(), y * canvas.height()), snap);
 }
 
 void ProjectController::setMatteMode(const QString &mode)
@@ -2019,6 +2588,12 @@ bool ProjectController::exportCaptions(const QUrl &url, bool useRange, bool over
     return true;
 }
 
+QUrl ProjectController::noticesUrl() const
+{
+    const QString file = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("THIRD-PARTY-NOTICES.txt"));
+    return QFileInfo::exists(file) ? QUrl::fromLocalFile(file) : QUrl();
+}
+
 bool ProjectController::exportWith(const QVariantMap &settings)
 {
     if (m_exportThread)
@@ -2256,6 +2831,7 @@ void ProjectController::enablePrefs()
         setSnapping(m_prefs.value(QStringLiteral("snapping")).toBool());
     if (m_prefs.contains(QStringLiteral("previewDivisor")))
         setPreviewDivisor(m_prefs.value(QStringLiteral("previewDivisor")).toInt());
+    m_player.setTransparent(m_prefs.value(QStringLiteral("viewer.transparencyGrid")).toBool());
     if (m_recoveryLock) {
         if (m_prefs.value(QStringLiteral("autosave"), true).toBool())
             m_autosave.start();
@@ -2289,6 +2865,9 @@ void ProjectController::setPref(const QString &key, const QVariant &value)
         setPreviewDivisor(value.toInt());
     } else if (key == QLatin1String("useProxies")) {
         refresh();
+    } else if (key == QLatin1String("viewer.transparencyGrid")) {
+        m_player.setTransparent(value.toBool());
+        requestFrame();
     }
     ++m_prefsRevision;
     emit prefsChanged();

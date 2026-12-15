@@ -1,0 +1,102 @@
+MOGA VIDEO EDIT FOR WINDOWS - THIRD-PARTY NOTICES
+=================================================
+
+Moga Video Edit for Windows is free software: you can redistribute it and/or
+modify it under the terms of the GNU Affero General Public License, version 3
+(see the file LICENSE next to this one). It comes with NO WARRANTY.
+
+Corresponding source code of this program (the windows/ folder):
+    https://github.com/Mrbluntec/Moga-Video-Edit
+If you use a modified copy over a network, AGPL section 13 requires you to
+offer its source to the people who use it.
+
+This program is based on Editroom by Wonder Assembly, released under the MIT
+license. The MIT license text and copyright line of that project apply to the
+parts derived from it.
+
+Libraries below are loaded as separate DLLs (dynamic linking). The licenses
+of the libraries are not changed by this program, and you may replace them as
+described in each section.
+
+-------------------------------------------------------------------------
+1. FFmpeg 8.1  (libavcodec, libavformat, libavutil, libswscale, libswresample,
+                plus libavfilter and libavdevice, which this program does not call)
+-------------------------------------------------------------------------
+Files: avcodec-62.dll avformat-62.dll avutil-60.dll swresample-6.dll
+       swscale-9.dll avfilter-11.dll avdevice-62.dll
+
+License: GNU Lesser General Public License. FFmpeg is LGPL version 2.1 or later;
+this build was configured with --enable-version3, so it is used here under
+LGPL version 3 (the complete text is in licenses\LGPL-3.0.txt). The build is
+the LGPL variant: it was configured without --enable-gpl, --enable-nonfree,
+libx264 and libx265, so no GPL or non-free code is included. Third-party
+libraries inside the build (for example libvpx, libopus, libvorbis, libwebp,
+libmp3lame, dav1d, libaom, SVT-AV1) keep their own licenses, which are
+compatible with the LGPL. See https://ffmpeg.org/legal.html .
+
+Build in this package: FFmpeg n8.1.3-1018-g945159fc5b, prebuilt shared
+libraries from the BtbN FFmpeg-Builds project (LGPL shared variant).
+
+Source code (written offer): the exact source of the build is available from
+    https://github.com/FFmpeg/FFmpeg   (commit 945159fc5b)
+    https://github.com/BtbN/FFmpeg-Builds   (build scripts and patches)
+and, for at least three years from the date you received this program, on
+request through https://github.com/Mrbluntec/Moga-Video-Edit/issues .
+
+How to replace the FFmpeg libraries (LGPL section 4): stop the program and
+replace the seven DLLs listed above, in the folder where it is installed, with
+DLLs built from your own modified or unmodified FFmpeg 8.1 source with the
+same library versions (the numbers in the file names must match, otherwise
+the program will not start). The program only needs the five libraries
+avcodec, avformat, avutil, swscale and swresample. No relinking of the
+program is needed. Using it with a modified FFmpeg is your responsibility.
+
+Patents: some formats handled by FFmpeg (for example H.264 and AAC) may be
+covered by patents in some countries. This license does not grant patent
+rights; check the rules that apply to you.
+
+-------------------------------------------------------------------------
+2. Qt 6.10 (Qt Core, Gui, Network, Qml, Quick, Quick Controls 2, Quick
+   Dialogs, Multimedia, Svg and their plugins)
+-------------------------------------------------------------------------
+Files: Qt6*.dll, and the folders platforms, imageformats, iconengines,
+       generic, networkinformation, tls, multimedia and qml.
+
+License: The Qt Company's open source edition. Most modules are licensed under
+the GNU Lesser General Public License version 3 (licenses\LGPL-3.0.txt, which
+also refers to the GNU GPL version 3, https://www.gnu.org/licenses/gpl-3.0.txt).
+A few helper libraries are offered by Qt only under the GNU GPL version 3,
+which is compatible with this program's AGPL version 3 license. Qt is a
+trademark of The Qt Company Ltd. Qt also contains third-party code (for
+example zlib, libpng, FreeType, HarfBuzz, PCRE2, double-conversion), listed
+with its licenses at https://doc.qt.io/qt-6/licenses-used-in-qt.html .
+
+Source code: https://download.qt.io/official_releases/qt/6.10/6.10.3/single/
+and https://code.qt.io/cgit/qt/ .
+
+How to replace Qt: Qt is linked dynamically. Build Qt 6.10.3 from the source
+above (or take a binary of the same version and compiler, MSVC 2022 x64),
+and copy its Qt6*.dll files and plugin folders over the ones in the
+installation folder. Qt Multimedia's FFmpeg plugin (multimedia\
+ffmpegmediaplugin.dll) comes with its own FFmpeg 7.x build, avcodec-61.dll,
+avformat-61.dll, avutil-59.dll, swresample-5.dll and swscale-8.dll, taken
+unchanged from the Qt distribution under the LGPL (same terms as section 1).
+
+-------------------------------------------------------------------------
+3. Other runtime files
+-------------------------------------------------------------------------
+- Microsoft Visual C++ runtime (vcruntime140*.dll, msvcp140*.dll, concrt140.dll,
+  vccorlib140.dll): redistributed under the Microsoft Visual Studio
+  redistribution terms.
+- opengl32sw.dll: Mesa 3D software OpenGL renderer (MIT license, with LLVM,
+  Apache 2.0 with LLVM exceptions), used only when the graphics driver has no
+  OpenGL.
+- dxcompiler.dll: Microsoft DirectX Shader Compiler (LLVM/Illinois open
+  source license), bundled by Qt's deployment tool.
+- icuuc.dll: ICU, Unicode license (https://www.unicode.org/copyright.html).
+
+-------------------------------------------------------------------------
+4. Sample media (samples\)
+-------------------------------------------------------------------------
+The sample projects and clips that come with the program are part of this
+program's repository and follow its license (AGPL version 3).

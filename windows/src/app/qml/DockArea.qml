@@ -273,6 +273,9 @@ Rectangle {
             Qt.callLater(() => d.addRequested(key))
         }
         MogaMenuItem { text: "Media"; onTriggered: addMenu.add("media") }
+        MogaMenuItem { text: "Effects"; onTriggered: addMenu.add("effects") }
+        MogaMenuItem { text: "Text && Shapes"; onTriggered: addMenu.add("textShape") }
+        MogaMenuItem { text: "Color"; onTriggered: addMenu.add("color") }
         MogaMenuItem { text: "Program"; onTriggered: addMenu.add("program") }
         MogaMenuItem { text: "Source"; onTriggered: addMenu.add("source") }
         MogaMenuItem { text: "Inspector"; onTriggered: addMenu.add("inspector") }

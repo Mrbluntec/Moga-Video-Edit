@@ -548,13 +548,13 @@ struct FrameRenderer::Impl {
     {
         Decoder *best = nullptr;
         double bestReach = 0;
-        for (Decoder &d : decoders) {
-            if (d.path != path || d.usedInFrame == frame)
+        for (Decoder &candidate : decoders) {
+            if (candidate.path != path || candidate.usedInFrame == frame)
                 continue;
-            const double reach = d.source->reach(seconds);
+            const double reach = candidate.source->reach(seconds);
             const double score = reach < 0 ? 1e12 : reach;
             if (!best || score < bestReach) {
-                best = &d;
+                best = &candidate;
                 bestReach = score;
             }
         }

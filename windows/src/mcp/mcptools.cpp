@@ -26,14 +26,12 @@ const QMap<QString, QString> &unsupported()
         {"auto_edit", "auto edit needs the AI agent connections, which are not implemented"},
         {"magic", "Magic needs the AI agent connections, which are not implemented"},
         {"add_primitive", "3D primitives are not implemented (parity phase 7)"},
-        {"package_project", "collecting a project's media into a folder is not implemented"},
         {"clear_recents", "the recent projects list is owned by the window, not the editor"},
         {"reveal_properties", "it only changes what the Mac timeline shows"},
         {"color_match", "AI colour match is not implemented"},
         {"motion_sequence", "Motion Tools are not implemented"},
         {"motion_keys", "Motion Tools are not implemented"},
         {"motion_anchor", "the 2D anchor point is not implemented"},
-        {"export_lottie", "Lottie export is not implemented"},
         {"list_shortcuts", "keyboard shortcuts are fixed in the window shell on Windows"},
         {"set_shortcut", "keyboard shortcuts are fixed in the window shell on Windows"},
     };
@@ -153,6 +151,7 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
     }
     registerRead(d->registry, d->ctx);
     registerEdit(d->registry, d->ctx);
+    registerFiles(d->registry, d->ctx);
     QObject::connect(controller, &ProjectController::exportFinished, this, [this](bool okay) {
         d->ctx.lastExport.has = true;
         d->ctx.lastExport.ok = okay;

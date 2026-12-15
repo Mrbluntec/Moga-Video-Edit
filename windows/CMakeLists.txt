@@ -62,7 +62,8 @@ if(MOGA_BUILD_APP)
     set(moga_qml Main Theme PanelFrame MogaButton ProjectPanel CompositionPanel InspectorPanel TimelinePanel
         ScrubValue MogaCombo MogaMenu MogaMenuItem MogaSeparator SplitHandleLine
         TransportIcon IconButton HomeScreen DockArea SourceMonitor ExportSheet Workspace ProjectTabs
-        SettingsDialog AboutDialog ShortcutsDialog DialogFooter)
+        SettingsDialog AboutDialog ShortcutsDialog DialogFooter ToolPanel
+        SafeMarginsOverlay ViewerLayerControls PenOverlay)
     set(moga_qml_files)
     foreach(name IN LISTS moga_qml)
         set_source_files_properties(src/app/qml/${name}.qml PROPERTIES QT_RESOURCE_ALIAS ${name}.qml)
@@ -78,6 +79,9 @@ if(MOGA_BUILD_APP)
     target_link_libraries(moga_video_edit PRIVATE
         moga_media Qt6::Gui Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network)
     set_target_properties(moga_video_edit PROPERTIES WIN32_EXECUTABLE TRUE)
+    if(WIN32)
+        target_link_libraries(moga_video_edit PRIVATE user32) # MessageBoxW for startup failures (the GUI build has no console)
+    endif()
 
     # Portable layout for Windows: the executable plus the MSVC runtime; windeployqt adds Qt.
     if(WIN32)

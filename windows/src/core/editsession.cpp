@@ -5,6 +5,7 @@
 #include "keyframes.h"
 #include "projectio.h"
 #include "vectormodel.h"
+#include "penpath.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -1501,6 +1502,37 @@ QString EditSession::precompose(const QStringList &clipIds, const QString &name)
     return done ? compId : QString();
 }
 
+QString EditSession::createComposition(const QString &name)
+{
+    commitGesture();
+    QString compId;
+    const bool done = edit(QStringLiteral("New Composition"), false, [&](Project &p) {
+        Composition comp;
+        comp.id = newId();
+        comp.name = name.trimmed().isEmpty() ? freeCompositionName(p, QStringLiteral("Comp")) : name.trimmed();
+        comp.width = p.width;
+        comp.height = p.height;
+        comp.fps = p.fps;
+        const auto plainTrack = [](const QString &kind) {
+            Track t;
+            t.id = newId();
+            t.kind = kind;
+            return t;
+        };
+        comp.videoTracks.append(plainTrack(kVideo));
+        comp.videoTracks.append(plainTrack(kVideo));
+        comp.audioTracks.append(plainTrack(kAudio));
+        copyKeys(p.raw, comp.raw);
+        if (!p.compositions)
+            p.compositions = QList<Composition>();
+        p.compositions->append(comp);
+        compId = comp.id;
+        switchComposition(p, std::optional<QString>(comp.id));
+        return true;
+    });
+    return done ? compId : QString();
+}
+
 bool EditSession::renameComposition(const QString &compId, const QString &name)
 {
     return edit(QStringLiteral("Rename Composition"), false, [&](Project &p) {
@@ -2137,7 +2169,7 @@ bool EditSession::removeRamp(const QString &clipId)
         Clip &c = p.clips[i];
         if (!c.raw.value(QLatin1String("ramp")).isObject() || !playsSource(c))
             return false;
-        const double s0 = c.sourceStart, footage = std::max(kEps, sourceLength(c));
+        const double footage = std::max(kEps, sourceLength(c));
         c.raw.remove(QLatin1String("ramp"));
         c.duration = std::max(snapFrame(p, footage / safeSpeed(c)), 1 / p.fps);
         resolveOverlaps(p, {c.id});
@@ -2826,6 +2858,110 @@ bool EditSession::removeVectorMask(const QString &clipId, int index)
             c.raw.insert(QLatin1String("vectorMasks"), masks);
         return true;
     });
+}
+
+namespace {
+
+// A path the Pen tool may store: vertices with finite numbers; `closed` needs three of them.
+bool cleanPath(const QJsonObject &path, QJsonObject *clean)
+{
+    QJsonArray vertices;
+    for (const QJsonValue &value : path.value(QLatin1String("vertices")).toArray()) {
+        const QJsonObject v = value.toObject();
+        QJsonObject out;
+        for (const char *key : {"x", "y", "inX", "inY", "outX", "outY"}) {
+            const double n = v.value(QLatin1String(key)).toDouble(0);
+            if (!std::isfinite(n))
+                return false;
+            out.insert(QLatin1String(key), n);
+        }
+        vertices.append(out);
+    }
+    const bool closed = path.value(QLatin1String("closed")).toBool(false) && vertices.size() >= 3;
+    *clean = QJsonObject{{"vertices", vertices}, {"closed", closed}};
+    return true;
+}
+
+// The mask's x/y/width/height follow its points, as VectorMask.syncBounds.
+void syncMaskBounds(QJsonObject &mask)
+{
+    if (const auto box = pen::bounds(mask.value(QLatin1String("path")).toObject())) {
+        mask.insert("x", (box->left() + box->right()) / 2);
+        mask.insert("y", (box->top() + box->bottom()) / 2);
+        mask.insert("width", std::max(0.001, box->width()));
+        mask.insert("height", std::max(0.001, box->height()));
+    }
+}
+
+} // namespace
+
+int EditSession::addFreeformMask(const QString &clipId, const QJsonObject &path)
+{
+    QJsonObject clean;
+    if (!cleanPath(path, &clean))
+        return -1;
+    int index = -1;
+    edit(QStringLiteral("Pen Mask"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.kind == kAudio || c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+            return false;
+        QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        QJsonObject mask = vmask::make(QStringLiteral("freeform"));
+        mask.insert("path", clean);
+        syncMaskBounds(mask);
+        index = int(masks.size());
+        masks.append(mask);
+        c.raw.insert(QLatin1String("vectorMasks"), masks);
+        return true;
+    });
+    return index;
+}
+
+bool EditSession::setVectorMaskPath(const QString &clipId, int index, const QJsonObject &path)
+{
+    QJsonObject clean;
+    if (!cleanPath(path, &clean))
+        return false;
+    return edit(QStringLiteral("Edit Mask Path"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        if (index < 0 || index >= masks.size())
+            return false;
+        QJsonObject mask = masks.at(index).toObject();
+        mask.insert("shape", QStringLiteral("freeform"));
+        mask.insert("path", clean);
+        syncMaskBounds(mask);
+        masks.replace(index, mask);
+        c.raw.insert(QLatin1String("vectorMasks"), masks);
+        return true;
+    });
+}
+
+QString EditSession::addPenLayer(double start, const QJsonObject &path)
+{
+    QJsonObject clean;
+    if (!validTime(start) || !cleanPath(path, &clean))
+        return {};
+    QString id;
+    edit(QStringLiteral("Pen Shape Layer"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("solid"), {}, std::max(0.0, snapFrame(p, start)),
+                             std::max(1 / p.fps, snapFrame(p, 5.0)));
+        clip.raw.insert("color", colorJson(Rgba{0.96, 0.96, 0.98, 1}));
+        QJsonObject mask = vmask::make(QStringLiteral("freeform"));
+        mask.insert("path", clean);
+        mask.insert("strokeWidth", 8.0);
+        syncMaskBounds(mask);
+        clip.raw.insert(QLatin1String("vectorMasks"), QJsonArray{mask});
+        id = clip.id;
+        return placeGenerated(p, clip, QString());
+    });
+    return id;
 }
 
 bool EditSession::setClipProperty(const QString &clipId, ClipProperty property, const QVariant &value,

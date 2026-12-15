@@ -523,13 +523,13 @@ private slots:
             s.connectToHost(QHostAddress::LocalHost, small.port());
             return s.waitForConnected(3000);
         };
-        QTcpSocket a, b, c;
+        QTcpSocket a, b, third;
         QVERIFY(open(a));
         QVERIFY(open(b));
         QTest::qWait(100); // let the server accept both
-        QVERIFY(open(c));
-        QVERIFY(QTest::qWaitFor([&] { return c.state() != QAbstractSocket::ConnectedState || c.bytesAvailable() > 0; }, 3000));
-        QVERIFY(c.readAll().startsWith("HTTP/1.1 503"));
+        QVERIFY(open(third));
+        QVERIFY(QTest::qWaitFor([&] { return third.state() != QAbstractSocket::ConnectedState || third.bytesAvailable() > 0; }, 3000));
+        QVERIFY(third.readAll().startsWith("HTTP/1.1 503"));
         // the quiet ones are cut off by the idle timeout
         QVERIFY(QTest::qWaitFor([&] { return a.state() != QAbstractSocket::ConnectedState; }, 3000));
         QVERIFY(QTest::qWaitFor([&] { return b.state() != QAbstractSocket::ConnectedState; }, 3000));
@@ -568,9 +568,9 @@ private slots:
         const auto raw = [&](const QByteArray &request) {
             QTcpSocket socket;
             socket.connectToHost(QHostAddress::LocalHost, server->port());
-            QTest::qWaitFor([&] { return socket.state() == QAbstractSocket::ConnectedState; }, 3000);
+            static_cast<void>(QTest::qWaitFor([&] { return socket.state() == QAbstractSocket::ConnectedState; }, 3000));
             socket.write(request);
-            QTest::qWaitFor([&] { return socket.state() != QAbstractSocket::ConnectedState; }, 3000);
+            static_cast<void>(QTest::qWaitFor([&] { return socket.state() != QAbstractSocket::ConnectedState; }, 3000));
             return socket.readAll();
         };
         const QByteArray body = R"({"jsonrpc":"2.0","id":1,"method":"ping"})";
