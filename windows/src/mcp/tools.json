@@ -2632,13 +2632,17 @@
  {
   "name": "save_project_as",
   "title": "Save project as",
-  "description": "Saves the project to the given path (must end in .mogaproj or .room), overwriting a project that is already there. The project then opens from that file.",
+  "description": "Saves the project to the given path (must end in .mogaproj or .room), refusing a file that is already there unless overwrite is true. The project then opens from that file.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "path": {
      "type": "string",
      "description": "The full path to save it to."
+    },
+    "overwrite": {
+     "type": "boolean",
+     "description": "Replace a file that already exists. Default false."
     }
    },
    "required": [

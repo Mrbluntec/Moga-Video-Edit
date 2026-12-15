@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
+#include <QTimer>
 #include <QTcpSocket>
 
 #include <memory>
@@ -41,6 +42,7 @@ QByteArray statusLine(int status)
     case 404: return "404 Not Found";
     case 405: return "405 Method Not Allowed";
     case 413: return "413 Payload Too Large";
+    case 503: return "503 Service Unavailable";
     default: return "500 Internal Server Error";
     }
 }
@@ -62,7 +64,19 @@ void Server::onConnection()
             socket->deleteLater();
             continue;
         }
+        if (m_buffers.size() >= m_maxConnections) {
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            respond(socket, 503);
+            continue;
+        }
         m_buffers.insert(socket, {});
+        // A peer that goes quiet is cut off; the timer stops once a whole request has arrived.
+        auto *idle = new QTimer(socket);
+        idle->setObjectName(QStringLiteral("idle"));
+        idle->setSingleShot(true);
+        idle->setInterval(m_idleMs);
+        connect(idle, &QTimer::timeout, socket, &QTcpSocket::abort);
+        idle->start();
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] { onData(socket); });
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
             m_buffers.remove(socket);
@@ -90,6 +104,8 @@ void Server::onData(QTcpSocket *socket)
 {
     QByteArray &buffer = m_buffers[socket];
     buffer += socket->readAll();
+    if (auto *idle = socket->findChild<QTimer *>(QStringLiteral("idle")))
+        idle->start(); // still talking
     const qsizetype headEnd = buffer.indexOf("\r\n\r\n");
     if (headEnd < 0) {
         if (buffer.size() > kMaxHeader)
@@ -147,6 +163,8 @@ void Server::onData(QTcpSocket *socket)
     const QByteArray body = buffer.mid(headEnd + 4, length);
     buffer.clear();
     disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
+    if (auto *idle = socket->findChild<QTimer *>(QStringLiteral("idle")))
+        idle->stop(); // the tool call may take as long as it needs
 
     QJsonParseError error;
     const QJsonDocument doc = QJsonDocument::fromJson(body, &error);

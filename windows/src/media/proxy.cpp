@@ -8,6 +8,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
+#include <QMutex>
 #include <QStandardPaths>
 #include <QStorageInfo>
 
@@ -24,6 +26,16 @@ QString &folderOverride()
 }
 
 constexpr int kProxyWidth = 640;
+
+// Fingerprints already worked out, by the path as asked + size + modification time, so a refresh
+// of a big project does not canonicalise and hash every file again.
+struct CachedPrint {
+    qint64 size = -1, modified = 0;
+    QString print;
+};
+QMutex &cacheLock() { static QMutex m; return m; }
+QHash<QString, CachedPrint> &cache() { static QHash<QString, CachedPrint> c; return c; }
+int g_computed = 0;
 
 } // namespace
 
@@ -44,11 +56,28 @@ QString proxyFingerprint(const QString &path)
     const QFileInfo info(path);
     if (!info.isFile())
         return {};
+    const qint64 modified = info.lastModified().toMSecsSinceEpoch();
+    {
+        QMutexLocker lock(&cacheLock());
+        const auto it = cache().constFind(path);
+        if (it != cache().cend() && it->size == info.size() && it->modified == modified)
+            return it->print;
+    }
     QCryptographicHash hash(QCryptographicHash::Sha1);
     hash.addData(info.canonicalFilePath().toLower().toUtf8());
     hash.addData(QByteArray::number(info.size()));
-    hash.addData(QByteArray::number(info.lastModified().toMSecsSinceEpoch()));
-    return QString::fromLatin1(hash.result().toHex().left(16));
+    hash.addData(QByteArray::number(modified));
+    const QString print = QString::fromLatin1(hash.result().toHex().left(16));
+    QMutexLocker lock(&cacheLock());
+    ++g_computed;
+    cache().insert(path, {info.size(), modified, print});
+    return print;
+}
+
+int proxyFingerprintComputations()
+{
+    QMutexLocker lock(&cacheLock());
+    return g_computed;
 }
 
 QString proxyDestination(const QString &originalPath)

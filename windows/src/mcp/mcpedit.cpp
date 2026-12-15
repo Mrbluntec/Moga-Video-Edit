@@ -1072,6 +1072,9 @@ void registerEdit(Registry &r, Context &ctx)
         QString path = requiredString(a, "path");
         if (!path.endsWith(QLatin1String(".mogaproj"), Qt::CaseInsensitive) && !path.endsWith(QLatin1String(".room"), Qt::CaseInsensitive))
             path += QLatin1String(".mogaproj");
+        if (QFileInfo::exists(path) && !a.value("overwrite").toBool()
+            && QFileInfo(path).canonicalFilePath() != QFileInfo(x->s().filePath()).canonicalFilePath())
+            throw ToolError{QStringLiteral("%1 already exists: save_project_as never overwrites unless you pass overwrite: true.").arg(path)};
         if (!x->c.saveAs(QUrl::fromLocalFile(path)))
             throw ToolError{x->c.status()};
         return ok({{"path", x->s().filePath()}});

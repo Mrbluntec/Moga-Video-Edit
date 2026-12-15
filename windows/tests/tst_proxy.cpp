@@ -106,6 +106,28 @@ private slots:
         QVERIFY(existingProxy(big).isEmpty());
     }
 
+    void fingerprintIsCachedUntilTheFileChanges()
+    {
+        QTemporaryDir dir;
+        const QString f = dir.filePath("f.bin");
+        QFile file(f);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("abc");
+        file.close();
+        const int before = proxyFingerprintComputations();
+        const QString first = proxyFingerprint(f);
+        QVERIFY(!first.isEmpty());
+        QCOMPARE(proxyFingerprintComputations(), before + 1);
+        QCOMPARE(proxyFingerprint(f), first);
+        QCOMPARE(proxyFingerprint(f), first);
+        QCOMPARE(proxyFingerprintComputations(), before + 1); // served from the cache
+        QVERIFY(file.open(QIODevice::Append));
+        file.write("more");
+        file.close();
+        QVERIFY(proxyFingerprint(f) != first);
+        QCOMPARE(proxyFingerprintComputations(), before + 2);
+    }
+
     void cancelLeavesNothing()
     {
         QTemporaryDir dir;

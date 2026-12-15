@@ -81,9 +81,11 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 
 Trabajo aprobado con reservas (sin commit en `windows/` hasta esta fecha). Pendiente de corregir o confirmar:
 
-1. **MCP:** sin timeout por conexión ni tope de conexiones simultáneas.
+1. **MCP:** CERRADA. Timeout de 30 s por conexión y tope de 32 conexiones simultáneas.
 2. **MCP durante un gesto del Inspector:** una edición MCP con `beginEdit` abierto cierra el gesto del usuario.
-3. **`save_project_as`:** sobrescribe sin avisar; confirmar comportamiento con Mac.
-4. **`scanProxies`:** recalcula SHA1 en cada refresh; cachear por ruta + tamaño + fecha de modificación.
+3. **`save_project_as`:** CERRADA. Exige `overwrite:true` para sobrescribir.
+4. **`scanProxies`:** CERRADA. Caché de huella SHA1 por ruta + tamaño + fecha de modificación.
 5. **Motion blur:** acumula en `quint32` por canal (~132 MB por clip en 4K); bastaría `quint16`.
 6. **`tabs()`:** ya no añade « ?»; ahora va en `tabDirty()`. Confirmar en QML y MCP.
+7. **MCP idle timeout (abierta):** (a) el timer de inactividad se reinicia con cada byte, así que un goteo mantiene la plaza ocupada; y un socket ya respondido sin lectura queda sin timer. Reiniciar el timer en `respond()`.
+8. **Caché de huellas de proxies (abierta):** (b) la caché no tiene límite de entradas; acotarla (p. ej. LRU).

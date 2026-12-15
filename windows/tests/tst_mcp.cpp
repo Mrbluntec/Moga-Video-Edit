@@ -290,6 +290,41 @@ private slots:
         Q_UNUSED(s5);
     }
 
+    void saveAsNeverOverwritesUnlessAsked()
+    {
+        QVERIFY(call("new_project", {}).value("ok").toBool());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("a.mogaproj");
+        QVERIFY(call("save_project_as", {{"path", path}}).value("ok").toBool());
+        QVERIFY(QFileInfo::exists(path));
+        QVERIFY(call("close_project", {{"discard", true}}).value("ok").toBool()); // it must not stay open in a tab
+        QVERIFY(errorOf("save_project_as", {{"path", path}}).contains("already exists"));
+        QVERIFY(call("save_project_as", {{"path", path}, {"overwrite", true}}).value("ok").toBool());
+    }
+
+    void dropsIdleConnectionsAndCapsTheirNumber()
+    {
+        Server small(tools);
+        small.setIdleTimeout(200);
+        small.setMaxConnections(2);
+        QVERIFY(small.listen(0));
+        const auto open = [&](QTcpSocket &s) {
+            s.connectToHost(QHostAddress::LocalHost, small.port());
+            return s.waitForConnected(3000);
+        };
+        QTcpSocket a, b, c;
+        QVERIFY(open(a));
+        QVERIFY(open(b));
+        QTest::qWait(100); // let the server accept both
+        QVERIFY(open(c));
+        QVERIFY(QTest::qWaitFor([&] { return c.state() != QAbstractSocket::ConnectedState || c.bytesAvailable() > 0; }, 3000));
+        QVERIFY(c.readAll().startsWith("HTTP/1.1 503"));
+        // the quiet ones are cut off by the idle timeout
+        QVERIFY(QTest::qWaitFor([&] { return a.state() != QAbstractSocket::ConnectedState; }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return b.state() != QAbstractSocket::ConnectedState; }, 3000));
+    }
+
     void refusesForeignHostsAndBigBodies()
     {
         const auto raw = [&](const QByteArray &request) {

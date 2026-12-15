@@ -19,10 +19,14 @@ class Server : public QObject {
 public:
     static constexpr quint16 kDefaultPort = 47920;
     static constexpr qint64 kMaxBody = 8 * 1024 * 1024;
+    static constexpr int kMaxConnections = 32;   // the extra ones get a 503
+    static constexpr int kIdleTimeoutMs = 30000; // a connection that sends nothing for this long is closed
 
     explicit Server(Tools *tools, QObject *parent = nullptr);
     bool listen(quint16 port = kDefaultPort); // 0 picks a free port
     quint16 port() const { return m_server.serverPort(); }
+    void setIdleTimeout(int ms) { m_idleMs = ms; } // tests shorten it
+    void setMaxConnections(int n) { m_maxConnections = n; }
     QString errorString() const { return m_server.errorString(); }
 
     // One JSON-RPC message (or a batch). `reply` gets the response, or null for a notification.
@@ -37,6 +41,8 @@ private:
     Tools *m_tools;
     QTcpServer m_server;
     QHash<QTcpSocket *, QByteArray> m_buffers;
+    int m_idleMs = kIdleTimeoutMs;
+    int m_maxConnections = kMaxConnections;
 };
 
 } // namespace moga::mcp
