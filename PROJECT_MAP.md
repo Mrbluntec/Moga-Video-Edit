@@ -72,7 +72,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint ejecutivo
 
-**Windows (2026-12-14):** reescritura desde cero en `windows/` (C++20 · Qt 6 · FFmpeg, sin código de Deathcore). Editor funcional en Mac: vista previa, reproducción con audio, edición con deshacer, exportación MP4/ProRes; build limpio y `ctest` 4/4; lo que guarda lo lee el decodificador de la app Mac. **Compilado en Windows (2026-12-15):** MSVC + Qt 6.10.3 + FFmpeg en `C:\Users\migue\ffmpeg\`, build en `C:\Users\migue\moga-win-build`, portátil en `C:\Users\migue\MogaVideoEdit-win`; `ctest` 4/4; sin commit. **Paridad UI/funciones con Mac** en curso ([`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md), 9 fases): tramo 1 de UI y fase 2 (títulos, keyframes) hechos, `ctest` 4/4 y autotest 0 fallos. Siguiente: resto de la fase 1 (inicio, docks, Source Monitor, export) y fase 3.
+**Windows (2026-12-14):** reescritura desde cero en `windows/` (C++20 · Qt 6 · FFmpeg, sin código de Deathcore). Interfaz base terminada (inicio, docks, pestañas, Source Monitor, export); `ctest` 11/11. **Nota para las dos sesiones activas:** la sesión de paneles (Export/Project/Source Monitor) y la del relevo (`ddca50e`…`b82fd0c`, fases 3/5 + mattes/partículas, auditado en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md)) trabajan el mismo árbol; el registro vivo está en el Checkpoint Windows del final y esa tabla de paridad — ninguna de las dos es una intrusión.
 
 **Estado a 2026-12-14 (`moga`, sin commit; instalado en /Applications, copia anterior en `~/Library/Application Support/MogaVideoEdit/backups/`)** — Auditoría completa (motor, modelo, MCP, UI/UX) y correcciones. Arnés: 105 OK; rojos iguales a antes (`VOICE ISOLATION` con tono sintético, `LOUDNESS loud_burst`, `SPEECH LANGUAGE`).
 - **Corregido:** precomps (audio, vídeo por tramos, recorte/división, subtítulos, paquete y borrado de medios), bucles sin fin y cancelación en exportación, pérdida al cerrar pestaña, `Content-Length` negativo, rutas de `save_project_as`/`package_project`, herramientas vetadas al borrador de Magic, menú Window. Pre-compose pasa a `⌘⌥P`.
@@ -106,13 +106,46 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
   3. ~~**Verificar por píxeles los 23 efectos AE nuevos**~~ — **hecho** el 2026-12-05: el banco `scripts/effects-bank.sh` mide ahora los **58** efectos del catálogo (que cambian la imagen y no rompen el alfa), y encontró dos fallos reales: `turbulentDisplace` no desplazaba nada y la `dropShadow` no podía aparecer detrás de una capa con canal alfa.
   4. Decidir suite `XCTest` dedicada y eventual rebase frente a `upstream/main` (`58` commits delante / `18` detrás).
 
-## Checkpoint Windows · 2026-12-15
-- Rama de trabajo local en windows/ con Qt 6.10.3, C++ y FFmpeg. El registro de macOS anterior es independiente.
-- Relevo de la sesión de Codex (verificado, sin commit): build limpio y `ctest` 11/11, arnés 107 OK. Recuperación con todas las pestañas (v2), shapes dibujadas 1:1 con `ShapeRenderer.swift` + verificación por píxeles, import síncrona confirmada, DLLs FFmpeg junto a los exes. Después: waveform sobre los clips de audio (proveedor `image://wave/` + elevado a carrel). Después aún: rampa de velocidad con gráfico arrastrable en el Inspector; mattes con los 4 modos y partículas completas, ambos validados por píxeles. En detalle, [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md).
-- **Sesión paralela detectada (2026-12-15):** otro agente edita en el mismo árbol los paneles
-  especializados (ExportSheet +368, ProjectPanel +490, SourceMonitor +78, `relinkAsset` en el
-  controlador). Su WIP rompió compilar (`probeMedia` a 1 argumento; **arreglado por el relevo**)
-  y bloquea exes durante sus ciclos → taller independiente `moga-win-build-relevo` para no
-  chocar. Sus QML de paneles quedan SIN commit hasta que pasen sus pruebas.
-- **Enterrado (2026-12-15):** `f1a083c` sesión Mac 2026-12-14; `ddca50e` port Windows (96 archivos); `944546b` waveforms; `71950bd` rampa; `6f06dd9` mattes; `b611061` partículas.
-- Siguiente: parenting (compositor), proxies, fase 4 GPU, MCP (el agente de paneles sigue con Export/Project/Source Monitor, sin commit).
+## Checkpoint Windows · cierre del 15-12-2026 (reanudar aquí)
+
+**Estado:** `windows/` (C++20 · Qt 6.10.3 · FFmpeg) compila y pasa `ctest` **11/11**. Sin push: los commits viven sólo en el repo local; subir a `origin` requiere la orden del Señor.
+
+**Enterrados hoy (locales, en orden):** `f1a083c` sesión Mac 14-12 (28 Swift) · `ddca50e` port
+Windows de Codex + relevo (96 archivos) · `944546b` waveforms · `71950bd` rampa con gráfico ·
+`6f06dd9` mattes 4 modos · `b611061` partículas · `b82fd0c` registro. Cada pieza con prueba
+(`EditTest::speedRamp/trackMatte/particles`, `TestMedia::trackMatte/waveform/particleRender`)
+y las capturas del selftest (`selftest/*.png`).
+
+**Sesión paralela activa:** otro agente (varios procesos `claude` desde las 00:38) construye
+los paneles Export/Project/SourceMonitor y `relinkAsset` — **su WIP sigue SIN commit**
+(ExportSheet, ProjectPanel, SourceMonitor, selftest.cpp; ver `git status`). Nos rompió el
+build una vez (`probeMedia` a 1 arg; arreglado) y bloquea exes durante sus ciclos: **no tocar
+su turno, compilar y verificar en el taller propio**. Si mañana su WIP ya pasó sus pruebas y
+está verde, puede enterrarlo el relevo con su nota.
+
+**Talleres (2, mismo `windows/`):**
+- `C:\Users\migue\moga-win-build` — el de Codex; también lo usa el agente paralelo (colisiones).
+- `C:\Users\migue\moga-win-build-relevo` — **el nuestro**; sin colisiones. Recetas:
+  `release-test.bat` (build + ctest -E app_selftest) y `selftest-bat.bat` en su carpeta.
+  El selftest necesita la ruta con espacios: `F:\antigravity\Moga Video Edit\windows\tests\data`.
+- Binario para el Señor: `C:\Users\migue\MogaVideoEdit-win-UI\moga_video_edit.exe` (al día).
+  Las DLL de FFmpeg van junto a los exes (trampa PATH resuelta).
+
+**Al reanudar:** 1) `git -c core.fileMode=false log --oneline -8` y `git status -s`;
+2) build del taller relevo + `ctest`; 3) chequear si el agente paralelo dejó su WIP verde
+(11/11 + selftest sin warnings de QML) y registrarlo; 4) continuar con el pendiente.
+
+**Pendientes priorizados (paridad 9 fases, doc vivo en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md)):**
+1. **Parenting** (parent chain en el compositor: `layer3D.parentID` ya hace round-trip; falta
+   aplicar transformaciones de padres en `renderer.cpp::drawClip`, columna en timeline).
+2. **Proxies** (0 hits: copias 640px FFmpeg + auto-enganche al abrir, como `Mac PreviewLoad`).
+3. **Máscaras vectoriales** (VMask Bézier con feather; el mate por alfa ya existe y sirve).
+4. **Fase 4 — compositor GPU (QRhi)**: puerta de **motion blur** (muestreo del obturador sobre
+   transform/parent/cámara, como `PROJECT_MAP` Mac) y del **3D** (fase 7; el JSON ya viaja).
+5. MCP (0/87), FFV1 alfa, loudness, SRT, pitch.
+6. Parar el `mcp` del MAC si el Señor pide: hoy el port no tiene servidor.
+
+**Trampas nuevas de hoy:** la URL `image://wave/` parte en **2 campos** (no 3 como thumb);
+mutar `clip.raw` en los tests tras `p.clips << cut` no llega al proyecto (mutar vía `p.clips`);
+la luma del mate se lee de canales premultiplicados (cover × todos los canales, sin
+`qPremultiply` de vuelta); el render de partículas es determinista por `seed`/`rand` idénticos.
