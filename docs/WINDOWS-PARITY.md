@@ -22,7 +22,7 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 | 3 | Text-anim (6 presets × unidades, stagger), export por rango, marcadores, ducking, curvas de fundido, rampa | hecho: text-anim, rango, marcadores, ducking, fades, waveform en clips, **rampa de velocidad con gráfico** (`RampGraph` en `InspectorPanel`, toggle estilo Mac, 2026-12-15). **Pendientes:** proxies (0 hits) |
 | 4 | Compositor GPU | pendiente: hoy CPU/QPainter (`renderer.cpp`); sin QRhi/shaders |
 | 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`), **mattes con los 4 modos** (`matteCut`, 2026-12-15). **Pendientes:** máscaras vectoriales |
-| 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, partículas, parenting | **Pendientes:** las transiciones sin kernel propio caen a dissolve (`transitions.cpp`), motion blur, partículas, parenting |
+| 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, **partículas**, parenting | hecho: 59 efectos, las 38 reveals de transición + 6 directas (la nota «13 dibujadas» era errónea), **partículas completas** (`particles.{h,cpp}`, 2026-12-15). **Pendientes:** motion blur, parenting (parent chain en el compositor) |
 | 7 | 3D: capas, cámara, luces, extrusión, modelos | pendiente (solo round-trip JSON; el JSON se conserva `editsession.cpp:829`) |
 | 8 | Export H.264/ProRes 4444 alfa + audio WAV/FLAC/AAC | hecho lo básico; **Pendientes:** FFV1, loudness, pitch, transcripción/SRT |
 | 9 | MCP (87 herramientas), tracking, análisis de medios, Magic, HDR | pendiente: sin servidor (0 hits QTcpServer) |
@@ -60,6 +60,14 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
   `TestMedia::trackMatte` (los 3 modos, con la trampa documentada: mutar `cut.raw` tras
   `p.clips << cut` no llega al proyecto — se muta a través de `p.clips`). Fuera el falso aviso
   de mattes en `unsupportedFeatures`.
+- **Partículas** (2026-12-15, relevo): `media/particles.{h,cpp}` portado 1:1 de
+  `ParticleSpec.rand/alive` y `ParticlePlan` (hash estable idéntico, sin estado, 4 sprites
+  soft/dot/spark/square, glows con `CompositionMode_Plus`, 6 presets). `addParticles(preset)` /
+  `setParticles(field, value)` en el modelo y controlador, menú Clip ▸ Add Particles,
+  `selected().particles` para el panel. Pruebas: `EditTest::particles` y
+  `TestMedia::particleRender` (nada vivo en t=0 sin prewarm, tinta presente, determinismo
+  byte-a-byte). Fuera el falso aviso de partículas. La UI finas (sliders del spec) queda para
+  el agente de paneles.
 - Arnés: 107 comprobaciones OK; `ctest` 11/11. Sin commit aún.
 
 ## Peculiaridades de Mac a decidir
