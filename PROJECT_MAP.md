@@ -108,5 +108,6 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint Windows · 2026-12-15
 - Rama de trabajo local en windows/ con Qt 6.10.3, C++ y FFmpeg. El registro de macOS anterior es independiente.
-- Relevo de la sesión de Codex (verificado, sin commit): build limpio y `ctest` 11/11, arnés 107 OK. Recuperación con todas las pestañas (v2), shapes dibujadas 1:1 con `ShapeRenderer.swift` + verificación por píxeles, import síncrona confirmada, DLLs FFmpeg junto a los exes. En detalle, [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md).
-- Siguiente: waveform en timeline (`thumbnail.cpp mediaWaveform` sin llamar) y rampa de velocidad sin UI; después las transiciones sin kernel (hoy caen a dissolve), fase 4 GPU, MCP.
+- Relevo de la sesión de Codex (verificado, sin commit): build limpio y `ctest` 11/11, arnés 107 OK. Recuperación con todas las pestañas (v2), shapes dibujadas 1:1 con `ShapeRenderer.swift` + verificación por píxeles, import síncrona confirmada, DLLs FFmpeg junto a los exes. Después: waveform en clips de audio (proveedor `image://wave/` + elevado a carrel). En detalle, [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md).
+- **Enterrado (2026-12-15):** `f1a083c` sesión Mac 2026-12-14; `ddca50e` port Windows (96 archivos, 19,615 líneas). El commit de la waveform va después.
+- Siguiente: rampa de velocidad sin UI; después las transiciones sin kernel (hoy caen a dissolve), fase 4 GPU, MCP.

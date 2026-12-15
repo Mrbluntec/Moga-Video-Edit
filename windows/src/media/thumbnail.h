@@ -13,7 +13,8 @@ namespace moga {
 // A frame near the start of a video (or the still itself), at most 320x180.
 QImage mediaThumbnail(const QString &path, const QString &kind, double duration);
 
-// The peaks of the whole sound as a transparent picture, one column per 1/40 s (200..4000 wide).
-QImage mediaWaveform(const QString &path, double duration, const std::atomic<bool> &cancel);
+// The peaks of a slice of the sound (from `from` seconds, `duration` long) as a transparent
+// picture, one column per 1/40 s of the slice (80..4000 wide, 40 tall).
+QImage mediaWaveform(const QString &path, double from, double duration, const std::atomic<bool> &cancel);
 
 } // namespace moga

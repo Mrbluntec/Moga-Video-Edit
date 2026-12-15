@@ -29,3 +29,38 @@ public:
         return result;
     }
 };
+
+// Waveform strips for the timeline's audio clips: id is "<from>_<duration>/<encoded url>". The
+// strip keeps its own detail (each column covers 1/40 s of the slice); the QML stretches it over
+// the clip. Loading is asynchronous and QML caches one strip per clip state.
+class WaveformProvider final : public QQuickImageProvider {
+public:
+    WaveformProvider() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
+
+    QImage requestImage(const QString &id, QSize *size, const QSize &requested) override
+    {
+        Q_UNUSED(requested);
+        QImage result;
+        const auto fields = id.split(QLatin1Char('/'));
+        if (fields.size() == 2) {
+            const auto range = fields.at(0).split(QLatin1Char('_'));
+            const QUrl url(QUrl::fromPercentEncoding(
+                QByteArray::fromBase64(fields.at(1).toLatin1().replace('_', '/'))));
+            bool fromOk = false, durationOk = false;
+            const double from = range.value(0).toDouble(&fromOk);
+            const double duration = range.value(1).toDouble(&durationOk);
+            if (fromOk && durationOk && from >= 0 && duration > 0 && duration <= 6 * 3600
+                && url.isLocalFile()) {
+                const std::atomic<bool> cancel{false};
+                result = moga::mediaWaveform(url.toLocalFile(), from, duration, cancel);
+            }
+        }
+        if (result.isNull()) {
+            result = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+            result.fill(Qt::transparent);
+        }
+        if (size)
+            *size = result.size();
+        return result;
+    }
+};

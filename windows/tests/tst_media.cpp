@@ -3,6 +3,7 @@
 #include "probe.h"
 #include "projectio.h"
 #include "renderer.h"
+#include "thumbnail.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -414,6 +415,23 @@ private slots:
         p.clips[0].raw["blend"] = "unrecognizedBlend";
         p.clips[1].transitionIn = Transition{"unrecognizedTransition", 0.5, {}};
         QCOMPARE(unsupportedFeatures(p).size(), 2);
+    }
+
+    void waveform()
+    {
+        std::atomic<bool> cancel{false};
+        const QString file = dataPath("a_clip.mp4");
+        QVERIFY(mediaWaveform(file, 0, 0, cancel).isNull()); // an empty slice stays empty
+        QVERIFY(mediaWaveform(file, -1, 1, cancel).isNull()); // before the start stays empty
+        const QImage strip = mediaWaveform(file, 0.5, 0.5, cancel);
+        QVERIFY(!strip.isNull());
+        QCOMPARE(strip.width(), 80); // at least 80 columns (2 seconds of detail)
+        QCOMPARE(strip.height(), 40);
+        int inked = 0;
+        for (int x = 0; x < strip.width(); ++x)
+            if (qAlpha(strip.pixel(x, strip.height() / 2)))
+                ++inked;
+        QVERIFY2(inked > strip.width() / 3, "a steady tone peaks on most columns");
     }
 
     void exportMp4AndMov()

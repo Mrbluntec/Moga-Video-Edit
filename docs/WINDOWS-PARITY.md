@@ -19,7 +19,7 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 |---|---|---|
 | 1 | UI/UX base: menús, atajos, barra de título, paneles, visor, inspector, timeline | hecho: inicio, recientes, pestañas, 3 workspaces, docks, Source Monitor, miniaturas, export en 2 columnas. **Pendientes:** waveform en timeline, rampa UI, proxies |
 | 2 | Títulos, keyframes (rombos U/P/S/R/T + color + parámetros de FX) | hecho (`tst_edit`, keys de ajustes en `adjustments.h`, keys FX en `tst_fx`) |
-| 3 | Text-anim (6 presets × unidades, stagger), export por rango, marcadores, ducking, curvas de fundido, rampa | hecho: text-anim, rango, marcadores, ducking, fades. **Pendientes:** rampa sin UI (`timeline.cpp:103` motor listo), waveform dentro de los clips (`thumbnail.cpp:33 mediaWaveform` sin llamador), proxies (0 hits) |
+| 3 | Text-anim (6 presets × unidades, stagger), export por rango, marcadores, ducking, curvas de fundido, rampa | hecho: text-anim, rango, marcadores, ducking, fades, **waveform en clips de audio** (`image://wave/`, 2026-12-15). **Pendientes:** rampa sin UI (`timeline.cpp:103` motor listo), proxies (0 hits) |
 | 4 | Compositor GPU | pendiente: hoy CPU/QPainter (`renderer.cpp`); sin QRhi/shaders |
 | 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`, 2026-12-15, selftest por píxel). **Pendientes:** mattes, máscaras vectoriales |
 | 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, partículas, parenting | **Pendientes:** las transiciones sin kernel propio caen a dissolve (`transitions.cpp`), motion blur, partículas, parenting |
@@ -38,7 +38,14 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
   `unsupportedFeatures`. 3 comprobaciones por píxel nuevas.
 - Import ya es síncrono (`probeMedia` en bucle, como pedía el checkpoint).
 - DLLs de FFmpeg copiadas junto a los exes del taller (`moga-win-build`), para correr sin PATH.
-- Arnés: 107 comprobaciones OK; `ctest` 11/11.
+- **Waveform en los clips de audio del timeline** (2026-12-15, relevo): `mediaWaveform(path,
+  from, duration, cancel)` rebanada + elevación "to fill the lane"; proveedor `image://wave/`
+  (`WaveformProvider`, asíncrono) y franja `Image` dentro del bloque de audio en
+  `TimelinePanel.qml` (URL estable por estado de clip, QML la cachea). Trampas: la URL da
+  **2 campos** para `split('/')` (no 3 como `thumb`), y el elevado alivia audio bajo
+  (`TimelineCanvas.swift:2563`). Prueba: `TestMedia::waveform` (en blanco, antes del inicio,
+  80 columnas, tinta en la mayoría).
+- Arnés: 107 comprobaciones OK; `ctest` 11/11. Sin commit aún.
 
 ## Peculiaridades de Mac a decidir
 

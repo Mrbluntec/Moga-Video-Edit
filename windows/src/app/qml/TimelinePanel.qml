@@ -497,6 +497,22 @@ Rectangle {
                         id: block
                         required property var modelData
                         readonly property bool picked: timeline.controller.selection.indexOf(modelData.id) >= 0
+                        readonly property string wave: {
+                            if (block.modelData.kind !== "audio" || !block.modelData.assetId
+                                || !(block.modelData.duration > 0))
+                                return ""
+                            const asset = timeline.controller.media.find(
+                                item => item.id === block.modelData.assetId)
+                            if (!asset || asset.offline)
+                                return ""
+                            const from = Math.max(0, block.modelData.sourceStart || 0)
+                            const heard = block.modelData.speed > 0
+                                          ? block.modelData.duration * block.modelData.speed
+                                          : block.modelData.duration
+                            return "image://wave/" + from.toFixed(3) + "_" + heard.toFixed(3)
+                                 + "/" + Qt.btoa(encodeURIComponent(asset.url.toString()))
+                                     .replace(/\//g, "_")
+                        }
                         x: modelData.start * timeline.pps - timeline.scrollX
                         y: 3
                         width: Math.max(2, modelData.duration * timeline.pps - 1)
@@ -514,6 +530,13 @@ Rectangle {
                             height: parent.height
                             visible: width > 0
                             color: "#66a3e635"
+                        }
+                        Image {
+                            anchors.fill: parent
+                            asynchronous: true
+                            fillMode: Image.Stretch
+                            visible: block.wave !== ""
+                            source: block.wave
                         }
                         Text {
                             x: Math.max(6, -block.x + 6)

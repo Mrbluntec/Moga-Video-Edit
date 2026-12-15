@@ -107,6 +107,7 @@ int main(int argc, char *argv[])
     RecentProjects history(!testing && !capture);
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
+    engine.addImageProvider(QStringLiteral("wave"), new WaveformProvider);
     engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}, {"history", QVariant::fromValue(&history)}, {"showHome", !testing && !capture && (files.isEmpty() || !opened)}});
     engine.loadFromModule("MogaVideoEdit", "Main");
     if (engine.rootObjects().isEmpty()) {
