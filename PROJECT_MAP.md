@@ -123,3 +123,17 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 4. Fase 9: tracking, Magic, análisis de medios.
 5. MCP: 44 herramientas «not supported on Windows yet».
 6. Máscaras: control de Wave/Miter en inspector y selector de color libre. Fase 8: pitch.
+
+## Checkpoint Mac · auditoría de lanzamiento 2026-12-15 (sesión /moga)
+
+- **Release compila limpio:** `BUILD SUCCEEDED`, 0 errores; avisos únicos 50 → 29 (sobrecarga `mutate(action:_:)` en `EditorModel`, valores sin uso, `set_light falloff:"none"` ahora asigna `.none` y no `nil`). Quedan concurrencia Swift 6 (`lock` en async, `NSEvent` no Sendable) y APIs AVFoundation obsoletas: requieren reescrituras async, hacerlas con el selftest como red.
+- **Selftest (`scripts/selftest.sh <medios> <salida>`):** correrlo con medios y salida en DISCO INTERNO (en exFAT fallan RAMP, REPLACED FILE y FOLDERS por el volumen, no por la app). Material que necesita: `f_speech.wav` con voz + hiss + hum (≈8 s), `g_speech_long.wav` de voz de MÁS de 60 s (la prueba mira el 90 % + 6 s; con menos da 990 ms falso), generables con `say` + `ffmpeg`. Con eso VOICE ISOLATION pasa (ruido -53,7 dB, voz -0,5 dB).
+- **Fallos restantes, ambos de material/sistema, no del motor:** `LOUDNESS loud_burst` (el tono sintético no sobrepasa el techo tras la ganancia; mide -14,00 LUFS y pico seguro) y `SPEECH LANGUAGE` Vietnamese (depende de los modelos de voz del macOS).
+- **BLOQUEO DE LANZAMIENTO:** esta Mac no tiene certificado "Developer ID Application", ni perfil `mogavideoedit-notary`, ni `create-dmg`; sin ellos `scripts/release.sh` no firma ni notariza. Versión actual 1.3.1 (build 25). Pendiente del Señor (equipo `3E4X3B9Z9T`).
+- **Sin commit** de estos cambios en `moga`.
+
+**División de archivos grandes (Mac, 2026-12-15, sin cambio de comportamiento; compila y el selftest da los mismos fallos de material que antes):**
+- `Model/EditorModel.swift` 4135 → 2047 líneas. Extensiones: `EditorModel+Media` (importar, carpetas, medios perdidos, cambios en disco), `+Editing` (añadir clips, comandos), `+Captions` (subtítulos, freeze, reverse, gaps), `+Clipboard` (copiar/pegar, menú Clip), `+Files` (archivos, recientes), `+Layers` (alinear/distribuir, cámara y luz). Las propiedades almacenadas viven al final de `EditorModel.swift` (no caben en extensiones). Los miembros pasaron de `private` a internos para poder repartirse.
+- `UI/InspectorView.swift` 6035 → 136 líneas. `InspectorView+Captions/Clips/Effects/KeyframesCamLight` y componentes compartidos `InspectorKit/Controls/Graphs/Keyframes`.
+- `HomeView` ya no escribe a mano el nº de FX: usa `FXLibrary.all.count` (59).
+- Pendiente de modularizar en profundidad: `EditorModel` sigue siendo UN `ObservableObject` con 53 `@Published` observado por 16 archivos de UI; partirlo en almacenes (timeline, biblioteca, export, Magic) reduciría redibujados, pero cambia la API y exige medir antes (reproducción con proxies y en disco interno).

@@ -29,8 +29,9 @@ final class Workspace: ObservableObject {
         let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front) }
         tabs = models
         active = models[front]
-        // Mostrar la pantalla de inicio al abrir si no se pasó --open/--selftest y no hay proyecto cargado.
-        showHome = persists && models.count == 1 && models[front].isBlank && models[front].openPath == nil
+        // Mandato del Señor: el programa SIEMPRE abre en la pantalla de inicio (las pestañas guardadas
+        // siguen abiertas detrás). Solo los lanzamientos de prueba (--open/--selftest) abren directo.
+        showHome = persists
         watchActive()
     }
 

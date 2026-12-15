@@ -50,7 +50,6 @@ enum AudioEnhancer {
         try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: scratch) }
         let original = scratch.appendingPathComponent("original.caf")
-        let voice = scratch.appendingPathComponent("voice.caf")
         let rest = scratch.appendingPathComponent("rest.caf")
         let rough = scratch.appendingPathComponent("rough.caf")
         let polished = scratch.appendingPathComponent("polished.caf")

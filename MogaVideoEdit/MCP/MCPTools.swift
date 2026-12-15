@@ -2023,7 +2023,7 @@ extension MCPTools {
                 if v.white <= v.black { v.white = min(255, v.black + 1) }
                 levels = v
             }
-            let (m, k, s, ds, hs, lv, sty, fxs) = (mask, key, shadow, dropShadow, hueSat, levels, stylize, fxList)
+            let (m, k, _, ds, hs, lv, sty, fxs) = (mask, key, shadow, dropShadow, hueSat, levels, stylize, fxList)
             try await perform([.change(c.id, "Effects") { q in
                 guard let i = q.index(of: c.id) else { return }
                 q.clips[i].mask = m
@@ -2696,7 +2696,7 @@ extension MCPTools {
                 luz.falloff = switch f {
                 case "smooth": .smooth
                 case "inversesquare", "inverse_square": .inverseSquareClamped
-                default: .none
+                default: Light3DData.Falloff.none
                 }
             }
             if let v = double(args["falloff_radius"]) { luz.falloffRadius = max(1, v) }

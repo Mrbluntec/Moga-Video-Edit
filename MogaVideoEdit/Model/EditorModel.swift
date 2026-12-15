@@ -58,7 +58,7 @@ final class TimelineViewState: ObservableObject {
 /// Publishes only when the visible frame number changes.
 @MainActor
 final class Clock: ObservableObject {
-    @Published private(set) var frame = 0
+    @Published var frame = 0
 
     func update(time: Double, fps: Double) {
         let f = Int((time * fps).rounded())
@@ -73,7 +73,7 @@ struct SavedDocument: Codable {
 
 @MainActor
 final class EditorModel: ObservableObject {
-    @Published private(set) var project = Project() {
+    @Published var project = Project() {
         didSet { lastEdit = Date() }
     }
     @Published var selection: Set<UUID> = [] {
@@ -93,15 +93,15 @@ final class EditorModel: ObservableObject {
     /// A caption to retype: the inspector puts its text field on it.
     @Published var captionEditRequest: String?
     /// Bumped as transcripts become ready, so captions waiting for one appear.
-    private var transcriptVersion = 0
-    private var captionCache: (key: Int, blocks: [CaptionBlock])?
-    private var transcriptWatch: AnyCancellable?
+    var transcriptVersion = 0
+    var captionCache: (key: Int, blocks: [CaptionBlock])?
+    var transcriptWatch: AnyCancellable?
     /// Items picked in the Media panel (click, ⇧-click for a range, ⌘-click to add or take away).
     /// Delete removes these while there are any; clicking the timeline clears them.
     @Published var mediaSelection: Set<UUID> = []
     /// Folders picked in the Media panel, by path, alongside items: Delete takes them out too.
     @Published var folderSelection: Set<String> = []
-    private var mediaAnchor: MediaPick?
+    var mediaAnchor: MediaPick?
     /// Files are being dragged over the window outside the Media panel and timeline: the panel shows they'll land in it.
     @Published var importDropHover = false
     /// Files another app is still writing for a drop (Photos): shown as placeholders at the end of Media.
@@ -117,14 +117,14 @@ final class EditorModel: ObservableObject {
     /// The folder open in the Media panel (its path); nil for the top.
     @Published var mediaFolder: String?
     /// Linked folders whose files are coming in, kept while they're still empty.
-    private var importingFolders = Set<UUID>()
+    var importingFolders = Set<UUID>()
     /// Files being imported right now, so the same file isn't brought in twice at once.
-    private var pendingImports = Set<String>()
-    private var syncingFolders = false
+    var pendingImports = Set<String>()
+    var syncingFolders = false
     /// Items taken out because their file was deleted from a linked folder: Undo doesn't bring them back.
-    private var droppedFromDisk = Set<UUID>()
+    var droppedFromDisk = Set<UUID>()
     /// Files in linked folders that couldn't be imported, left alone from then on.
-    private var unreadable = Set<String>()
+    var unreadable = Set<String>()
     @Published var tool: Tool = .move
     @Published var snapping = true
     /// Skimming: hovering over the timeline shows that frame in the viewer without moving the playhead.
@@ -140,7 +140,7 @@ final class EditorModel: ObservableObject {
         didSet { UserDefaults.standard.set(thumbnails, forKey: "thumbnails") }
     }
     /// Where the viewer is skimmed to, if anywhere.
-    private(set) var skimTime: Double?
+    var skimTime: Double?
     /// Audio scrubbing: hear short snippets while dragging the playhead or skimming. Off unless turned on.
     @Published var audioScrub = UserDefaults.standard.bool(forKey: "audioScrub") {
         didSet {
@@ -153,9 +153,9 @@ final class EditorModel: ObservableObject {
             }
         }
     }
-    private let scrubber = AudioScrubber()
+    let scrubber = AudioScrubber()
     /// The last snippet heard, so the meters can show it.
-    private var lastScrubSound: (time: Double, at: Double)?
+    var lastScrubSound: (time: Double, at: Double)?
 
     /// Plays a snippet of the timeline's sound at a time, when audio scrubbing is on.
     func scrubSound(at t: Double) {
@@ -169,15 +169,15 @@ final class EditorModel: ObservableObject {
         didSet { UserDefaults.standard.set(sticky, forKey: "stickyEdges") }
     }
     nonisolated(unsafe) private var gateActive = false
-    @Published private(set) var isPlaying = false {
+    @Published var isPlaying = false {
         didSet {
             guard isPlaying != oldValue else { return }
             gateActive = isPlaying
             if isPlaying { PlaybackGate.beginPlayback() } else { PlaybackGate.endPlayback() }
         }
     }
-    @Published private(set) var fileURL: URL?
-    @Published private(set) var isDirty = false
+    @Published var fileURL: URL?
+    @Published var isDirty = false
     @Published var showExport = false
     @Published var showAgents = false
     /// MOGA: herramienta Pen Tool activa sobre el visor para dibujar/editar curvas Bézier, máscaras y formas libres.
@@ -398,8 +398,8 @@ final class EditorModel: ObservableObject {
         didSet { UserDefaults.standard.set(loop, forKey: "loopPlayback") }
     }
     /// Only the viewer is shown, full screen.
-    @Published private(set) var viewerOnly = false
-    @Published private(set) var importCount = 0
+    @Published var viewerOnly = false
+    @Published var importCount = 0
     @Published var importError: String?
     /// El disco de los medios no da lo que el montaje pide para la vista previa: se avisa en el visor y
     /// se ofrecen los proxies, en vez de dejar la imagen quieta sin decir por qué.
@@ -413,32 +413,32 @@ final class EditorModel: ObservableObject {
     let engine = PlaybackEngine()
     let exports = ExportQueue()
 
-    private(set) var playhead: Double = 0
+    var playhead: Double = 0
     var tickHandlers: [() -> Void] = []
     /// Set while something is being dragged out of the library.
     var dragPayload: DragPayload?
 
-    private var undoStack: [Project] = []
-    private var redoStack: [Project] = []
+    var undoStack: [Project] = []
+    var redoStack: [Project] = []
     /// MOGA: el nombre de cada paso (para que el menú Deshacer diga qué deshace).
-    private var undoLabels: [String] = []
-    private var redoLabels: [String] = []
+    var undoLabels: [String] = []
+    var redoLabels: [String] = []
     /// For each redo step, the library items there were before it: so redoing a deletion takes the
     /// items away again, without touching anything imported since.
-    private var redoKnown: [Set<UUID>] = []
-    private var liveSnapshot: Project?
-    private var liveTimer: Timer?
-    private var rebuildPending = false
-    private var lastRebuild = 0.0
+    var redoKnown: [Set<UUID>] = []
+    var liveSnapshot: Project?
+    var liveTimer: Timer?
+    var rebuildPending = false
+    var lastRebuild = 0.0
 
     /// Which tab this is, for what it keeps between launches (its recovery copy, what it reopens).
     /// The first tab's is empty, so a project from before tabs reopens in it.
     let slot: String
     /// A tab that isn't in front: it doesn't play or rebuild, and holds no decoded frames.
-    private(set) var isBackground: Bool
+    var isBackground: Bool
     /// What it had open last time is still to be reopened (a tab not looked at since launch waits until it is).
-    private(set) var needsRestore: Bool
-    private var rebuildOnWake = false
+    var needsRestore: Bool
+    var rebuildOnWake = false
 
     init(slot: String = "", background: Bool = false) {
         self.slot = slot
@@ -904,11 +904,11 @@ final class EditorModel: ObservableObject {
 
     // MARK: Autosave and recovery
 
-    private var autosaveTimer: Timer?
-    private var lastEdit = Date.distantPast
-    private var lastRecovered: Project?
-    private let autosaveQueue = DispatchQueue(label: "mogavideoedit.autosave", qos: .utility)
-    private var autosaveInFlight = false
+    var autosaveTimer: Timer?
+    var lastEdit = Date.distantPast
+    var lastRecovered: Project?
+    let autosaveQueue = DispatchQueue(label: "mogavideoedit.autosave", qos: .utility)
+    var autosaveInFlight = false
 
     deinit {
         if gateActive { PlaybackGate.endPlayback() }
@@ -931,10 +931,10 @@ final class EditorModel: ObservableObject {
     }
 
     /// This tab's own name for a setting it keeps between launches.
-    private func slotKey(_ key: String) -> String { slot.isEmpty ? key : key + "." + slot }
+    func slotKey(_ key: String) -> String { slot.isEmpty ? key : key + "." + slot }
 
     /// What to reopen at launch: a project file's path, or "untitled" for the recovery copy.
-    private var lastSession: String? {
+    var lastSession: String? {
         get { UserDefaults.standard.string(forKey: slotKey("lastSession")) }
         set {
             guard !CommandLine.arguments.contains("--open"), !CommandLine.arguments.contains("--selftest") else { return }
@@ -956,7 +956,7 @@ final class EditorModel: ObservableObject {
     static let autosaveKey = "autosave"
     static var autosaves: Bool { UserDefaults.standard.object(forKey: autosaveKey) as? Bool ?? true }
     /// The project file the recovery copy holds unsaved changes to, when Auto-save is off.
-    private var recoveryFor: String? {
+    var recoveryFor: String? {
         get { UserDefaults.standard.string(forKey: slotKey("recoveryFor")) }
         set {
             guard !CommandLine.arguments.contains("--open"), !CommandLine.arguments.contains("--selftest") else { return }
@@ -967,7 +967,7 @@ final class EditorModel: ObservableObject {
     /// Two seconds after the last change, and never in the middle of a drag: a saved project is
     /// saved in place (or, with Auto-save off, kept in the recovery copy), and untitled work goes to the recovery copy.
     /// Encodes and writes atomically on a background queue so Dropbox/iCloud/disk fsync never stalls playback.
-    private func autosaveIfIdle() {
+    func autosaveIfIdle() {
         guard isDirty, liveSnapshot == nil, !needsRestore, !autosaveInFlight, Date().timeIntervalSince(lastEdit) > 2 else { return }
         if let url = fileURL, Self.autosaves {
             // Copies dropped from Photos while it was unsaved go beside the project first.
@@ -1106,7 +1106,7 @@ final class EditorModel: ObservableObject {
         restoreLastSession()
     }
 
-    private func restoreLastSession() {
+    func restoreLastSession() {
         guard let last = lastSession else { return }
         if last == "untitled" {
             guard let data = try? Data(contentsOf: recoveryURL),
@@ -1208,6 +1208,9 @@ final class EditorModel: ObservableObject {
     // MARK: Mutation & undo
 
     /// One undoable change. `action` es lo que dirá el menú Deshacer ("Transform", "Camera"…).
+    /// Trailing-closure form: `mutate(action: "Name") { p in … }` (forward-matches the closure, no Swift 6 warning).
+    func mutate(action: String, _ body: (inout Project) -> Void) { mutate(body, action: action) }
+
     func mutate(_ body: (inout Project) -> Void, action: String? = nil) {
         commitLive()
         var p = project
@@ -1308,7 +1311,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// Linked folders follow the library: those of either version that still hold something are kept.
-    private static func keepFolders(_ p: inout Project, from now: Project, importing: Set<UUID>) {
+    static func keepFolders(_ p: inout Project, from now: Project, importing: Set<UUID>) {
         var folders = now.folders ?? []
         for f in p.folders ?? [] where !folders.contains(where: { $0.id == f.id }) { folders.append(f) }
         p.folders = folders.isEmpty ? nil : folders
@@ -1318,7 +1321,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// The library now, with any items from `earlier` that are missing put back where they were.
-    private static func restoring(_ earlier: [MediaAsset], into now: [MediaAsset]) -> [MediaAsset] {
+    static func restoring(_ earlier: [MediaAsset], into now: [MediaAsset]) -> [MediaAsset] {
         let current = Dictionary(now.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let earlierIDs = Set(earlier.map(\.id))
         return earlier.map { current[$0.id] ?? $0 } + now.filter { !earlierIDs.contains($0.id) }
@@ -1339,7 +1342,7 @@ final class EditorModel: ObservableObject {
         didChange()
     }
 
-    private func didChange() {
+    func didChange() {
         if !captionSelection.isEmpty {
             let ids = Set(captionBlocks.map(\.id))
             let valid = captionSelection.intersection(ids)
@@ -1383,7 +1386,7 @@ final class EditorModel: ObservableObject {
         rebuildNow()
     }
 
-    private func rebuildNow(refreshPlayer: Bool = true) {
+    func rebuildNow(refreshPlayer: Bool = true) {
         guard rebuildPending else { return }
         rebuildPending = false
         if isBackground { rebuildOnWake = true; return }
@@ -1398,10 +1401,10 @@ final class EditorModel: ObservableObject {
     // MARK: Transport
 
     /// When the viewer last drew (its display link, every screen refresh while the window is on screen).
-    private var lastTick = 0.0
+    var lastTick = 0.0
     /// Space was pressed while the viewer wasn't drawing (the window just opening, say): the clock starts with
     /// its next tick, so the picture and playhead start with it rather than jumping to catch up.
-    private var startOnTick = false
+    var startOnTick = false
 
     func tick() {
         lastTick = CACurrentMediaTime()
@@ -1677,10 +1680,10 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    private var settleWork: DispatchWorkItem?
+    var settleWork: DispatchWorkItem?
 
     /// The exact frame once scrubbing or skimming rests (the playhead's, or the skimmer's).
-    private func settleSoon() {
+    func settleSoon() {
         settleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isPlaying else { return }
@@ -1739,13 +1742,13 @@ final class EditorModel: ObservableObject {
     }
 
     /// Pistas de vídeo con alguno de estos clips.
-    private func videoTrackIDs(of clipIDs: Set<UUID>) -> [UUID] {
+    func videoTrackIDs(of clipIDs: Set<UUID>) -> [UUID] {
         let used = Set(project.clips.filter { clipIDs.contains($0.id) }.map(\.trackID))
         return project.videoTracks.map(\.id).filter(used.contains)
     }
 
     /// Las pistas que tienen alguna fila que enseñar en este modo.
-    private func revealable(_ ids: [UUID], _ mode: TrackReveal.Mode) -> [UUID] {
+    func revealable(_ ids: [UUID], _ mode: TrackReveal.Mode) -> [UUID] {
         project.videoTracks.filter { ids.contains($0.id) && !TimelineLayout.propSpecs(for: $0, in: project, mode: mode).isEmpty }.map(\.id)
     }
 
@@ -1866,7 +1869,7 @@ final class EditorModel: ObservableObject {
 
     func clampView() { setView() }
 
-    private var lastRowsAbove: CGFloat = 0
+    var lastRowsAbove: CGFloat = 0
 
     /// Zooms around the playhead: it keeps its place on screen, or is brought to the centre if it was off screen.
     func setZoom(_ newPPS: CGFloat) {
@@ -1885,647 +1888,6 @@ final class EditorModel: ObservableObject {
     func zoomToFit() {
         let d = max(project.duration, 1)
         setView(pps: (view.viewWidth - 80) / CGFloat(d), scrollX: 0)
-    }
-
-    // MARK: Import
-
-    static var importTypes: [UTType] { MediaFolder.types }
-
-    func showImportPanel() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = true
-        panel.allowedContentTypes = Self.importTypes
-        panel.prompt = "Import"
-        guard panel.runModal() == .OK else { return }
-        importFiles(panel.urls)
-    }
-
-    /// `offerMatch` asks about matching the sequence to the first video; off for imports by an agent.
-    /// A folder brings in everything in it (and in the folders inside it) and stays linked to it: the Media
-    /// panel shows it as a folder, and files added to it later come in too.
-    func importFiles(_ urls: [URL], offerMatch offer: Bool = true, then completion: (([MediaAsset]) -> Void)? = nil) {
-        guard !urls.isEmpty else { return }
-        importCount += 1
-        Task {
-            var files: [String] = []
-            var linked: [MediaFolder] = []
-            var opened: String?
-            for url in urls {
-                let path = url.standardizedFileURL.path
-                let isPackage = (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
-                if MediaFolder.isFolder(path), !isPackage {
-                    let (folder, nested) = linkFolder(path)
-                    if let folder { linked.append(folder); importingFolders.insert(folder.id) }
-                    if nested { opened = path }
-                    files += await Task.detached { MediaFolder.mediaFiles(in: path) }.value.filter { !project.isHidden($0) }
-                } else {
-                    // Brought in by hand: no longer left out of its folder.
-                    project.hiddenMedia?.removeAll { MediaFolder.contains($0, path) }
-                    files.append(path)
-                }
-            }
-            importCount += files.count
-            importCount -= 1
-            var imported: [MediaAsset] = []
-            var failed: [String] = []
-            for path in files {
-                defer { importCount -= 1 }
-                if let existing = project.assets.first(where: { $0.path == path }) {
-                    imported.append(existing)
-                    continue
-                }
-                guard !pendingImports.contains(path) else { continue }
-                pendingImports.insert(path)
-                defer { pendingImports.remove(path) }
-                if var asset = await media.importFile(URL(fileURLWithPath: path)) {
-                    asset.bookmark = Bookmark.make(path)
-                    project.assets.append(asset)
-                    isDirty = true
-                    imported.append(asset)
-                    if offer { offerMatch(asset) }
-                } else {
-                    // Not tried again when its folder is next looked at.
-                    unreadable.insert(path)
-                    failed.append(URL(fileURLWithPath: path).lastPathComponent)
-                }
-            }
-            for f in linked { importingFolders.remove(f.id) }
-            let before = project.folders
-            project.pruneFolders(keeping: importingFolders)
-            for f in linked where project.folders?.contains(where: { $0.id == f.id }) != true {
-                importError = "There's no media in “\(f.name)”."
-            }
-            if project.folders != before { objectWillChange.send() }
-            if !failed.isEmpty {
-                let hint = FFmpeg.binary == nil ? " Install ffmpeg to import formats macOS can't decode." : ""
-                let shown = failed.prefix(8).joined(separator: ", ") + (failed.count > 8 ? " and \(failed.count - 8) more" : "")
-                importError = "Couldn't import " + shown + "." + hint
-            }
-            // Brought in by hand (not by an agent, or found in a linked folder): shown where it sits in Media,
-            // picked and scrolled to, so it's clear what came in.
-            if offer { showImported(imported, folders: linked, opened: opened) }
-            completion?(imported)
-        }
-    }
-
-    /// Nothing picked in Media (after a drop on the timeline, say: the new clips there are what's picked).
-    func clearMediaPicks() {
-        mediaSelection = []
-        folderSelection = []
-        incomingSelection = []
-    }
-
-    /// The library item behind the clip selected on the timeline (the first, if several), for Reveal in Media.
-    var revealableAsset: MediaAsset? {
-        project.clips.filter { selection.contains($0.id) }.sorted { $0.start < $1.start }
-            .lazy.compactMap { $0.assetID.flatMap { self.project.asset($0) } }.first
-    }
-
-    /// Reveal in Media (⇧F, as Final Cut's Reveal in Browser): the clip's file is opened in Media, in its folder,
-    /// picked and scrolled to. The timeline's selection is left as it is.
-    func revealInMedia(_ clipID: UUID? = nil) {
-        let asset = clipID.flatMap { project.clip($0)?.assetID }.flatMap { project.asset($0) } ?? revealableAsset
-        guard let asset else { return }
-        mediaFolder = MediaTree(project).folder(of: asset)
-        mediaSelection = [asset.id]
-        folderSelection = []
-        incomingSelection = []
-        mediaAnchor = .asset(asset.id)
-        mediaReveal = MediaReveal(target: .asset(asset.id))
-    }
-
-    /// Opens the folder an import landed in, picks what came in and asks the Media panel to scroll to it: a new
-    /// linked folder's tile, or the files (those in the same folder as the first, when they're spread out).
-    private func showImported(_ assets: [MediaAsset], folders: [MediaFolder], opened: String?) {
-        // Not while the mouse is down (a file that came in first, grabbed and being dragged while the rest
-        // were still coming): opening its folder or scrolling would move it out from under the pointer, and the drag
-        // would be lost.
-        guard NSEvent.pressedMouseButtons == 0 else { return }
-        let tree = MediaTree(project)
-        if let opened, tree.exists(opened) {
-            mediaFolder = opened
-            mediaSelection = []
-            folderSelection = []
-            return
-        }
-        let roots = folders.filter { f in project.folders?.contains { $0.id == f.id } == true }
-        if let first = roots.first {
-            mediaFolder = nil
-            mediaSelection = Set(assets.filter { tree.folder(of: $0) == nil }.map(\.id))
-            folderSelection = Set(roots.map(\.path))
-            mediaAnchor = .folder(first.path)
-            mediaReveal = MediaReveal(target: .folder(first.path))
-            return
-        }
-        guard let a = assets.first(where: { project.asset($0.id) != nil }) else { return }
-        let place = tree.folder(of: a)
-        mediaFolder = place
-        mediaSelection = Set(assets.filter { tree.folder(of: $0) == place }.map(\.id))
-        folderSelection = []
-        mediaAnchor = .asset(a.id)
-        mediaReveal = MediaReveal(target: .asset(a.id))
-    }
-
-    /// Starts following a folder brought in whole. Returns the new linked folder, or nil when it's already
-    /// inside one (`nested`). Linked folders inside it become part of it.
-    private func linkFolder(_ path: String) -> (MediaFolder?, nested: Bool) {
-        // Everything left out of it comes back: it was brought in again on purpose.
-        project.hiddenMedia?.removeAll { MediaFolder.contains(path, $0) || MediaFolder.contains($0, path) }
-        if project.hiddenMedia?.isEmpty == true { project.hiddenMedia = nil }
-        if project.linkedFolder(holding: path) != nil { return (nil, true) }
-        let folder = MediaFolder(path: path, bookmark: Bookmark.make(path))
-        var list = (project.folders ?? []).filter { !MediaFolder.contains(path, $0.path) }
-        list.append(folder)
-        project.folders = list
-        isDirty = true
-        return (folder, false)
-    }
-
-    // MARK: Folders on disk
-
-    /// Brings the Media panel up to date with the disk: linked folders and files that were renamed or
-    /// moved on their drive are followed, and files added to linked folders come in. Run when MogaVideoEdit
-    /// comes back to the front, when a project opens, and from Reload Folder from Disk.
-    func syncFolders() async {
-        guard !syncingFolders else { return }
-        syncingFolders = true
-        defer { syncingFolders = false }
-        var p = project
-        var moved = Set<UUID>()
-        for f in p.folders ?? [] where !MediaFolder.isFolder(f.path) {
-            guard let now = Bookmark.resolve(f.bookmark), MediaFolder.isFolder(now) else { continue }
-            moved.formUnion(p.assets.filter { MediaFolder.contains(f.path, $0.path) }.map(\.id))
-            p.movePaths(from: f.path, to: now)
-        }
-        for i in p.assets.indices where !FileManager.default.fileExists(atPath: p.assets[i].path) {
-            guard let now = Bookmark.resolve(p.assets[i].bookmark), now != p.assets[i].path else { continue }
-            // Renamed: the new name shows, unless it was given a name of its own.
-            let wasNamed = URL(fileURLWithPath: p.assets[i].path).deletingPathExtension().lastPathComponent
-            if p.assets[i].name == wasNamed { p.assets[i].name = URL(fileURLWithPath: now).deletingPathExtension().lastPathComponent }
-            p.assets[i].path = now
-            moved.insert(p.assets[i].id)
-        }
-        if p.assets != project.assets || p.folders != project.folders || p.hiddenMedia != project.hiddenMedia {
-            commitLive()
-            project.assets = p.assets
-            project.folders = p.folders
-            project.hiddenMedia = p.hiddenMedia
-            isDirty = true
-            if let open = mediaFolder, !MediaTree(project).exists(open) { mediaFolder = nil }
-        }
-        if !moved.isEmpty { await reopenMedia(moved) }
-        // Replaced with the same name in another format (beach.mp4 deleted, beach.mov saved beside it): the item takes
-        // the new file, keeping its clips, as Locate would. Only when that one file is the obvious match.
-        await adoptReplacements()
-        // Deleted from a linked folder on disk (or put in the Trash) and not used on the timeline: gone from Media too,
-        // as from the folder. Used ones stay, shown missing, so the edit doesn't lose a clip without a word. (The
-        // folder itself has to be there: a whole linked folder gone is found again with Locate.)
-        let everyClip = project.allClips
-        let used = Set(everyClip.compactMap(\.assetID) + everyClip.compactMap { $0.reversedFrom?.assetID })
-        let gone = Set(project.assets.filter { a in
-            !used.contains(a.id) && !FileManager.default.fileExists(atPath: a.path)
-                && project.linkedFolder(holding: a.path).map { MediaFolder.isFolder($0.path) } == true
-        }.map(\.id))
-        if !gone.isEmpty {
-            commitLive()
-            project.assets.removeAll { gone.contains($0.id) }
-            droppedFromDisk.formUnion(gone)
-            mediaSelection.subtract(gone)
-            isDirty = true
-            if let open = mediaFolder, !MediaTree(project).exists(open) {
-                let tree = MediaTree(project)
-                var up: String? = open
-                while let u = up, !tree.exists(u) { up = tree.root(of: u) == nil ? nil : (u as NSString).deletingLastPathComponent }
-                mediaFolder = up
-            }
-        }
-        var added: [URL] = []
-        for f in project.folders ?? [] where MediaFolder.isFolder(f.path) {
-            let path = f.path
-            let files = await Task.detached { MediaFolder.mediaFiles(in: path) }.value
-            let have = Set(project.assets.map(\.path))
-            added += files.filter { !have.contains($0) && !project.isHidden($0) && !pendingImports.contains($0) && !unreadable.contains($0) }
-                .map { URL(fileURLWithPath: $0) }
-        }
-        if !added.isEmpty { importFiles(added, offerMatch: false) }
-    }
-
-    /// While another app writes files it promised (Photos fetching from iCloud): the Media spinner shows.
-    func beginWaitingForFiles() { importCount += 1 }
-    func endWaitingForFiles() { importCount = max(0, importCount - 1) }
-
-    /// A library item's file is somewhere else now (moved by MogaVideoEdit itself).
-    func repointAsset(at i: Int, to path: String) {
-        project.assets[i].path = path
-        project.assets[i].bookmark = Bookmark.make(path)
-    }
-
-    /// Items whose files were moved by MogaVideoEdit itself (held copies going beside a newly saved project).
-    func reopenMovedMedia(_ ids: Set<UUID>) async { await reopenMedia(ids) }
-
-    /// Items whose file is gone, with exactly one media file of the same name (another extension) beside where it was,
-    /// that nothing else in the project uses: pointed at that file. Undo history is kept (the library isn't undone).
-    func adoptReplacements() async {
-        let fm = FileManager.default
-        let used = Set(project.assets.map(\.path))
-        var taken = Set<String>()
-        for old in project.assets where !fm.fileExists(atPath: old.path) {
-            let gone = URL(fileURLWithPath: old.path)
-            let dir = gone.deletingLastPathComponent()
-            let stem = gone.deletingPathExtension().lastPathComponent.lowercased()
-            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
-            let matches = names.map { dir.appendingPathComponent($0) }.filter { u in
-                u.deletingPathExtension().lastPathComponent.lowercased() == stem && u.pathExtension.lowercased() != gone.pathExtension.lowercased()
-                    && MediaFolder.isMedia(u) && !used.contains(u.standardizedFileURL.path) && !taken.contains(u.standardizedFileURL.path)
-            }
-            guard matches.count == 1, let url = matches.first,
-                  var fresh = await media.importFile(url, replacing: old),
-                  let i = project.assets.firstIndex(where: { $0.id == old.id }) else { continue }
-            taken.insert(url.standardizedFileURL.path)
-            fresh.bookmark = Bookmark.make(fresh.path)
-            fresh.relativePath = nil
-            commitLive()
-            project.assets[i] = fresh
-            isDirty = true
-            mutate { $0.fitClips(toMedia: [old.id]) }
-        }
-        objectWillChange.send()
-        setNeedsRebuild()
-    }
-
-    /// Opens items again at their new place on disk (after a rename or a move).
-    private func reopenMedia(_ ids: Set<UUID>) async {
-        for id in ids {
-            guard let old = project.asset(id), FileManager.default.fileExists(atPath: old.path),
-                  var fresh = await media.importFile(URL(fileURLWithPath: old.path), replacing: old),
-                  let i = project.assets.firstIndex(where: { $0.id == id }) else { continue }
-            fresh.bookmark = Bookmark.make(fresh.path)
-            fresh.relativePath = old.relativePath
-            project.assets[i] = fresh
-        }
-        sourcePreview.clear()
-        objectWillChange.send()
-        setNeedsRebuild()
-    }
-
-    /// Asks where a linked folder that's gone missing is now; everything in it is found there.
-    func locateFolder(_ id: UUID) {
-        guard let f = project.folders?.first(where: { $0.id == id }) else { return }
-        let panel = NSOpenPanel()
-        panel.message = "Locate the folder “\(f.name)”"
-        panel.prompt = "Locate"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task {
-            await relinkFolder(f.path, to: url.standardizedFileURL.path)
-            if !missingAssets.isEmpty { offerToLocateMissing() }
-        }
-    }
-
-    /// Points a linked folder, and everything in it, at where it is now.
-    func relinkFolder(_ old: String, to new: String) async {
-        commitLive()
-        let ids = Set(project.assets.filter { MediaFolder.contains(old, $0.path) }.map(\.id))
-        project.movePaths(from: old, to: new)
-        if let i = project.folders?.firstIndex(where: { $0.path == new }) { project.folders?[i].bookmark = Bookmark.make(new) }
-        isDirty = true
-        if let open = mediaFolder, MediaFolder.contains(old, open) { mediaFolder = new + open.dropFirst(old.count) }
-        await reopenMedia(ids)
-        await syncFolders()
-    }
-
-    /// Reload Folder from Disk: follows renames and moves, brings in new files, and opens everything in the
-    /// folder again as it is on disk now.
-    func reloadFolder(_ folder: String) async {
-        await syncFolders()
-        let ids = Set(MediaTree(project).assets(under: folder, of: project.assets).map(\.id))
-        await reloadMedia(ids)
-    }
-
-    /// Takes a folder in the Media panel out of the project, with everything in it (the files stay on disk).
-    func removeFolder(_ folder: String) { removeAssets([], folders: [folder]) }
-
-    /// Asked once, on the first video brought into a project: adopt its frame size and rate?
-    private func offerMatch(_ asset: MediaAsset) {
-        guard asset.kind == .video, !project.settingsLocked, asset.width > 0, asset.height > 0 else { return }
-        let fps = Self.standardFPS(asset.fps)
-        project.settingsLocked = true
-        if asset.width == project.width, asset.height == project.height, fps == project.fps { return }
-        let alert = MogaVideoEditAlert()
-        alert.messageText = "Match the sequence to “\(asset.name)”?"
-        alert.informativeText = "\(asset.width) × \(asset.height) · \(InspectorView.fpsLabel(fps))\nThe sequence is currently \(project.width) × \(project.height) · \(InspectorView.fpsLabel(project.fps))."
-        alert.addButton(withTitle: "Match")
-        // Esc keeps the sequence as it is.
-        alert.addButton(withTitle: "Keep Current").keyEquivalent = "\u{1b}"
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        mutate { p in
-            p.width = asset.width
-            p.height = asset.height
-            p.fps = fps
-        }
-    }
-
-    /// Prompts sent with Magic in this project, newest first.
-    var magicHistory: [MagicHistory.Entry] { project.magicHistory ?? [] }
-
-    /// Keeps a prompt just sent with Magic in the project. Not an undoable edit.
-    func addMagicPrompt(_ text: String, tab: MagicAgent.Tab) {
-        guard let list = MagicHistory.adding(text, tab: tab, to: magicHistory) else { return }
-        project.magicHistory = list
-        isDirty = true
-    }
-
-    /// Remembers where exports go. Not an undoable edit.
-    func setExportTarget(name: String, directory: String) {
-        guard project.exportName != name || project.exportDir != directory else { return }
-        project.exportName = name
-        project.exportDir = directory
-        isDirty = true
-    }
-
-    /// Renders the frame under the playhead, for previews.
-    func snapshot(at time: Double? = nil) async -> NSImage? {
-        await snapshot(of: project, at: time ?? playhead)
-    }
-
-    /// Renders a frame of any version of the project (an agent's Magic draft, say).
-    func snapshot(of p: Project, at time: Double) async -> NSImage? {
-        let scale = min(1, 640 / CGFloat(max(p.width, p.height)))
-        let size = CGSize(width: max(2, (CGFloat(p.width) * scale / 2).rounded() * 2),
-                          height: max(2, (CGFloat(p.height) * scale / 2).rounded() * 2))
-        guard let built = CompositionBuilder.build(project: p, media: media, renderSize: size, includeAudio: false) else { return nil }
-        let generator = AVAssetImageGenerator(asset: built.composition)
-        generator.videoComposition = built.videoComposition
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        // An HDR project's frame as SDR: these go to AI apps and images, which expect it.
-        if p.isHDR, #available(macOS 15, *) { generator.dynamicRangePolicy = .forceSDR }
-        let t = min(max(0, time), max(0, built.duration - 1 / p.fps))
-        guard let cg = try? await generator.image(at: CompositionBuilder.time(t)).image else { return nil }
-        return NSImage(cgImage: cg, size: .zero)
-    }
-
-    /// A click on a Media panel item. `order` is the items as shown, for ⇧-click ranges.
-    func clickMedia(_ id: MediaPick, in order: [MediaPick]) {
-        let flags = NSEvent.modifierFlags
-        var picked = Set(mediaSelection.map(MediaPick.asset)).union(folderSelection.map(MediaPick.folder))
-            .union(incomingSelection.map(MediaPick.incoming))
-        if flags.contains(.shift), let anchor = mediaAnchor, let a = order.firstIndex(of: anchor), let b = order.firstIndex(of: id) {
-            picked = Set(order[min(a, b)...max(a, b)])
-        } else if flags.contains(.command) {
-            if picked.contains(id) { picked.remove(id) } else { picked.insert(id) }
-            mediaAnchor = id
-        } else {
-            picked = [id]
-            mediaAnchor = id
-        }
-        mediaSelection = Set(picked.compactMap { if case .asset(let a) = $0 { a } else { nil } })
-        folderSelection = Set(picked.compactMap { if case .folder(let f) = $0 { f } else { nil } })
-        incomingSelection = Set(picked.compactMap { if case .incoming(let i) = $0 { i } else { nil } })
-        // One thing selected at a time: Delete then means these.
-        selection = []
-        // Out of the search field, so Delete reaches the editor rather than the text.
-        if NSApp.keyWindow?.firstResponder is NSText { NSApp.keyWindow?.makeFirstResponder(nil) }
-    }
-
-    func removeAsset(_ id: UUID) { removeAssets([id]) }
-
-    /// Takes items out of the project (the files stay where they are), with any clips that use them.
-    /// One undo brings them all back. Asks first when that would take clips off the timeline.
-    /// `folders`: whole folders in the Media panel going too, with everything in them.
-    func removeAssets(_ picked: Set<UUID>, folders: Set<String> = [], ask: Bool = true) {
-        let tree = MediaTree(project)
-        let inFolders = Set(folders.flatMap { tree.assets(under: $0, of: project.assets).map(\.id) })
-        // Items picked on their own (not in a folder that's going).
-        let loose = picked.subtracting(inFolders)
-        let ids = loose.union(inFolders)
-        if ids.isEmpty {
-            // Folders with nothing in them (missing ones, say): just let go.
-            guard !folders.isEmpty else { return }
-            project.folders?.removeAll { folders.contains($0.path) }
-            project.pruneFolders(keeping: importingFolders)
-            isDirty = true
-            folderSelection.subtract(folders)
-            objectWillChange.send()
-            return
-        }
-        let used = project.allClips.filter { $0.assetID.map(ids.contains) == true }
-        // A video and its linked sound count as one clip, as they look on the timeline.
-        let clipCount = Set(used.map { $0.linkID ?? $0.id }).count
-        if ask, !used.isEmpty {
-            let names = project.assets.filter { loose.contains($0.id) }.map(\.name) + folders.map { tree.name($0) }
-            let alert = MogaVideoEditAlert()
-            alert.messageText = names.count == 1
-                ? (folders.isEmpty ? "Delete “\(names[0])”?" : "Delete the folder “\(names[0])”?")
-                : "Delete \(names.count) items?"
-            alert.informativeText = "\(clipCount) clip\(clipCount == 1 ? " on the timeline uses" : "s on the timeline use") \(names.count == 1 ? "it" : "them") and will be deleted too. The files stay on your Mac, and Undo brings everything back."
-            alert.addButton(withTitle: "Delete")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-        }
-        let importing = importingFolders
-        mutate { p in
-            // Files in a linked folder are left out of it from now on, so they don't come back.
-            var hidden = p.hiddenMedia ?? []
-            for folder in folders {
-                if p.folders?.contains(where: { $0.path == folder }) == true {
-                    p.folders?.removeAll { $0.path == folder }
-                } else {
-                    hidden.append(folder)
-                }
-            }
-            hidden += p.assets.filter { loose.contains($0.id) && p.linkedFolder(holding: $0.path) != nil }.map(\.path)
-            p.hiddenMedia = hidden.isEmpty ? nil : hidden
-            p.removeClips(usingAssets: ids)
-            p.assets.removeAll { ids.contains($0.id) }
-            p.pruneFolders(keeping: importing)
-        }
-        mediaSelection.subtract(ids)
-        folderSelection = folderSelection.filter { f in !folders.contains { MediaFolder.contains($0, f) } }
-        if let open = mediaFolder, !MediaTree(project).exists(open) {
-            // Back up to the nearest folder that's still there.
-            let tree = MediaTree(project)
-            var up: String? = open
-            while let u = up, !tree.exists(u) { up = tree.root(of: u) == nil ? nil : (u as NSString).deletingLastPathComponent }
-            mediaFolder = up
-        }
-        selection = selection.filter { project.clip($0) != nil }
-    }
-
-    /// Delete: the picked Media panel items if there are any, otherwise what's selected on the timeline.
-    func deleteSelected(ripple: Bool = false) {
-        // Picked placeholders: their imports are cancelled. Media's picks come before the timeline's, as ever.
-        let cancelling = incomingSelection
-        if !cancelling.isEmpty { cancelIncoming(cancelling) }
-        if !mediaSelection.isEmpty || !folderSelection.isEmpty {
-            removeAssets(mediaSelection, folders: folderSelection)
-        } else if cancelling.isEmpty {
-            deleteSelection(ripple: ripple)
-        }
-    }
-
-    // MARK: Adding clips
-
-    func payloadDuration(_ payload: DragPayload) -> Double {
-        if case .asset(let id) = payload, let a = project.asset(id), a.kind != .image {
-            return max(1 / project.fps, floor(a.duration * project.fps + 1e-6) / project.fps)
-        }
-        return 5
-    }
-
-    /// Builds the clip (or linked video + audio pair) a payload produces.
-    func makeClips(_ payload: DragPayload, at start: Double, videoTrack: UUID, audioTrack: UUID) -> [Clip] {
-        let dur = payloadDuration(payload)
-        switch payload {
-        case .solid:
-            var solid = Clip(trackID: videoTrack, kind: .solid, start: start, duration: dur)
-            if let spec = pendingShape {
-                solid.shape = spec
-                solid.color = RGBA(r: 0.96, g: 0.72, b: 0.24, a: 1)
-            }
-            if let spec = pendingParticles {
-                solid.particles = spec
-                solid.color = RGBA(r: 1, g: 0.78, b: 0.35, a: 1)
-            }
-            return [solid]
-        case .text:
-            return [Clip(trackID: videoTrack, kind: .text, start: start, duration: dur)]
-        case .asset(let id):
-            guard let a = project.asset(id) else { return [] }
-            switch a.kind {
-            case .image:
-                return [Clip(trackID: videoTrack, kind: .image, assetID: id, start: start, duration: dur)]
-            case .model3D:
-                var c = Clip(trackID: videoTrack, kind: .model3D, assetID: id, start: start, duration: dur)
-                c.layer3D = Layer3D(is3D: true)
-                return [c]
-            case .audio:
-                return [Clip(trackID: audioTrack, kind: .audio, assetID: id, start: start, duration: dur)]
-            case .video:
-                var v = Clip(trackID: videoTrack, kind: .video, assetID: id, start: start, duration: dur)
-                guard a.hasAudio else { return [v] }
-                let link = UUID()
-                v.linkID = link
-                var au = Clip(trackID: audioTrack, kind: .audio, assetID: id, start: start, duration: dur)
-                au.linkID = link
-                return [v, au]
-            }
-        }
-    }
-
-    func insert(_ clips: [Clip]) {
-        guard !clips.isEmpty else { return }
-        let ids = Set(clips.map(\.id))
-        mutate { p in
-            p.clips.append(contentsOf: clips)
-            p.materializeTokens()
-            p.resolveOverlaps(keeping: ids)
-        }
-        selection = ids
-    }
-
-    /// MOGA: la forma que `makeClips` pone en el sólido que está creando (sólo durante `addShape`).
-    private var pendingShape: ShapeSpec?
-
-    /// MOGA: añade una forma vectorial en el cabezal (un sólido con forma), en la primera pista libre.
-    func addShape(_ spec: ShapeSpec) {
-        pendingShape = spec
-        addAtPlayhead(.solid)
-        pendingShape = nil
-    }
-
-    private var pendingParticles: ParticleSpec?
-
-    /// MOGA: añade un emisor de partículas en el cabezal (un sólido con partículas), en la primera pista libre.
-    func addParticles(_ spec: ParticleSpec) {
-        pendingParticles = spec
-        addAtPlayhead(.solid)
-        pendingParticles = nil
-    }
-
-    func addAtPlayhead(_ payload: DragPayload) {
-        let dur = payloadDuration(payload)
-        // Text and solids never cover anything: the first open video track at the playhead, or else
-        // the first gap after it.
-        if payload == .text || payload == .solid {
-            if let spot = project.firstFreeVideoSpot(from: playhead, duration: dur) {
-                insert(makeClips(payload, at: spot.start, videoTrack: spot.track, audioTrack: project.audioTracks.first?.id ?? TrackToken.newAudio))
-            } else {
-                insert(makeClips(payload, at: playhead, videoTrack: TrackToken.newVideo, audioTrack: TrackToken.newAudio))
-            }
-            return
-        }
-        let start = playhead
-        let v = project.freeTrack(.video, start: start, duration: dur) ?? TrackToken.newVideo
-        let a = project.freeTrack(.audio, start: start, duration: dur) ?? TrackToken.newAudio
-        insert(makeClips(payload, at: start, videoTrack: v, audioTrack: a))
-    }
-
-    static let frameRates: [Double] = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 100, 119.88, 120]
-
-    static func standardFPS(_ fps: Double) -> Double {
-        guard fps > 1 else { return 30 }
-        return frameRates.min { abs($0 - fps) < abs($1 - fps) } ?? 30
-    }
-
-    // MARK: Editing commands
-
-    func deleteSelection(ripple: Bool = false) {
-        if selection.isEmpty, !captionSelection.isEmpty { return deleteSelectedCaptions() }
-        guard !selection.isEmpty else { return }
-        let ids = project.unlocked(project.linked(selection))
-        guard !ids.isEmpty else { return }
-        mutate { $0.remove(ids: ids, ripple: ripple) }
-    }
-
-    func splitAtPlayhead() {
-        let t = playhead
-        let under = project.clips.filter { $0.start < t && $0.end > t }
-        let selected = under.filter { selection.contains($0.id) }
-        let targets = project.unlocked(project.linked(Set((selected.isEmpty ? under : selected).map(\.id))))
-        guard !targets.isEmpty else { return }
-        mutate { p in _ = p.split(ids: targets, at: t) }
-    }
-
-    /// Ripple Trim (Q and W, as in Premiere): takes out the clip under the playhead from its start up to the
-    /// playhead (`head`), or from the playhead to its end, and closes the gap. With clips under the playhead
-    /// selected, only their tracks (and their linked audio or video) change; otherwise every track does, so
-    /// music and other layers stay in sync. After a head trim the playhead lands on the new edit.
-    func rippleTrim(head: Bool) {
-        // While playing, trim where it's playing now and carry on playing afterwards.
-        let wasPlaying = isPlaying
-        pause()
-        guard let (a, b, tracks) = rippleTrimRange(head: head) else {
-            if wasPlaying { play() }
-            return
-        }
-        mutate { $0.rippleRemove(from: a, to: b, tracks: tracks) }
-        if head { seek(to: a) }
-        if wasPlaying { play() }
-    }
-
-    var canRippleTrim: Bool { rippleTrimRange(head: true) != nil || rippleTrimRange(head: false) != nil }
-
-    private func rippleTrimRange(head: Bool) -> (Double, Double, Set<UUID>)? {
-        let t = playhead
-        let p = project
-        let under = p.clips.filter { $0.start < t && $0.end > t && !p.isLocked($0.trackID) }
-        let selected = under.filter { selection.contains($0.id) }
-        let tracks: Set<UUID>
-        if selected.isEmpty {
-            tracks = Set((p.videoTracks + p.audioTracks).map(\.id))
-        } else {
-            let ids = p.linked(Set(selected.map(\.id)))
-            tracks = Set(p.clips.filter { ids.contains($0.id) }.map(\.trackID))
-        }
-        let edges = under.filter { tracks.contains($0.trackID) }
-        guard !edges.isEmpty else { return nil }
-        // The nearest edit before (or after) the playhead on those tracks.
-        let range = head ? (edges.map(\.start).max()!, t) : (t, edges.map(\.end).min()!)
-        guard range.1 - range.0 >= 0.5 / p.fps else { return nil }
-        return (range.0, range.1, tracks.filter { !p.isLocked($0) })
     }
 
     // MARK: Zoom
@@ -2656,1477 +2018,30 @@ final class EditorModel: ObservableObject {
         if let timeline = TimelineCanvas.current, let window = timeline.window { window.makeFirstResponder(timeline) }
     }
 
-    // MARK: Captions
 
-    /// The captions as they show: each captioned clip's words, in short phrases where they're said.
-    var captionBlocks: [CaptionBlock] {
-        guard project.captions != nil else { return [] }
-        var h = Hasher()
-        h.combine(project.captionedClips)
-        h.combine(project.captionFixes)
-        h.combine(transcriptVersion)
-        // Which of their files have loaded: a project just opened has none yet, and its captions come in as they do.
-        for c in project.captionedClips { h.combine(c.assetID.map { media.soundURL($0) != nil } ?? false) }
-        let key = h.finalize()
-        if let c = captionCache, c.key == key { return c.blocks }
-        let blocks = CaptionLayout.blocks(project) { media.transcript($0.id) }
-        captionCache = (key, blocks)
-        return blocks
-    }
+    // MARK: State used by the EditorModel+*.swift extensions (stored properties can't live in an extension)
 
-    /// Clips that will have captions once what's said in them has been heard.
-    var captionsWaiting: Bool {
-        project.captionedClips.contains { c in
-            guard let id = c.assetID, let url = media.soundURL(id) else { return false }
-            let state = Transcripts.shared.state(for: url)
-            return state == .waiting || state == .working
-        }
-    }
+    /// MOGA: la forma que `makeClips` pone en el sólido que está creando (sólo durante `addShape`).
+    var pendingShape: ShapeSpec?
 
-    /// Clip › Add Captions: the picked clips' speech, or with nothing picked, every clip of people
-    /// talking (sound from video files, and voiceover tracks). Their transcripts are made first if needed.
-    /// Returns how many clips were captioned.
-    @discardableResult
-    func addCaptions(to ids: Set<UUID>? = nil) -> Int {
-        let picked = ids ?? selection
-        // Everything picked (⌘A), or nothing: everyone talking, not the music.
-        let everything = picked.isEmpty || picked.isSuperset(of: Set(project.clips.map(\.id)))
-        let targets = project.unlocked(everything ? project.defaultCaptionTargets : project.captionTargets(picked))
-        guard !targets.isEmpty else { return 0 }
-        for c in project.clips where targets.contains(c.id) {
-            if let id = c.assetID, let url = media.soundURL(id) { Transcripts.shared.make(url, soon: true) }
-        }
-        mutate { $0.addCaptions(targets) }
-        return targets.count
-    }
-
-    /// Clip › Add Captions, or Remove Captions when the picked clips have them.
-    var captionsMenuTitle: String { !selection.isEmpty && hasCaptions(selection) ? "Remove Captions" : "Add Captions" }
-
-    func captionsFromMenu() {
-        if !selection.isEmpty, hasCaptions(selection) { return removeCaptions() }
-        guard addCaptions() == 0 else { return }
-        let alert = MogaVideoEditAlert()
-        alert.messageText = "Nothing to caption"
-        alert.informativeText = selection.isEmpty
-            ? "Captions come from what's said in clips of people talking. Add some to the timeline, or pick a clip with sound."
-            : "The picked clips have no sound to caption."
-        alert.runModal()
-    }
-
-    /// Takes captions off the picked clips (and what's linked to them).
-    func removeCaptions(from ids: Set<UUID>? = nil) {
-        let targets = project.captionTargets(ids ?? selection)
-        guard !targets.isEmpty else { return }
-        mutate { $0.removeCaptions(targets) }
-    }
-
-    func removeCaptionTrack() {
-        captionSelection = []
-        mutate { $0.removeCaptionTrack() }
-    }
-
-    /// Whether any of these clips (or what's linked to them) have captions.
-    func hasCaptions(_ ids: Set<UUID>) -> Bool {
-        let targets = project.captionTargets(ids)
-        return project.clips.contains { targets.contains($0.id) && $0.captioned == true }
-    }
-
-    /// Picks captions on the caption track (clips are let go).
-    func selectCaptions(_ ids: Set<String>) {
-        if !selection.isEmpty { selection = [] }
-        captionSelection = ids
-        captionsFocused = false
-    }
-
-    /// Clicking elsewhere on the timeline lets go of captions.
-    func releaseCaptions() {
-        if !captionSelection.isEmpty { captionSelection = [] }
-        if captionsFocused { captionsFocused = false }
-    }
-
-    /// The caption track's header: shows the caption style in the inspector.
-    func focusCaptions() {
-        if !selection.isEmpty { selection = [] }
-        captionSelection = []
-        captionsFocused = true
-    }
-
-    /// Leaves the picked captions' words out (the speech isn't touched).
-    func deleteSelectedCaptions() {
-        let picked = captionBlocks.filter { captionSelection.contains($0.id) }
-        guard !picked.isEmpty else { return }
-        captionSelection = []
-        mutate { p in for b in picked { p.setCaptionText(b, to: "") } }
-    }
-
-    func setCaptionText(_ block: CaptionBlock, to text: String) {
-        mutate { $0.setCaptionText(block, to: text) }
-    }
-
-    /// A caption's words as they're typed, shown at once; one undo step when typing ends (commitLive),
-    /// or put back with discardLive. Empty text waits for more typing rather than removing the caption.
-    func typeCaptionText(_ block: CaptionBlock, _ text: String) {
-        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        live(autoCommit: false) { $0.setCaptionText(block, to: text) }
-    }
-
-    func setCaptionsHidden(_ hidden: Bool) {
-        mutate { $0.captions?.hidden = hidden }
-    }
-
-    /// Style changes; `live` for a slider being dragged.
-    /// `settles`: a live change that becomes an undo step by itself once it stops (colour wells).
-    func setCaptionStyle(live: Bool = false, settles: Bool = false, _ change: (inout CaptionStyle) -> Void) {
-        guard project.captions != nil else { return }
-        if live {
-            self.live(autoCommit: settles) { p in if p.captions != nil { change(&p.captions!.style) } }
-        } else {
-            mutate { p in if p.captions != nil { change(&p.captions!.style) } }
-        }
-    }
-
-    // MARK: Freeze frame
-
-    /// Holds the frame under the playhead for two seconds: the clip splits there, a freeze frame goes
-    /// in, and everything after it on the clip's tracks moves along to make room.
-    /// The picked video clip under the playhead, which Freeze Frame holds.
-    private var freezeTarget: Clip? {
-        let t = project.snapFrame(playhead)
-        return project.clips.first { selection.contains($0.id) && $0.kind == .video && !$0.isFreeze && !project.isLocked($0.trackID) && t >= $0.start && t < $0.end }
-    }
-
-    func freezeFrame(seconds hold: Double = 2) {
-        let t = project.snapFrame(playhead)
-        guard let c = freezeTarget else { return }
-        var source = c.sourceTime(at: t)
-        if c.playsBackwards, let length = project.asset(c.assetID)?.duration { source = max(0, length - source - 0.001) }
-        var made: UUID?
-        mutate { p in
-            let group = p.linked([c.id])
-            _ = p.split(ids: group, at: t)
-            let tracks = Set(p.clips.filter { group.contains($0.id) }.map(\.trackID))
-            var shifting = Set(p.clips.filter { tracks.contains($0.trackID) && $0.start >= t - 1e-6 }.map(\.id))
-            shifting = p.unlocked(p.linked(shifting))
-            for i in p.clips.indices where shifting.contains(p.clips[i].id) { p.clips[i].start += hold }
-            var f = Clip(trackID: c.trackID, kind: .video, assetID: c.assetID, start: t, duration: hold, sourceStart: source)
-            f.freeze = true
-            f.grade = c.grade
-            f.transform = c.transform
-            p.clips.append(f)
-            p.resolveOverlaps(keeping: shifting.union([f.id]))
-            made = f.id
-        }
-        if let made { selection = [made] }
-    }
-
-    // MARK: Reverse
-
-    /// Plays the selected clip (and its linked audio) backwards, straight away and at any length:
-    /// the picture is read backwards from the original file as it plays, and the sound is reversed
-    /// once per file in the background (a fraction of a second for most). Reversing again plays
-    /// it forwards.
-    func reverseSelection() {
-        guard let c = project.clips.first(where: { selection.contains($0.id) && $0.playsSource && !project.isLocked($0.trackID) }) else { return }
-        let group = project.unlocked(project.linked([c.id]))
-
-        // Older projects reversed into a copy of the file: point back at the original footage.
-        if c.reversedFrom != nil {
-            mutate { p in
-                for i in p.clips.indices where group.contains(p.clips[i].id) {
-                    guard let from = p.clips[i].reversedFrom else { continue }
-                    p.clips[i].assetID = from.assetID
-                    p.clips[i].sourceStart = from.sourceStart
-                    p.clips[i].reversedFrom = nil
-                }
-            }
-            return
-        }
-
-        let backwards = !c.playsBackwards
-        for m in project.clips where group.contains(m.id) && m.kind == .audio && backwards {
-            if let id = m.assetID { media.prepareReversedAudio(id) }
-        }
-        mutate { p in
-            for i in p.clips.indices where group.contains(p.clips[i].id) && p.clips[i].playsSource && p.clips[i].reversedFrom == nil {
-                guard let length = p.asset(p.clips[i].assetID)?.duration else { continue }
-                let m = p.clips[i]
-                // The same stretch of the file, measured from the other end.
-                p.clips[i].sourceStart = max(0, length - (m.sourceStart + m.sourceLength))
-                p.clips[i].ramp = m.ramp?.mirrored(length: length)
-                p.clips[i].reversed = backwards ? true : nil
-            }
-        }
-    }
-
-    // MARK: Gaps
-
-    func deleteGap(on track: UUID, at t: Double) {
-        guard let g = project.gap(on: track, at: t) else { return }
-        mutate { $0.pullLeft(on: track, from: g.end, by: g.end - g.start) }
-    }
-
-    /// Closes the gaps on the selected clips' tracks, or on every track with nothing selected.
-    func closeAllGaps(on tracks: [UUID]? = nil) {
-        let chosen = tracks ?? {
-            let selected = Set(project.clips.filter { selection.contains($0.id) }.map(\.trackID))
-            return selected.isEmpty ? (project.videoTracks + project.audioTracks).map(\.id) : Array(selected)
-        }()
-        mutate { p in for t in chosen { p.closeAllGaps(on: t) } }
-    }
-
-    // MARK: Copy, paste, duplicate
-
-    // MARK: Copy and paste properties
+    var pendingParticles: ParticleSpec?
 
     /// A clip's properties copied (⌥⌘C): the clip itself, and its sound when it's a video with its own.
-    @Published private(set) var copiedProperties: (picture: Clip?, sound: Clip?)?
-
-    /// The picked clip to copy from: one clip (a video and its own sound count as one).
-    private var propertiesSource: (picture: Clip?, sound: Clip?)? {
-        let picked = project.clips.filter { selection.contains($0.id) }
-        guard Set(picked.map { $0.linkID ?? $0.id }).count == 1, let first = picked.first else { return nil }
-        let picture = picked.first { $0.kind != .audio }
-        let sound = picked.first { $0.kind == .audio } ?? (picture == nil ? first : nil)
-        return (picture, sound)
-    }
-
-    var canCopyProperties: Bool { propertiesSource != nil }
-    var canPasteProperties: Bool { copiedProperties != nil && !project.unlocked(selection).isEmpty }
-
-    func copyProperties() {
-        guard let s = propertiesSource else { return }
-        copiedProperties = s
-    }
-
-    /// Everything about how a clip looks and sounds onto every picked clip it fits, as one undo step: Transform, Color,
-    /// Hue/Saturation, Levels, Mask, Green Screen, fades and volume. Not speed (it would change lengths) or transitions.
-    func pasteProperties() {
-        guard let copied = copiedProperties else { return }
-        let ids = project.unlocked(selection)
-        guard !ids.isEmpty else { return }
-        mutate { p in
-            for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                var c = p.clips[i]
-                if c.kind == .audio {
-                    guard let s = copied.sound else { continue }
-                    c.gainDB = s.gainDB
-                    c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
-                    c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
-                    c.voiceIsolation = s.voiceIsolation
-                } else if let s = copied.picture {
-                    c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
-                    c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
-                    if c.isTransformable, s.isTransformable {
-                        c.transform = s.transform
-                        c.mask = s.mask
-                    }
-                    let footage = c.kind == .video || c.kind == .image
-                    if footage, s.kind == .video || s.kind == .image {
-                        c.grade = s.grade
-                        c.hueSaturation = s.hueSaturation
-                        c.levels = s.levels
-                        c.greenScreen = s.greenScreen
-                    }
-                }
-                p.clips[i] = c
-            }
-        }
-    }
-
-    /// The picked clips that have anything to reset, or an effect to remove.
-    var canResetProperties: Bool {
-        project.clips.contains { c in
-            selection.contains(c.id) && (c.transform.map { !$0.isIdentity } ?? false || c.fadeIn > 0 || c.fadeOut > 0
-                || c.gainDB != 0 || c.grade.map { !$0.isNeutral } ?? false || c.hueSaturation.map { !$0.isNeutral } ?? false
-                || c.levels.map { !$0.isNeutral } ?? false || c.mask.map { $0 != ClipMask() } ?? false
-                || c.greenScreen.map { $0 != ChromaKey() } ?? false || c.voiceIsolation.map { $0 != VoiceIsolation(on: $0.on) } ?? false)
-        }
-    }
-    var canRemoveEffects: Bool {
-        project.clips.contains { c in
-            selection.contains(c.id) && (c.grade != nil || c.hueSaturation != nil || c.levels != nil || c.mask != nil
-                || c.greenScreen != nil || c.dropShadow != nil || c.voiceIsolation != nil || c.stylize != nil || !(c.fx ?? []).isEmpty || c.anim != nil || c.blend != nil)
-        }
-    }
-
-    /// Every picked clip back to how a new one starts, keeping the effects it has (at their starting values).
-    func resetProperties() {
-        let ids = project.unlocked(selection)
-        mutate { p in
-            for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                var c = p.clips[i]
-                c.transform = nil
-                c.fadeIn = 0; c.fadeOut = 0
-                c.gainDB = 0
-                if c.grade != nil { c.grade = ColorGrade() }
-                if c.hueSaturation != nil { c.hueSaturation = HueSaturation() }
-                if c.levels != nil { c.levels = LevelsAdjust() }
-                if c.mask != nil { c.mask = ClipMask() }
-                if c.greenScreen != nil { c.greenScreen = ChromaKey() }
-                if c.voiceIsolation != nil { c.voiceIsolation = VoiceIsolation() }
-                p.clips[i] = c
-            }
-        }
-    }
-
-    func removeEffects() {
-        let ids = project.unlocked(selection)
-        mutate { p in
-            for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                p.clips[i].grade = nil
-                p.clips[i].hueSaturation = nil
-                p.clips[i].levels = nil
-                p.clips[i].mask = nil
-                p.clips[i].greenScreen = nil
-                p.clips[i].dropShadow = nil
-                p.clips[i].stylize = nil
-                p.clips[i].fx = nil; p.clips[i].anim = nil; p.clips[i].blend = nil
-                p.clips[i].voiceIsolation = nil
-            }
-        }
-    }
+    @Published var copiedProperties: (picture: Clip?, sound: Clip?)?
 
     /// A section's values copied from a clip (its ⋯ menu), by the section's name: the whole clip is kept, and pasting
     /// takes from it only what that section shows.
     @Published var sectionCopies: [String: Clip] = [:]
 
-    /// Copied clips, shared by every open project so they can be pasted into another tab.
-    struct Clipboard {
-        /// Times measured from the earliest of them.
-        var clips: [Clip] = []
-        /// The media they play, so a project that hasn't got it can add it.
-        var assets: [MediaAsset] = []
-        /// Each clip's track by its place (V1 is 0), for pasting into another project.
-        var trackIndex: [UUID: Int] = [:]
-        /// The project they came from (its editor), where tracks are matched by id.
-        weak var source: EditorModel?
-    }
-    static var clipboard = Clipboard()
-    var clipboard: [Clip] { Self.clipboard.clips }
-
-    // MARK: Copy and paste grade
-
-    /// A clip's grade: its Color, Hue/Saturation and Levels together (what "Graded" on the timeline means).
-    struct GradeCopy: Equatable {
-        var color: ColorGrade?
-        var hueSaturation: HueSaturation?
-        var levels: LevelsAdjust?
-        var isEmpty: Bool { color == nil && hueSaturation == nil && levels == nil }
-    }
-
     /// A grade copied from a clip, to paste onto others. What the clip hadn't got is taken off where it's pasted,
     /// so they match.
-    @Published private(set) var copiedGrade: GradeCopy?
-
-    /// Selected clips that take a colour grade (video and photos: not sound, titles or solids), on unlocked tracks.
-    private var gradableSelection: [Clip] {
-        let ids = project.unlocked(selection)
-        return project.clips.filter { ids.contains($0.id) && ($0.kind == .video || $0.kind == .image) }
-    }
-
-    var canCopyGrade: Bool { gradableSelection.count == 1 }
-    var canPasteGrade: Bool { copiedGrade != nil && !gradableSelection.isEmpty }
-
-    /// Copies the selected clip's grade: its Color (look, adjustments, wheels), Hue/Saturation and Levels.
-    func copyGrade() {
-        guard let clip = gradableSelection.first else { return }
-        copiedGrade = GradeCopy(color: clip.grade, hueSaturation: clip.hueSaturation, levels: clip.levels)
-    }
-
-    /// Gives every selected clip the copied grade, replacing theirs, as one undoable edit.
-    func pasteGrade() {
-        guard let copied = copiedGrade else { return }
-        let ids = Set(gradableSelection.map(\.id))
-        guard !ids.isEmpty else { return }
-        mutate { p in
-            for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                p.clips[i].grade = copied.color
-                p.clips[i].hueSaturation = copied.hueSaturation
-                p.clips[i].levels = copied.levels
-            }
-        }
-    }
-
-    private var selectedForCopy: [Clip] {
-        let ids = project.unlocked(project.linked(selection))
-        return project.clips.filter { ids.contains($0.id) }
-    }
-
-    func copySelection() {
-        let clips = selectedForCopy
-        guard let t0 = clips.map(\.start).min() else { return }
-        let used = Set(clips.compactMap(\.assetID) + clips.compactMap { $0.reversedFrom?.assetID })
-        var index: [UUID: Int] = [:]
-        for c in clips { index[c.id] = project.trackIndex(c.trackID, kind: c.kind.trackKind) }
-        Self.clipboard = Clipboard(clips: clips.map { c in var c = c; c.start -= t0; return c },
-                                   assets: project.assets.filter { used.contains($0.id) },
-                                   trackIndex: index, source: self)
-    }
-
-    func cutSelection() {
-        copySelection()
-        deleteSelection()
-    }
-
-    /// Pastes at the playhead, on the same tracks, over whatever is there (like Premiere), and moves
-    /// the playhead to the end of what was pasted.
-    func paste() {
-        let board = Self.clipboard
-        guard !board.clips.isEmpty else { return }
-        if board.source === self {
-            let copies = placed(board.clips, at: playhead)
-            insert(copies)
-            if let end = copies.map(\.end).max() { seek(to: end) }
-            return
-        }
-        // From another project: its media is found here by file, or added to Media (the same files on disk),
-        // and its clips go on the tracks in the same places.
-        commitLive()
-        var map: [UUID: UUID] = [:]
-        var added: [MediaAsset] = []
-        for a in board.assets {
-            if let here = project.assets.first(where: { $0.id == a.id || $0.path == a.path }) {
-                map[a.id] = here.id
-            } else {
-                added.append(a)
-                map[a.id] = a.id
-            }
-        }
-        let clips = board.clips.map { original -> Clip in
-            var c = original
-            if let id = c.assetID { c.assetID = map[id] ?? id }
-            if let r = c.reversedFrom { c.reversedFrom?.assetID = map[r.assetID] ?? r.assetID }
-            let kind = c.kind.trackKind
-            let tracks = project.tracks(kind)
-            if let i = board.trackIndex[original.id], i < tracks.count, !tracks[i].locked {
-                c.trackID = tracks[i].id
-            } else {
-                c.trackID = kind == .video ? TrackToken.newVideo : TrackToken.newAudio
-            }
-            return c
-        }
-        let copies = placed(clips, at: playhead)
-        let ids = Set(copies.map(\.id))
-        mutate { p in
-            p.assets.append(contentsOf: added)
-            p.clips.append(contentsOf: copies)
-            p.materializeTokens()
-            p.resolveOverlaps(keeping: ids)
-        }
-        selection = ids
-        if let end = copies.map(\.end).max() { seek(to: end) }
-        if !added.isEmpty {
-            media.expect(added)
-            Task {
-                _ = await media.restore(added)
-                objectWillChange.send()
-                setNeedsRebuild()
-            }
-        }
-    }
-
-    /// Puts a copy of the selection straight after it, on the same tracks.
-    func duplicateSelection() {
-        let clips = selectedForCopy
-        guard let t0 = clips.map(\.start).min(), let t1 = clips.map(\.end).max() else { return }
-        insert(placed(clips.map { c in var c = c; c.start -= t0; return c }, at: t1))
-    }
-
-    /// Fresh copies of clips (times relative to 0) placed at a time, with new ids and links kept
-    /// between the copies. Copies whose track has gone or is locked land on an open track of their kind.
-    func placed(_ clips: [Clip], at t: Double) -> [Clip] {
-        var links: [UUID: UUID] = [:]
-        var ids: [UUID: UUID] = [:]
-        for c in clips { ids[c.id] = UUID() }
-        // References between copied clips follow the copies; those to other clips stay.
-        func copied(_ id: UUID?) -> UUID? { id.map { ids[$0] ?? $0 } }
-        return clips.map { original in
-            var c = original
-            c.id = ids[original.id] ?? UUID()
-            c.matteClipID = copied(c.matteClipID)
-            if let p = c.layer3D?.parentID { c.layer3D?.parentID = copied(p) }
-            if let p = c.camera3D?.parentID { c.camera3D?.parentID = copied(p) }
-            if let p = c.light3D?.parentID { c.light3D?.parentID = copied(p) }
-            if let l = c.linkID {
-                if links[l] == nil { links[l] = UUID() }
-                c.linkID = links[l]
-            }
-            c.start += t
-            let token = c.trackID == TrackToken.newVideo || c.trackID == TrackToken.newAudio
-            if !token, project.track(c.trackID) == nil || project.isLocked(c.trackID) {
-                let kind = c.kind.trackKind
-                c.trackID = project.tracks(kind).first { !$0.locked }?.id ?? (kind == .video ? TrackToken.newVideo : TrackToken.newAudio)
-            }
-            return c
-        }
-    }
-
-    /// Sets every selected audio clip (or every audio clip, with none selected) to the same typical
-    /// level, so quiet and loud recordings sit together. Clips without a waveform yet are left alone.
-    func evenOutLevels() {
-        let chosen = project.clips.filter { selection.contains($0.id) && $0.kind == .audio }
-        let clips = (chosen.isEmpty ? project.clips.filter { $0.kind == .audio } : chosen).filter { !project.isLocked($0.trackID) }
-        let gains = levelGains(of: clips)
-        guard !gains.isEmpty else { return }
-        mutate { p in
-            for i in p.clips.indices {
-                if let g = gains[p.clips[i].id] { p.clips[i].gainDB = g.clamped(to: -24...12) }
-            }
-        }
-    }
-
-    /// The clip gain that brings each audio clip to the same typical level, measured from its waveform
-    /// (clips with no sound, or no waveform yet, are left out), clamped to the gain range.
-    /// - Plain: every clip to -20 dB.
-    /// - `matchOutput`: so they read the same on the output meters, each track's gain counted. The level
-    ///   they meet at is the middle of where they play now, so the whole mix stays about as loud and each
-    ///   clip moves as little as it can; none is turned up past 1 dB under full scale.
-    func levelGains(of clips: [Clip], matchOutput: Bool = false) -> [UUID: Double] {
-        var measured: [(clip: Clip, level: Double, peak: Double, track: Double)] = []
-        for c in clips {
-            guard let level = AudioLevels.envelopeDB(c, media: media) else { continue }
-            let track = matchOutput ? project.track(c.trackID)?.gainDB ?? 0 : 0
-            measured.append((c, level, AudioLevels.peakDB(c, media: media) ?? level, track))
-        }
-        guard !measured.isEmpty else { return [:] }
-        let target: Double
-        if matchOutput {
-            let outputs = measured.map { $0.level + $0.clip.gainDB + $0.track }.sorted()
-            let n = outputs.count
-            target = n % 2 == 1 ? outputs[n / 2] : (outputs[n / 2 - 1] + outputs[n / 2]) / 2
-        } else {
-            target = -20
-        }
-        var gains: [UUID: Double] = [:]
-        for m in measured {
-            var g = target - m.level - m.track
-            if matchOutput { g = min(g, -1 - m.peak - m.track) }
-            gains[m.clip.id] = ((g * 10).rounded() / 10).clamped(to: -24...12)
-        }
-        return gains
-    }
-
-    /// Turns one audio track down while another has sound (music under a voice); nil stops it.
-    func duck(_ track: UUID, under voice: UUID?, amount: Double? = nil) {
-        mutate { p in
-            p.updateTrack(track) { t in
-                t.duckUnder = voice
-                if let amount { t.duckDB = amount }
-            }
-        }
-    }
-
-    /// Sets (or with nil removes) the transition into a clip from the one before it.
-    /// A change to the transition into each of several clips (unlocked ones), as one step.
-    func setTransitions(into ids: Set<UUID>, _ change: @escaping (inout Transition?) -> Void) {
-        let ids = project.unlocked(ids)
-        mutate { p in
-            for i in p.clips.indices where ids.contains(p.clips[i].id) { change(&p.clips[i].transitionIn) }
-            p.makeRoomForTransitions(into: ids)
-        }
-    }
-
-    func setTransition(into id: UUID, _ transition: Transition?) {
-        mutate { p in
-            if let i = p.index(of: id) { p.clips[i].transitionIn = transition }
-            p.makeRoomForTransitions(into: [id])
-        }
-    }
-
-    /// After a transition's length is dragged: room made for it where there isn't enough footage.
-    func makeRoomForTransitions(into ids: Set<UUID>) {
-        let ids = project.unlocked(ids)
-        var p = project
-        p.makeRoomForTransitions(into: ids)
-        guard p != project else { return }
-        mutate { $0.makeRoomForTransitions(into: ids) }
-    }
-
-    /// Puts a dissolve on the cut nearest the playhead, looking at selected clips first.
-    /// A dissolve on the picked clips' cut nearest the playhead (either end of a picked clip).
-    func addTransitionAtPlayhead() {
-        guard let best = dissolveTarget else { return }
-        setTransition(into: best.id, best.transitionIn ?? Transition())
-    }
-
-    private var dissolveTarget: Clip? {
-        let cuts = project.clips.filter { c in
-            c.kind != .audio && !project.isLocked(c.trackID) && project.previous(touching: c) != nil
-        }
-        let selected = cuts.filter { c in
-            selection.contains(c.id) || project.previous(touching: c).map { selection.contains($0.id) } ?? false
-        }
-        return selected.min(by: { abs($0.start - playhead) < abs($1.start - playhead) })
-    }
-
-    // MARK: What the Clip menu can do with what's picked
-
-    var canAddDissolve: Bool { dissolveTarget != nil }
-    var canDuplicate: Bool { !selectedForCopy.isEmpty }
-    var canReverse: Bool { project.clips.contains { selection.contains($0.id) && $0.playsSource && !project.isLocked($0.trackID) } }
-    var canFreezeFrame: Bool { freezeTarget != nil }
-    var canDeleteSelected: Bool { !selection.isEmpty || !mediaSelection.isEmpty || !folderSelection.isEmpty || !incomingSelection.isEmpty || !captionSelection.isEmpty }
-    /// Picked clips with sound to caption (or captions to remove).
-    var canCaption: Bool { Transcripts.available && !project.captionTargets(selection).isEmpty }
-
-    /// The Playback section back as it was: 100% with no ramp, and these clips' volume at 0 dB.
-    func resetPlayback(volume: Set<UUID>) {
-        let ids = project.linked(selection)
-        let sticky = self.sticky
-        mutate { p in
-            p.retime(ids: ids, sticky: sticky) { c in
-                c.speed = 1
-                c.ramp = nil
-            }
-            for i in p.clips.indices where volume.contains(p.clips[i].id) { p.clips[i].gainDB = 0 }
-        }
-    }
-
-    func setSpeed(_ speed: Double) {
-        let ids = project.linked(selection)
-        let sticky = self.sticky
-        mutate { $0.setSpeed(ids: ids, speed: speed, sticky: sticky) }
-    }
-
-    func addTrack(_ kind: TrackKind) {
-        mutate { p in _ = p.addTrack(kind) }
-    }
-
-    func removeTrack(_ id: UUID) {
-        mutate { $0.removeTrack(id) }
-    }
-
-    func setSequence(width: Int, height: Int) {
-        mutate { p in
-            p.width = width
-            p.height = height
-            p.settingsLocked = true
-        }
-    }
-
-    /// The video a "match sequence" command would use: the selected clip's, if it's a video clip.
-    var matchableAsset: MediaAsset? {
-        guard let clip = project.clips.first(where: { selection.contains($0.id) && $0.kind == .video }),
-              let asset = project.asset(clip.assetID ?? UUID()), asset.width > 0 else { return nil }
-        return asset
-    }
-
-    /// Whether the sequence already has a video's frame size and rate.
-    func sequenceMatches(_ asset: MediaAsset) -> Bool {
-        asset.width == project.width && asset.height == project.height && Self.standardFPS(asset.fps) == project.fps
-    }
-
-    /// Sets the sequence's frame size and rate to a video's (an undoable edit).
-    func matchSequence(to asset: MediaAsset) {
-        guard asset.kind == .video, asset.width > 0, asset.height > 0 else { return }
-        // Frame size and rate only: HDR is picked by hand (Dynamic range), never by matching an iPhone clip.
-        mutate { p in
-            p.width = asset.width
-            p.height = asset.height
-            p.fps = Self.standardFPS(asset.fps)
-            p.settingsLocked = true
-        }
-    }
-
-    /// The sequence in HDR (HLG) or SDR (Rec.709), an undoable edit.
-    func setHDR(_ on: Bool) {
-        guard project.isHDR != on else { return }
-        mutate { p in
-            p.hdr = on ? true : nil
-            p.settingsLocked = true
-        }
-    }
-
-    func setFPS(_ fps: Double) {
-        mutate { p in
-            p.fps = fps
-            p.settingsLocked = true
-        }
-    }
-
-    // MARK: Files
-
-    /// Before the project is closed (another opened, a new one, or quitting). With Auto-save on, a saved project
-    /// is already on disk; untitled work asks before it's thrown away. With it off, any unsaved changes ask to be saved.
-    func confirmDiscard(quitting: Bool = false) -> Bool {
-        if Self.autosaves {
-            // Quitting keeps untitled work in the recovery copy, which reopens next time.
-            guard !quitting, isDirty, fileURL != nil || !project.isEmptyDocument else { return true }
-            // A save that fails keeps the tab open (and autosaveNow keeps a recovery copy).
-            if fileURL != nil { autosaveNow(); return !isDirty }
-            let alert = MogaVideoEditAlert()
-            alert.messageText = "Discard unsaved changes?"
-            alert.informativeText = "Your changes to “\(title)” will be lost."
-            alert.addButton(withTitle: "Discard")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return false }
-            dropUnsaved()
-            return true
-        }
-        commitLive()
-        guard isDirty, fileURL != nil || !project.isEmptyDocument else { return true }
-        let alert = MogaVideoEditAlert()
-        alert.messageText = "Save changes to “\(title)”?"
-        alert.informativeText = "Your changes will be lost if you don't save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        let dont = alert.addButton(withTitle: "Don't Save")
-        dont.keyEquivalent = "d"
-        dont.keyEquivalentModifierMask = .command
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            save()
-            return !isDirty
-        case .alertThirdButtonReturn:
-            dropUnsaved()
-            return true
-        default:
-            return false
-        }
-    }
-
-    /// Projects are saved as `.mogaproj`; `.room` and `.cutplay` are accepted for backward compatibility.
-    static let projectExtension = "mogaproj"
-    static let projectExtensions = ["mogaproj", "room", "cutplay"]
-    static func isProjectFile(_ url: URL) -> Bool { projectExtensions.contains(url.pathExtension.lowercased()) }
-
-    /// Files handed to the app from outside: a project opens, anything else is imported.
-    /// Files dropped on this tab: a project opens in a tab of its own, anything else is imported here.
-    func handleOpen(_ urls: [URL]) {
-        for project in urls where Self.isProjectFile(project) { Workspace.shared.open(project) }
-        let media = urls.filter { !Self.isProjectFile($0) }
-        if !media.isEmpty { importFiles(media) }
-        NSApp.activate()
-    }
-
-    /// The project is closed, leaving an empty Untitled one in its place (⌘W on the only tab). Unsaved work
-    /// asks first, as closing a tab does; returns false if that's cancelled. With `confirm` off the work is
-    /// thrown away without asking: for an agent that has been told to discard it.
-    @discardableResult
-    func closeProject(confirm: Bool = true) -> Bool {
-        restoreIfNeeded()
-        guard !isBlank else { return true }
-        if confirm {
-            guard confirmDiscard() else { return false }
-        } else {
-            dropUnsaved()
-        }
-        load(Project(), url: nil)
-        try? FileManager.default.removeItem(at: recoveryURL)
-        recoveryFor = nil
-        lastRecovered = nil
-        lastSession = nil
-        return true
-    }
-
-    /// File > New: a new tab.
-    func newProject() { Workspace.shared.newTab() }
-
-    // MARK: Recent projects
+    @Published var copiedGrade: GradeCopy?
 
     /// Projects opened or saved recently, newest first, as macOS keeps them for this app.
-    @Published private(set) var recentProjects: [URL] = NSDocumentController.shared.recentDocumentURLs
+    @Published var recentProjects: [URL] = NSDocumentController.shared.recentDocumentURLs
 
-    /// Adds a project to Open Recent. Test launches leave the list alone.
-    private func noteRecent(_ url: URL) {
-        let args = CommandLine.arguments
-        guard !args.contains("--selftest"), !args.contains("--open") else { return }
-        NSDocumentController.shared.noteNewRecentDocumentURL(url)
-        recentProjects = NSDocumentController.shared.recentDocumentURLs
-    }
+    var checkingDisk = false
 
-    func openRecent(_ url: URL) {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            importError = "“\(url.lastPathComponent)” can't be found. It may have been moved or deleted."
-            return
-        }
-        Workspace.shared.open(url)
-    }
+    var previewCheck = 0
 
-    func clearRecents() {
-        NSDocumentController.shared.clearRecentDocuments(nil)
-        recentProjects = []
-    }
-
-    func openProject() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = Self.projectExtensions.compactMap { UTType(filenameExtension: $0) }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Workspace.shared.open(url)
-    }
-
-    func save() {
-        guard let url = fileURL else { return saveAs() }
-        write(to: url)
-        noteRecent(url)
-    }
-
-    func saveAs() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: Self.projectExtension) ?? .json]
-        panel.nameFieldStringValue = title + "." + Self.projectExtension
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        write(to: url)
-        noteRecent(url)
-    }
-
-    /// Self-tests: saves as Save As would, without its panel.
-    func saveForTest(to url: URL) { write(to: url) }
-
-    /// MOGA: Save As without its panel, for the agents that know where the file goes. Overwrites what's there.
-    func saveAs(to url: URL) { write(to: url); noteRecent(url) }
-
-    /// MOGA: Empaquetar proyecto (Collect Files): guarda en una carpeta el archivo `.room` y únicamente
-    /// los assets usados en la línea de tiempo dentro de `Assets/`, con rutas relativas portables.
-    func packageProject() {
-        let panel = NSSavePanel()
-        panel.title = "Package Project"
-        panel.message = "Creates a portable folder with the project file and only the media used on the timeline."
-        panel.prompt = "Package"
-        panel.nameFieldLabel = "Folder:"
-        panel.nameFieldStringValue = title
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-        do {
-            let res = try packageProject(to: folder)
-            let alert = MogaVideoEditAlert()
-            alert.messageText = "Project Packaged"
-            var msg = "Saved “\(res.projectURL.lastPathComponent)” with \(res.copied) used asset\(res.copied == 1 ? "" : "s") in \(folder.lastPathComponent)/Assets."
-            if !res.missing.isEmpty {
-                msg += "\n\nMissing files (\(res.missing.count)): " + res.missing.prefix(5).joined(separator: ", ")
-            }
-            alert.informativeText = msg
-            alert.addButton(withTitle: "Show in Finder")
-            alert.addButton(withTitle: "OK")
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSWorkspace.shared.activateFileViewerSelecting([res.projectURL])
-            }
-        } catch {
-            let alert = MogaVideoEditAlert()
-            alert.messageText = "Couldn't package project"
-            alert.informativeText = error.localizedDescription
-            alert.addButton(withTitle: "OK")
-            alert.runModal()
-        }
-    }
-
-    /// Empaqueta el proyecto y sus assets usados en `folder` (crea `folder/<nombre>.room` y `folder/Assets/`).
-    /// No altera el proyecto ni los archivos abiertos actualmente.
-    @discardableResult
-    func packageProject(to folder: URL) throws -> (projectURL: URL, copied: Int, missing: [String]) {
-        commitLive()
-        let fm = FileManager.default
-        let assetsDir = folder.appendingPathComponent("Assets", isDirectory: true)
-        try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
-
-        // Recolectar únicamente los assets referenciados en la línea de tiempo.
-        let everyClip = project.allClips
-        var usedIDs = Set(everyClip.compactMap(\.assetID))
-        for clip in everyClip {
-            if let rev = clip.reversedFrom { usedIDs.insert(rev.assetID) }
-        }
-
-        var packagedAssets: [MediaAsset] = []
-        var copiedBySource: [String: URL] = [:]
-        var usedNames = Set<String>()
-        var missing: [String] = []
-        var copied = 0
-
-        for orig in project.assets where usedIDs.contains(orig.id) {
-            // Resolver archivo fuente real (original, bookmark o playablePath si el original falta).
-            let sourcePath: String? = {
-                if fm.fileExists(atPath: orig.path) { return orig.path }
-                if let resolved = Bookmark.resolve(orig.bookmark), fm.fileExists(atPath: resolved) { return resolved }
-                if let p = orig.playablePath, fm.fileExists(atPath: p) { return p }
-                return nil
-            }()
-            guard let srcPath = sourcePath else {
-                missing.append(orig.name)
-                packagedAssets.append(orig)
-                continue
-            }
-            let srcURL = URL(fileURLWithPath: srcPath).standardizedFileURL
-            let destURL: URL
-            if let existing = copiedBySource[srcURL.path] {
-                destURL = existing
-            } else {
-                let baseName = srcURL.deletingPathExtension().lastPathComponent
-                let ext = srcURL.pathExtension
-                var candidate = srcURL.lastPathComponent
-                var n = 2
-                while usedNames.contains(candidate.lowercased()) || fm.fileExists(atPath: assetsDir.appendingPathComponent(candidate).path) {
-                    candidate = ext.isEmpty ? "\(baseName) \(n)" : "\(baseName) \(n).\(ext)"
-                    n += 1
-                }
-                usedNames.insert(candidate.lowercased())
-                let dst = assetsDir.appendingPathComponent(candidate)
-                try fm.copyItem(at: srcURL, to: dst)
-                copiedBySource[srcURL.path] = dst
-                destURL = dst
-                copied += 1
-            }
-
-            var copy = orig
-            copy.path = destURL.path
-            copy.relativePath = "Assets/" + destURL.lastPathComponent
-            copy.bookmark = Bookmark.make(destURL.path)
-            copy.playablePath = nil
-            copy.proxyPath = nil
-            packagedAssets.append(copy)
-        }
-
-        var packaged = project
-        packaged.assets = packagedAssets
-        packaged.folders = nil
-        packaged.hiddenMedia = nil
-        packaged.stampRelativePaths(projectDir: folder)
-
-        let projectName = folder.lastPathComponent.isEmpty ? title : folder.lastPathComponent
-        let projectURL = folder.appendingPathComponent(projectName + "." + Self.projectExtension)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(SavedDocument(project: packaged)).write(to: projectURL, options: .atomic)
-        return (projectURL, copied, missing)
-    }
-
-    private func write(to url: URL) {
-        commitLive()
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            // Copies dropped from Photos while it was unsaved go beside the project now.
-            adoptHeldMedia(projectDir: url.deletingLastPathComponent())
-            var saved = project
-            saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
-            try encoder.encode(SavedDocument(project: saved)).write(to: url, options: .atomic)
-            if fileURL == nil || recoveryFor != nil { try? FileManager.default.removeItem(at: recoveryURL) }
-            recoveryFor = nil
-            lastRecovered = nil
-            fileURL = url
-            isDirty = false
-            lastSession = url.path
-        } catch {
-            importError = "Couldn't save to \(url.lastPathComponent)."
-        }
-    }
-
-    func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
-        // Something's open now: what was open last time isn't reopened over it.
-        needsRestore = false
-        if isPlaying { pause() }
-        commitLive()
-        undoStack.removeAll()
-        redoStack.removeAll()
-        redoLabels.removeAll()
-        undoLabels.removeAll()
-        redoLabels.removeAll()
-        redoKnown.removeAll()
-        selection = []
-        mediaSelection = []
-        folderSelection = []
-        mediaFolder = nil
-        playhead = 0
-        // Its files are loading from here: drawn as clips, not as missing, until they're found or aren't.
-        media.expect(p.assets)
-        // Older projects: bookmarks for files and folders that are where they were.
-        var p = p
-        for i in p.assets.indices where p.assets[i].bookmark == nil { p.assets[i].bookmark = Bookmark.make(p.assets[i].path) }
-        for i in (p.folders ?? []).indices where p.folders![i].bookmark == nil { p.folders![i].bookmark = Bookmark.make(p.folders![i].path) }
-        // Proxies hechos en una sesión anterior: el proyecto puede no tenerlos apuntados y siguen sirviendo.
-        for i in p.assets.indices where p.assets[i].proxyPath == nil {
-            if let proxy = FFmpeg.rememberedProxy(for: p.assets[i]) { p.assets[i].proxyPath = proxy.path }
-        }
-        project = p
-        fileURL = url
-        isDirty = false
-        setView(scrollX: 0)
-        fitRows()
-        setNeedsRebuild()
-        Task {
-            let reconverted = await media.restore(p.assets)
-            for i in self.project.assets.indices {
-                if let path = reconverted[self.project.assets[i].id] { self.project.assets[i].playablePath = path }
-            }
-            self.objectWillChange.send()
-            self.setNeedsRebuild()
-            await self.syncFolders()
-            // Copies held for an unsaved project that's been left behind.
-            if !CommandLine.arguments.contains("--selftest") { self.clearUnusedHeldMedia() }
-            if offerLocate, !self.missingAssets.isEmpty { self.offerToLocateMissing() }
-            self.checkPreviewLoad()
-        }
-    }
-
-    // MARK: Missing media
-
-    /// Library items whose file can't be found.
-    var missingAssets: [MediaAsset] {
-        project.assets.filter { !FileManager.default.fileExists(atPath: $0.url.path) }
-    }
-
-    /// Points a library item at a new file, then looks in that file's folder for any other missing
-    /// items by file name. Returns false when the chosen file can't stand in for the item.
-    @discardableResult
-    func relink(_ id: UUID, to url: URL) async -> Bool {
-        guard let old = project.assets.first(where: { $0.id == id }),
-              let fresh = await media.importFile(url, replacing: old),
-              let i = project.assets.firstIndex(where: { $0.id == id }) else { return false }
-        commitLive()
-        var found = fresh
-        found.bookmark = Bookmark.make(fresh.path)
-        project.assets[i] = found
-        // In a linked folder that's gone: the folder is where this file is now, if it's the same place in it.
-        if let root = project.linkedFolder(holding: old.path), !MediaFolder.isFolder(root.path) {
-            let inside = String(old.path.dropFirst(root.path.count))
-            let now = url.standardizedFileURL.path
-            if now.hasSuffix(inside) {
-                let moved = String(now.dropLast(inside.count))
-                if MediaFolder.isFolder(moved) { await relinkFolder(root.path, to: moved) }
-            }
-        }
-        let folder = url.deletingLastPathComponent()
-        for other in missingAssets where other.id != id {
-            let candidate = folder.appendingPathComponent(URL(fileURLWithPath: other.path).lastPathComponent)
-            guard FileManager.default.fileExists(atPath: candidate.path),
-                  var found = await media.importFile(candidate, replacing: other),
-                  let j = project.assets.firstIndex(where: { $0.id == other.id }) else { continue }
-            found.bookmark = Bookmark.make(found.path)
-            project.assets[j] = found
-        }
-        // Undo snapshots still hold the old paths, so they can't be kept.
-        undoStack.removeAll()
-        redoStack.removeAll()
-        redoLabels.removeAll()
-        undoLabels.removeAll()
-        redoLabels.removeAll()
-        redoKnown.removeAll()
-        didChange()
-        return true
-    }
-
-    // MARK: Files changed on disk
-
-    private var checkingDisk = false
-
-    /// Opens again any library files that changed on disk since they were opened (saved over,
-    /// re-exported from another app). Run when MogaVideoEdit comes back to the front. A file still being
-    /// written (its size or date still moving) is waited on, and looked at again a little later.
-    func reloadChangedMedia() {
-        guard !checkingDisk, !media.changedOnDisk(project.assets).isEmpty else { return }
-        checkingDisk = true
-        Task {
-            defer { checkingDisk = false }
-            for _ in 0..<60 {
-                let changed = media.changedOnDisk(project.assets)
-                if changed.isEmpty { return }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                let now = media.changedOnDisk(project.assets)
-                let settled = Set(changed.filter { now[$0.key] == $0.value }.map(\.key))
-                if !settled.isEmpty { await reloadMedia(settled) }
-                if settled.count == changed.count { return }
-            }
-        }
-    }
-
-    /// Opens library items' files again as they are on disk now (Reload from Disk). Clips keep their
-    /// places and trims; a clip past the end of a file that got shorter is cut to fit (one undo step).
-    /// MOGA: hace los proxies de estos medios (o de todos los de video, si no se pasan) y se pone a
-    /// editar con ellos. El original queda intacto: es el que se exporta.
-    @discardableResult
-    func makeProxies(ids: Set<UUID>? = nil, width: Int = 640) async -> Int {
-        let ids = ids ?? Set(project.assets.filter { $0.kind == .video }.map(\.id))
-        let otros = project.assets.filter { ids.contains($0.id) && $0.kind == .video }
-        guard !otros.isEmpty else { return 0 }
-        var hechos = 0
-        for a in otros {
-            guard let p = await FFmpeg.makeProxy(URL(fileURLWithPath: a.path), maxWidth: width) else { continue }
-            if let i = project.assets.firstIndex(where: { $0.id == a.id }) {
-                project.assets[i].proxyPath = p.path
-                hechos += 1
-            }
-        }
-        guard hechos > 0 else { return 0 }
-        commitLive()
-        // Con los proxies hechos, lo que se lee para editar cambia: hay que recargar el medio.
-        media.useProxies = true
-        for a in otros {
-            media.forget(a.id)
-        }
-        await media.restore(project.assets.filter { ids.contains($0.id) })
-        checkPreviewLoad()
-        return hechos
-    }
-
-    private var previewCheck = 0
-
-    /// ¿Llega el disco de los medios para la vista previa? Se mide fuera del hilo principal (leer 16 MB
-    /// lleva medio segundo) y sólo se avisa si de verdad no llega.
-    func checkPreviewLoad() {
-        previewCheck += 1
-        let token = previewCheck
-        let required = PreviewLoad.required(project, useProxies: media.useProxies)
-        guard required > 12, let file = PreviewLoad.heaviest(project, useProxies: media.useProxies) else {
-            previewShortfall = nil
-            return
-        }
-        DispatchQueue.global(qos: .utility).async {
-            let speed = PreviewLoad.volumeSpeed(file)
-            DispatchQueue.main.async {
-                guard token == self.previewCheck else { return }
-                let volume = speed.volume == "/" ? "Macintosh HD" : (speed.volume as NSString).lastPathComponent
-                let result = PreviewLoad.Result(required: required, available: speed.mbps, volume: volume)
-                self.previewShortfall = result.slow ? result : nil
-            }
-        }
-    }
-
-    func reloadMedia(_ ids: Set<UUID>) async {
-        let olds = project.assets.filter { ids.contains($0.id) && FileManager.default.fileExists(atPath: $0.path) }
-        guard !olds.isEmpty else { return }
-        var reloaded = Set<UUID>()
-        var described = false
-        for old in olds {
-            guard let fresh = await media.reload(old),
-                  let i = project.assets.firstIndex(where: { $0.id == old.id }) else { continue }
-            reloaded.insert(old.id)
-            var a = project.assets[i]
-            a.playablePath = fresh.playablePath
-            a.duration = fresh.duration
-            a.width = fresh.width
-            a.height = fresh.height
-            a.fps = fresh.fps
-            a.hasAudio = fresh.hasAudio
-            if a != project.assets[i] {
-                commitLive()
-                project.assets[i] = a
-                described = true
-            }
-        }
-        guard !reloaded.isEmpty else { return }
-        sourcePreview.clear()
-        if described {
-            isDirty = true
-            mutate { $0.fitClips(toMedia: reloaded) }
-        }
-        objectWillChange.send()
-        setNeedsRebuild()
-    }
-
-    /// Asks where a missing item's file is. With `thenOthers`, keeps asking for whatever is still
-    /// missing afterwards until everything is found or the panel is cancelled.
-    func locate(_ id: UUID, thenOthers: Bool = false) {
-        guard let asset = project.assets.first(where: { $0.id == id }) else { return }
-        let original = URL(fileURLWithPath: asset.path)
-        let panel = NSOpenPanel()
-        panel.message = "Locate “\(original.lastPathComponent)”"
-        panel.prompt = "Locate"
-        panel.allowedContentTypes = Self.importTypes
-        panel.allowsOtherFileTypes = true
-        panel.nameFieldStringValue = original.lastPathComponent
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task {
-            if await relink(id, to: url) {
-                if thenOthers, let next = missingAssets.first { locate(next.id, thenOthers: true) }
-            } else {
-                importError = "“\(url.lastPathComponent)” can't be used in place of “\(original.lastPathComponent)”."
-            }
-        }
-    }
-
-    private func offerToLocateMissing() {
-        let missing = missingAssets
-        guard let first = missing.first else { return }
-        // A linked folder that's gone: located once, for everything in it.
-        if let f = project.folders?.first(where: { f in !MediaFolder.isFolder(f.path) && missing.contains { MediaFolder.contains(f.path, $0.path) } }) {
-            let n = missing.filter { MediaFolder.contains(f.path, $0.path) }.count
-            let alert = MogaVideoEditAlert()
-            alert.messageText = "The folder “\(f.name)” is missing"
-            alert.informativeText = "\(n) item\(n == 1 ? " in it can't" : "s in it can't") be found. Locate the folder and everything in it is found again."
-            alert.addButton(withTitle: "Locate…")
-            alert.addButton(withTitle: "Not Now")
-            if alert.runModal() == .alertFirstButtonReturn { locateFolder(f.id) }
-            return
-        }
-        let names = missing.prefix(6).map { URL(fileURLWithPath: $0.path).lastPathComponent }
-        let alert = MogaVideoEditAlert()
-        alert.messageText = missing.count == 1 ? "1 media file is missing" : "\(missing.count) media files are missing"
-        alert.informativeText = names.joined(separator: "\n") + (missing.count > names.count ? "\n…" : "")
-            + "\n\nLocate one and any others in the same folder are found too."
-        alert.addButton(withTitle: "Locate…")
-        alert.addButton(withTitle: "Not Now")
-        if alert.runModal() == .alertFirstButtonReturn { locate(first.id, thenOthers: true) }
-    }
-
-    // MARK: - Alignment & Distribution (MOGA)
-
-    enum ClipAlignment {
-        case left, centerH, right
-        case top, centerV, bottom
-        case centerBoth
-    }
-
-    enum ClipDistribution {
-        case horizontal, vertical
-    }
-
-    /// Mitad del ancho y alto visibles de un clip (en fracción del cuadro) teniendo en cuenta escala, forma vectorial y proporción del medio.
-    private func visualHalfSize(of clip: Clip, in p: Project, scale: Double) -> (hw: Double, hh: Double) {
-        let cw = max(1.0, Double(p.width))
-        let ch = max(1.0, Double(p.height))
-        if let sh = clip.shape {
-            let shortSide = min(cw, ch)
-            let wFrac = (sh.width * shortSide) / cw
-            let hFrac = (sh.height * shortSide) / ch
-            return (0.5 * wFrac * scale, 0.5 * hFrac * scale)
-        }
-        if let aid = clip.assetID, let asset = p.asset(aid), asset.width > 0, asset.height > 0 {
-            let aw = Double(asset.width), ah = Double(asset.height)
-            let fit = min(cw / aw, ch / ah)
-            let wFrac = (aw * fit) / cw
-            let hFrac = (ah * fit) / ch
-            return (0.5 * wFrac * scale, 0.5 * hFrac * scale)
-        }
-        return (0.5 * scale, 0.5 * scale)
-    }
-
-    /// Alinea los clips indicados (visuales y/o títulos) respecto al cuadro o al margen Title Safe (80%).
-    func alignClips(_ ids: [UUID], _ alignment: ClipAlignment, toSafeMargin: Bool? = nil) {
-        let idSet = Set(ids)
-        guard !idSet.isEmpty else { return }
-        let safe = toSafeMargin ?? alignToSafeMargin
-        let limit: Double = safe ? 0.40 : 0.50
-        let textInsetX: Double = safe ? 0.10 : 0.05
-        let textInsetY: Double = safe ? 0.10 : 0.08
-        let tNow = playhead
-
-        mutate { p in
-            for i in p.clips.indices where idSet.contains(p.clips[i].id) {
-                let kind = p.clips[i].kind
-                if kind == .text {
-                    var tx = p.clips[i].text.x
-                    var ty = p.clips[i].text.y
-                    switch alignment {
-                    case .left:       tx = textInsetX
-                    case .centerH:    tx = 0.5
-                    case .right:      tx = 1.0 - textInsetX
-                    case .top:        ty = textInsetY
-                    case .centerV:    ty = 0.5
-                    case .bottom:     ty = 1.0 - textInsetY
-                    case .centerBoth: tx = 0.5; ty = 0.5
-                    }
-                    p.clips[i].text.x = tx
-                    p.clips[i].text.y = ty
-                    if p.clips[i].hasTrack(AnimProp.x.rawValue),
-                       alignment == .left || alignment == .centerH || alignment == .right || alignment == .centerBoth {
-                        p.clips[i].setKey(AnimProp.x.rawValue, tx - 0.5, at: tNow)
-                    }
-                    if p.clips[i].hasTrack(AnimProp.y.rawValue),
-                       alignment == .top || alignment == .centerV || alignment == .bottom || alignment == .centerBoth {
-                        p.clips[i].setKey(AnimProp.y.rawValue, ty - 0.5, at: tNow)
-                    }
-                } else if p.clips[i].isTransformable {
-                    var tf = p.clips[i].transform ?? ClipTransform()
-                    let effScale = p.clips[i].animValue(AnimProp.scale.rawValue, base: tf.scale, at: tNow)
-                    let (hw, hh) = self.visualHalfSize(of: p.clips[i], in: p, scale: effScale)
-                    var newX = tf.x
-                    var newY = tf.y
-                    var changedX = false
-                    var changedY = false
-                    switch alignment {
-                    case .left:
-                        newX = tf.clampedAxis(-limit + hw); changedX = true
-                    case .centerH:
-                        newX = 0; changedX = true
-                    case .right:
-                        newX = tf.clampedAxis(limit - hw); changedX = true
-                    case .top:
-                        newY = tf.clampedAxis(-limit + hh); changedY = true
-                    case .centerV:
-                        newY = 0; changedY = true
-                    case .bottom:
-                        newY = tf.clampedAxis(limit - hh); changedY = true
-                    case .centerBoth:
-                        newX = 0; newY = 0; changedX = true; changedY = true
-                    }
-                    tf.x = newX
-                    tf.y = newY
-                    p.clips[i].transform = tf.isIdentity ? nil : tf
-                    if changedX, p.clips[i].hasTrack(AnimProp.x.rawValue) {
-                        p.clips[i].setKey(AnimProp.x.rawValue, newX, at: tNow)
-                    }
-                    if changedY, p.clips[i].hasTrack(AnimProp.y.rawValue) {
-                        p.clips[i].setKey(AnimProp.y.rawValue, newY, at: tNow)
-                    }
-                }
-            }
-        }
-    }
-
-    /// Distribuye uniformemente los centros de 3 o más clips seleccionados en horizontal o vertical.
-    func distributeClips(_ ids: [UUID], _ axis: ClipDistribution) {
-        let idSet = Set(ids)
-        let tNow = playhead
-        let eligible = project.clips.filter { idSet.contains($0.id) && ($0.kind == .text || $0.isTransformable) }
-        guard eligible.count >= 3 else { return }
-
-        func currentCoord(_ c: Clip) -> Double {
-            if c.kind == .text {
-                return axis == .horizontal ? (c.text.x - 0.5) : (c.text.y - 0.5)
-            }
-            let tf = c.transform ?? ClipTransform()
-            return axis == .horizontal
-                ? c.animValue(AnimProp.x.rawValue, base: tf.x, at: tNow)
-                : c.animValue(AnimProp.y.rawValue, base: tf.y, at: tNow)
-        }
-
-        let sorted = eligible.sorted { currentCoord($0) < currentCoord($1) }
-        guard let first = sorted.first, let last = sorted.last else { return }
-        let lo = currentCoord(first)
-        let hi = currentCoord(last)
-        let span = hi - lo
-        let steps = Double(sorted.count - 1)
-        var targets: [UUID: Double] = [:]
-        for (idx, clip) in sorted.enumerated() {
-            targets[clip.id] = lo + span * (Double(idx) / steps)
-        }
-
-        mutate { p in
-            for i in p.clips.indices {
-                guard let val = targets[p.clips[i].id] else { continue }
-                if p.clips[i].kind == .text {
-                    if axis == .horizontal {
-                        p.clips[i].text.x = min(max(0.5 + val, 0), 1)
-                        if p.clips[i].hasTrack(AnimProp.x.rawValue) { p.clips[i].setKey(AnimProp.x.rawValue, val, at: tNow) }
-                    } else {
-                        p.clips[i].text.y = min(max(0.5 + val, 0), 1)
-                        if p.clips[i].hasTrack(AnimProp.y.rawValue) { p.clips[i].setKey(AnimProp.y.rawValue, val, at: tNow) }
-                    }
-                } else if p.clips[i].isTransformable {
-                    var tf = p.clips[i].transform ?? ClipTransform()
-                    let clamped = tf.clampedAxis(val)
-                    if axis == .horizontal {
-                        tf.x = clamped
-                        if p.clips[i].hasTrack(AnimProp.x.rawValue) { p.clips[i].setKey(AnimProp.x.rawValue, clamped, at: tNow) }
-                    } else {
-                        tf.y = clamped
-                        if p.clips[i].hasTrack(AnimProp.y.rawValue) { p.clips[i].setKey(AnimProp.y.rawValue, clamped, at: tNow) }
-                    }
-                    p.clips[i].transform = tf.isIdentity ? nil : tf
-                }
-            }
-        }
-    }
-
-    /// Atajo para alinear la selección actual desde menús o barra de herramientas.
-    func alignSelected(_ alignment: ClipAlignment) {
-        alignClips(Array(selection), alignment)
-    }
-
-    var canAlignSelection: Bool {
-        project.clips.contains { selection.contains($0.id) && ($0.kind == .text || $0.isTransformable) }
-    }
-
-    var canDistributeSelection: Bool {
-        project.clips.filter { selection.contains($0.id) && ($0.kind == .text || $0.isTransformable) }.count >= 3
-    }
-
-    // MARK: - After Effects-style Camera & Light Layers (MOGA)
-
-    /// Crea una capa de Cámara 3D animable en la pista de video superior disponible (como Layer › New › Camera en After Effects).
-    @discardableResult
-    func addCameraLayer(preset: Camera3DData.LensPreset = .mm50) -> UUID {
-        let start = max(0, playhead)
-        let dur = max(5.0, project.duration > start + 0.5 ? project.duration - start : 8.0)
-        var createdID = UUID()
-        mutate { p in
-            let trackID = Self.freeVideoTrackID(in: &p, start: start, duration: dur)
-            var cam = Camera3DData()
-            cam.enabled = true
-            cam.fov = preset.fov
-            var clip = Clip(trackID: trackID, kind: .camera, start: start, duration: dur)
-            clip.camera3D = cam
-            createdID = clip.id
-            p.clips.append(clip)
-        }
-        selection = [createdID]
-        return createdID
-    }
-
-    /// Crea una capa de Luz 3D animable en la pista de video superior disponible (como Layer › New › Light en After Effects).
-    @discardableResult
-    func addLightLayer(kind: Light3DData.LightKind = .point) -> UUID {
-        let start = max(0, playhead)
-        let dur = max(5.0, project.duration > start + 0.5 ? project.duration - start : 8.0)
-        var createdID = UUID()
-        mutate { p in
-            let trackID = Self.freeVideoTrackID(in: &p, start: start, duration: dur)
-            var luz = Light3DData()
-            luz.enabled = true
-            luz.kind = kind
-            luz.color = .white
-            if kind == .spot {
-                luz.coneAngle = 55
-                luz.targetX = 0; luz.targetY = 0; luz.targetZ = 0
-            }
-            var clip = Clip(trackID: trackID, kind: .light, start: start, duration: dur)
-            clip.light3D = luz
-            createdID = clip.id
-            p.clips.append(clip)
-        }
-        selection = [createdID]
-        return createdID
-    }
-
-    /// Crea un Objeto Nulo 3D (Layer › New › Null Object en After Effects): capa invisible en 3D para emparentar Cámaras, Luces o capas.
-    @discardableResult
-    func addNullObject3D() -> UUID {
-        let start = max(0, playhead)
-        let dur = max(5.0, project.duration > start + 0.5 ? project.duration - start : 8.0)
-        var createdID = UUID()
-        mutate { p in
-            let trackID = Self.freeVideoTrackID(in: &p, start: start, duration: dur)
-            var clip = Clip(trackID: trackID, kind: .solid, start: start, duration: dur)
-            clip.color = RGBA(r: 0, g: 0, b: 0, a: 0)
-            clip.layer3D = Layer3D(is3D: true)
-            createdID = clip.id
-            p.clips.append(clip)
-        }
-        selection = [createdID]
-        return createdID
-    }
-
-    /// Busca una pista de video libre en `[start, start+duration]` desde arriba hacia abajo, o crea una nueva pista arriba.
-    private static func freeVideoTrackID(in p: inout Project, start: Double, duration: Double) -> UUID {
-        let end = start + duration
-        for track in p.videoTracks.reversed() where !track.locked {
-            let collides = p.clips.contains { $0.trackID == track.id && $0.start < end - 1e-4 && $0.end > start + 1e-4 }
-            if !collides { return track.id }
-        }
-        return p.addTrack(.video)
-    }
-
-    /// Refresca el fotograma actual del visor 3D unificado sin reconstruir toda la composición.
-    func refresh3DViewport() {
-        guard !isPlaying else { return }
-        if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
-            engine.seek(to: playhead, fast: true)
-        }
-    }
-
-    func orbit3DViewport(dx: Double, dy: Double, pan: Bool = false, dolly: Bool = false) {
-        if dolly {
-            Viewport3DState.shared.dolly(delta: -dy * 1.4)
-        } else if pan {
-            Viewport3DState.shared.pan(dx: dx, dy: dy)
-        } else {
-            Viewport3DState.shared.orbit(dx: dx, dy: dy)
-        }
-        refresh3DViewport()
-    }
-
-    func reset3DViewport() {
-        Viewport3DState.shared.resetOrbit()
-        refresh3DViewport()
-    }
 }

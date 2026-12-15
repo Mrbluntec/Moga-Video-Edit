@@ -205,7 +205,7 @@ struct HomeView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Theme.textDim)
                 }
-                Text("Unified AE 3D · 58 GPU FX\n\(MCPTools.definitions.count) MCP Tools · ProRes / DNxHR / EXR")
+                Text("Unified AE 3D · \(FXLibrary.all.count) GPU FX\n\(MCPTools.definitions.count) MCP Tools · ProRes / DNxHR / EXR")
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(Theme.textFaint)
                     .lineSpacing(2)
