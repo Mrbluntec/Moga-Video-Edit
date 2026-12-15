@@ -70,13 +70,8 @@ void Server::onConnection()
             continue;
         }
         m_buffers.insert(socket, {});
-        // A peer that goes quiet is cut off; the timer stops once a whole request has arrived.
-        auto *idle = new QTimer(socket);
-        idle->setObjectName(QStringLiteral("idle"));
-        idle->setSingleShot(true);
-        idle->setInterval(m_idleMs);
-        connect(idle, &QTimer::timeout, socket, &QTcpSocket::abort);
-        idle->start();
+        // Absolute deadline for the whole request (not reset per byte); stops once it is complete.
+        armDeadline(socket);
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] { onData(socket); });
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
             m_buffers.remove(socket);
@@ -85,10 +80,23 @@ void Server::onConnection()
     }
 }
 
+void Server::armDeadline(QTcpSocket *socket)
+{
+    auto *idle = socket->findChild<QTimer *>(QStringLiteral("idle"));
+    if (!idle) {
+        idle = new QTimer(socket);
+        idle->setObjectName(QStringLiteral("idle"));
+        idle->setSingleShot(true);
+        connect(idle, &QTimer::timeout, socket, &QTcpSocket::abort);
+    }
+    idle->start(m_idleMs);
+}
+
 void Server::respond(QTcpSocket *socket, int status, const QByteArray &body, const QByteArray &type)
 {
     if (!socket || socket->state() != QAbstractSocket::ConnectedState)
         return;
+    armDeadline(socket); // a responded socket whose client never reads must expire too
     QByteArray head = "HTTP/1.1 " + statusLine(status) + "\r\nConnection: close\r\nContent-Length: "
                       + QByteArray::number(body.size()) + "\r\n";
     if (!body.isEmpty())
@@ -104,8 +112,6 @@ void Server::onData(QTcpSocket *socket)
 {
     QByteArray &buffer = m_buffers[socket];
     buffer += socket->readAll();
-    if (auto *idle = socket->findChild<QTimer *>(QStringLiteral("idle")))
-        idle->start(); // still talking
     const qsizetype headEnd = buffer.indexOf("\r\n\r\n");
     if (headEnd < 0) {
         if (buffer.size() > kMaxHeader)

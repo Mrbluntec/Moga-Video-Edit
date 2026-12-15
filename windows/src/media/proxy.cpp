@@ -36,6 +36,7 @@ struct CachedPrint {
 QMutex &cacheLock() { static QMutex m; return m; }
 QHash<QString, CachedPrint> &cache() { static QHash<QString, CachedPrint> c; return c; }
 int g_computed = 0;
+constexpr int kMaxCachedPrints = 4096;
 
 } // namespace
 
@@ -70,8 +71,16 @@ QString proxyFingerprint(const QString &path)
     const QString print = QString::fromLatin1(hash.result().toHex().left(16));
     QMutexLocker lock(&cacheLock());
     ++g_computed;
+    if (cache().size() >= kMaxCachedPrints)
+        cache().clear(); // bounded: start over rather than grow without limit
     cache().insert(path, {info.size(), modified, print});
     return print;
+}
+
+int proxyFingerprintCacheSize()
+{
+    QMutexLocker lock(&cacheLock());
+    return int(cache().size());
 }
 
 int proxyFingerprintComputations()

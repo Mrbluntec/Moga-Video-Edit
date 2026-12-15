@@ -19,6 +19,7 @@ QString proxyFolder();
 
 // Fingerprint of a file (path, size and modification time): the proxy's name.
 QString proxyFingerprint(const QString &path);
+int proxyFingerprintCacheSize(); // entries held (bounded; tests)
 int proxyFingerprintComputations(); // how many were hashed rather than served from the cache (tests)
 QString proxyDestination(const QString &originalPath); // the file a proxy would be written to
 QString existingProxy(const QString &originalPath);    // the proxy file, or empty when there is none

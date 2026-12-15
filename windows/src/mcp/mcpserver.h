@@ -20,7 +20,7 @@ public:
     static constexpr quint16 kDefaultPort = 47920;
     static constexpr qint64 kMaxBody = 8 * 1024 * 1024;
     static constexpr int kMaxConnections = 32;   // the extra ones get a 503
-    static constexpr int kIdleTimeoutMs = 30000; // a connection that sends nothing for this long is closed
+    static constexpr int kIdleTimeoutMs = 30000; // absolute deadline to send a whole request (and again to read the reply)
 
     explicit Server(Tools *tools, QObject *parent = nullptr);
     bool listen(quint16 port = kDefaultPort); // 0 picks a free port
@@ -35,6 +35,7 @@ public:
 private:
     void onConnection();
     void onData(QTcpSocket *socket);
+    void armDeadline(QTcpSocket *socket);
     void respond(QTcpSocket *socket, int status, const QByteArray &body = {}, const QByteArray &type = "application/json");
     void handleOne(const QJsonObject &message, const std::function<void(const QJsonValue &)> &reply);
 

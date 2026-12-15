@@ -3,6 +3,7 @@
 #include "mcpserver.h"
 #include "projectcontroller.h"
 
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
@@ -323,6 +324,34 @@ private slots:
         // the quiet ones are cut off by the idle timeout
         QVERIFY(QTest::qWaitFor([&] { return a.state() != QAbstractSocket::ConnectedState; }, 3000));
         QVERIFY(QTest::qWaitFor([&] { return b.state() != QAbstractSocket::ConnectedState; }, 3000));
+    }
+
+    void dripFeedExpiresButLongCallsSurvive()
+    {
+        Server small(tools);
+        small.setIdleTimeout(400);
+        QVERIFY(small.listen(0));
+        // a byte every 100 ms never completes the request: the absolute deadline cuts it off
+        QTcpSocket drip;
+        drip.connectToHost(QHostAddress::LocalHost, small.port());
+        QVERIFY(drip.waitForConnected(3000));
+        const QByteArray head = "POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1000\r\n\r\n";
+        QElapsedTimer clock;
+        clock.start();
+        for (int i = 0; i < head.size() && drip.state() == QAbstractSocket::ConnectedState && clock.elapsed() < 3000; ++i) {
+            drip.write(head.mid(i, 1));
+            drip.flush();
+            QTest::qWait(100);
+        }
+        QVERIFY(QTest::qWaitFor([&] { return drip.state() != QAbstractSocket::ConnectedState; }, 3000));
+        // a complete request is not subject to the deadline while the call runs
+        QTcpSocket whole;
+        whole.connectToHost(QHostAddress::LocalHost, small.port());
+        QVERIFY(whole.waitForConnected(3000));
+        const QByteArray body = R"({"jsonrpc":"2.0","id":1,"method":"ping"})";
+        whole.write("POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        QVERIFY(QTest::qWaitFor([&] { return whole.bytesAvailable() > 0 || whole.state() != QAbstractSocket::ConnectedState; }, 3000));
+        QVERIFY(whole.readAll().startsWith("HTTP/1.1 200"));
     }
 
     void refusesForeignHostsAndBigBodies()

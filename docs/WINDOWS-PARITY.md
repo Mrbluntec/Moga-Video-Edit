@@ -87,5 +87,5 @@ Trabajo aprobado con reservas (sin commit en `windows/` hasta esta fecha). Pendi
 4. **`scanProxies`:** CERRADA. Caché de huella SHA1 por ruta + tamaño + fecha de modificación.
 5. **Motion blur:** acumula en `quint32` por canal (~132 MB por clip en 4K); bastaría `quint16`.
 6. **`tabs()`:** ya no añade « ?»; ahora va en `tabDirty()`. Confirmar en QML y MCP.
-7. **MCP idle timeout (abierta):** (a) el timer de inactividad se reinicia con cada byte, así que un goteo mantiene la plaza ocupada; y un socket ya respondido sin lectura queda sin timer. Reiniciar el timer en `respond()`.
-8. **Caché de huellas de proxies (abierta):** (b) la caché no tiene límite de entradas; acotarla (p. ej. LRU).
+7. **MCP idle timeout (CERRADA):** (a) el timer de inactividad se reinicia con cada byte, así que un goteo mantiene la plaza ocupada; y un socket ya respondido sin lectura queda sin timer. Reiniciar el timer en `respond()`.
+8. **Caché de huellas de proxies (CERRADA):** (b) la caché no tiene límite de entradas; acotarla (p. ej. LRU).

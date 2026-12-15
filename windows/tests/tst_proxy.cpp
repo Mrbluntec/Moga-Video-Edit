@@ -128,6 +128,22 @@ private slots:
         QCOMPARE(proxyFingerprintComputations(), before + 2);
     }
 
+    void fingerprintCacheIsBounded()
+    {
+        QTemporaryDir dir;
+        int peak = 0;
+        for (int i = 0; i < 4200; ++i) {
+            QFile file(dir.filePath(QStringLiteral("f%1.bin").arg(i)));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("x");
+            file.close();
+            QVERIFY(!proxyFingerprint(file.fileName()).isEmpty());
+            peak = qMax(peak, proxyFingerprintCacheSize());
+        }
+        QVERIFY(peak <= 4096);
+        QVERIFY(proxyFingerprintCacheSize() <= 4096);
+    }
+
     void cancelLeavesNothing()
     {
         QTemporaryDir dir;
