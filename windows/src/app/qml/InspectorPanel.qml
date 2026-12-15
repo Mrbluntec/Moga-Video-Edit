@@ -522,6 +522,169 @@ PanelFrame {
                         label: "Speed"; key: "speed"; value: panel.clip.speed ?? 1
                         step: 0.01; from: 0.05; to: 100; factor: 100; decimals: 0; suffix: " %"
                     }
+                    // MOGA: the speed ramp (SpeedRamp.swift). The toggle offers the Mac's default
+                    // "eases into the speed" curve; the graph's dots drag the segments, positions
+                    // sideways and their segment's speed up and down (log scale).
+                    Item {
+                        visible: panel.clip.retimable === true
+                        width: parent.width
+                        height: visible ? 28 : 0
+                        Label { text: "Speed Ramp" }
+                        MogaButton {
+                            x: 84
+                            width: Math.max(0, parent.width - x)
+                            text: panel.clip.ramped ? "Remove Ramp" : "Speed Ramp"
+                            onClicked: panel.controller.toggleRamp()
+                        }
+                    }
+                    Canvas {
+                        id: rampGraph
+                        visible: (panel.clip.ramped ?? false) === true
+                        width: parent.width
+                        height: visible ? 120 : 0
+                        // Speeds are read up and down on a log scale of 5%..2000%.
+                        readonly property real speedLow: 0.05
+                        readonly property real speedHigh: 20
+                        readonly property var lowLn: Math.log(speedLow)
+                        readonly property var highLn: Math.log(speedHigh)
+                        property double vStart: shape ? shape.startSpeed : 1
+                        property double vMid: shape ? (shape.mid ?? 1) : 1
+                        property double vEnd: shape ? shape.endSpeed : 1
+                        property double p1: shape ? shape.p1 : 0
+                        property double p2: shape ? shape.p2 : 0
+                        property double p3: shape ? shape.p3 : 1
+                        property double p4: shape ? shape.p4 : 1
+                        property int draggingDot: -1
+                        readonly property var shape: panel.clip.ramp ?? null
+
+                        function yOf(v) {
+                            const s = Math.min(speedHigh, Math.max(speedLow, v));
+                            return height * (1 - (Math.log(s) - lowLn) / (highLn - lowLn));
+                        }
+                        function speedAt(dragX) {
+                            const v = speedLow * Math.pow(speedHigh / speedLow,
+                                                          1 - Math.min(1, Math.max(0, dragX / height)));
+                            return v;
+                        }
+                        function speedOf(u) {
+                            const blend = (a, b, k) => Math.exp(Math.log(a) + (Math.log(b) - Math.log(a)) * k * k * (3 - 2 * k));
+                            if (u < p2)
+                                return u <= p1 ? vStart : blend(vStart, vMid, (u - p1) / (p2 - p1));
+                            if (u > p3)
+                                return u >= p4 ? vEnd : blend(vMid, vEnd, (u - p3) / (p4 - p3));
+                            return vMid;
+                        }
+                        onShapeChanged: {
+                            if (draggingDot >= 0)
+                                return;
+                            vStart = shape ? shape.startSpeed : 1;
+                            vMid = shape ? (shape.mid ?? 1) : 1;
+                            vEnd = shape ? shape.endSpeed : 1;
+                            p1 = shape ? shape.p1 : 0;
+                            p2 = shape ? shape.p2 : 0;
+                            p3 = shape ? shape.p3 : 1;
+                            p4 = shape ? shape.p4 : 1;
+                            requestPaint();
+                        }
+                        onP1Changed: requestPaint()
+                        onP2Changed: requestPaint()
+                        onP3Changed: requestPaint()
+                        onP4Changed: requestPaint()
+                        onVStartChanged: requestPaint()
+                        onVMidChanged: requestPaint()
+                        onVEndChanged: requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        onPaint: {
+                            const ctx = getContext("2d");
+                            ctx.clearRect(0, 0, width, height);
+                            if (width <= 0)
+                                return;
+                            ctx.fillStyle = "#1c1729";
+                            ctx.fillRect(0, 0, width, height);
+                            // the clip's own speed as a faint reference line
+                            ctx.strokeStyle = "#4a4160";
+                            ctx.lineWidth = 1;
+                            ctx.beginPath();
+                            const atMid = yOf(vMid);
+                            ctx.moveTo(0, atMid);
+                            ctx.lineTo(width, atMid);
+                            ctx.stroke();
+                            // filled curve of the whole footage
+                            ctx.beginPath();
+                            for (let step = 0; step <= 120; ++step) {
+                                const u = step / 120;
+                                const y = yOf(speedOf(u));
+                                if (step === 0)
+                                    ctx.moveTo(u * width, y);
+                                else
+                                    ctx.lineTo(u * width, y);
+                            }
+                            ctx.strokeStyle = "#a3e635";
+                            ctx.lineWidth = 1.5;
+                            ctx.stroke();
+                            // segment marks and the dots
+                            ctx.lineWidth = 1;
+                            for (const [u, y] of [[p1, yOf(vStart)], [p2, yOf(vMid)], [p3, yOf(vMid)], [p4, yOf(vEnd)]]) {
+                                ctx.strokeStyle = draggingDot >= 0 ? "#8a81a0" : "#7a4db3";
+                                ctx.beginPath();
+                                ctx.moveTo(u * width, 0);
+                                ctx.lineTo(u * width, height);
+                                ctx.stroke();
+                            }
+                            for (const [u, y] of [[p1, yOf(vStart)], [p2, yOf(vMid)], [p3, yOf(vMid)], [p4, yOf(vEnd)]]) {
+                                ctx.fillStyle = "#a3e635";
+                                ctx.beginPath();
+                                ctx.arc(u * width, y, 4.5, 0, 2 * Math.PI);
+                                ctx.fill();
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            function nearest(x, y) {
+                                var dot = -1, best = 400;
+                                const spots = [[rampGraph.p1, rampGraph.yOf(rampGraph.vStart), 0],
+                                               [rampGraph.p2, rampGraph.yOf(rampGraph.vMid), 1],
+                                               [rampGraph.p3, rampGraph.yOf(rampGraph.vMid), 2],
+                                               [rampGraph.p4, rampGraph.yOf(rampGraph.vEnd), 3]];
+                                for (var i = 0; i < spots.length; ++i) {
+                                    const d = Math.pow(spots[i][0] * rampGraph.width - x, 2)
+                                              + Math.pow(spots[i][1] - y, 2);
+                                    if (d < best) {
+                                        best = d;
+                                        dot = spots[i][2];
+                                    }
+                                }
+                                return dot;
+                            }
+                            onPressed: mouse => { rampGraph.draggingDot = nearest(mouse.x, mouse.y); }
+                            onReleased: {
+                                if (rampGraph.draggingDot < 0)
+                                    return;
+                                rampGraph.draggingDot = -1;
+                                panel.controller.setRamp(rampGraph.p1, rampGraph.p2, rampGraph.p3,
+                                                         rampGraph.p4, rampGraph.vStart,
+                                                         rampGraph.vMid, rampGraph.vEnd);
+                            }
+                            onPositionChanged: mouse => {
+                                if (rampGraph.draggingDot < 0)
+                                    return;
+                                const u = Math.min(1, Math.max(0, mouse.x / rampGraph.width));
+                                const speed = rampGraph.speedAt(Math.min(rampGraph.height,
+                                                                         Math.max(0, mouse.y)));
+                                if (rampGraph.draggingDot === 0)
+                                    rampGraph.p1 = Math.min(rampGraph.p2 - 0.02, u);
+                                else if (rampGraph.draggingDot === 1) {
+                                    rampGraph.p2 = Math.min(rampGraph.p3 - 0.01, Math.max(rampGraph.p1 + 0.001, u));
+                                    rampGraph.vMid = speed;
+                                } else if (rampGraph.draggingDot === 2) {
+                                    rampGraph.p3 = Math.max(rampGraph.p2 + 0.001, Math.min(rampGraph.p4, u));
+                                    rampGraph.vMid = speed;
+                                } else
+                                    rampGraph.p4 = Math.max(rampGraph.p3 + 0.02, u);
+                            }
+                        }
+                    }
                 }
 
                 Section {

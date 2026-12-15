@@ -614,6 +614,22 @@ QVariantMap ProjectController::selected() const
                     {"text", c->text()},
                     {"transitionKind", c->transitionIn ? c->transitionIn->kind : QString()},
                     {"transitionDuration", c->transitionIn ? c->transitionIn->duration : 0.5}};
+    // The speed ramp as fractions of the clip's footage, ready for the inspector's graph.
+    if (timeline::playsSource(*c)) {
+        const QJsonObject shape = c->raw.value(QLatin1String("ramp")).toObject();
+        map.insert("ramped", !shape.isEmpty());
+        if (!shape.isEmpty()) {
+            const double s0 = c->sourceStart;
+            const double footage = std::max(1e-9, timeline::sourceTime(*c, c->end()) - s0);
+            map.insert("ramp", QVariantMap{{"p1", std::clamp((shape.value("inFrom").toDouble() - s0) / footage, 0.0, 1.0)},
+                                           {"p2", std::clamp((shape.value("inTo").toDouble() - s0) / footage, 0.0, 1.0)},
+                                           {"p3", std::clamp((shape.value("outFrom").toDouble() - s0) / footage, 0.0, 1.0)},
+                                           {"p4", std::clamp((shape.value("outTo").toDouble() - s0) / footage, 0.0, 1.0)},
+                                           {"startSpeed", shape.value("startSpeed").toDouble()},
+                                           {"endSpeed", shape.value("endSpeed").toDouble()},
+                                           {"mid", c->speed}});
+        }
+    }
     if (isVisual(*c)) {
         map.insert("footage", c->kind == "video" || c->kind == "image" || c->precompId.has_value());
         for (auto it = moga::adjust::schema().begin(); it != moga::adjust::schema().end(); ++it)
@@ -1154,6 +1170,59 @@ void ProjectController::setTextStyle(const QString &key, const QVariant &value)
         stored = QVariantList{c.redF(), c.greenF(), c.blueF(), c.alphaF()};
     }
     m_session.setTitleStyle(primary(), {{key, stored}});
+    refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Speed ramp
+
+void ProjectController::setRamp(double inStart, double inEnd, double outStart, double outEnd,
+                                double startSpeed, double midSpeed, double endSpeed)
+{
+    const QStringList ids = withLinked(primary());
+    if (ids.isEmpty())
+        return;
+    beginEdit(QStringLiteral("Speed Ramp"));
+    for (const QString &id : ids)
+        m_session.setRamp(id, inStart, inEnd, outStart, outEnd, startSpeed, midSpeed, endSpeed);
+    endEdit();
+    refresh();
+}
+
+void ProjectController::toggleRamp()
+{
+    const QStringList ids = withLinked(primary());
+    if (ids.isEmpty())
+        return;
+    const double mid = m_session.clipProperty(primary(), moga::ClipProperty::Speed).toDouble();
+    const bool anyRamped = std::any_of(ids.cbegin(), ids.cend(), [&](const QString &id) {
+        const moga::Clip *c = clip(id);
+        return c && c->raw.value(QLatin1String("ramp")).isObject();
+    });
+    beginEdit(anyRamped ? QStringLiteral("Remove Speed Ramp") : QStringLiteral("Speed Ramp"));
+    for (const QString &id : ids) {
+        if (anyRamped)
+            m_session.removeRamp(id);
+        else {
+            // A new ramp always starts easing into its speed over the middle third, like on the
+            // Mac, so going from 100% to 50% reads as gentle in.
+            const double speed = std::abs(mid - 1) < 0.001 ? 0.5 : mid;
+            m_session.setRamp(id, 0.3, 0.6, 1.0, 1.0, 1.0, speed, 1.0);
+        }
+    }
+    endEdit();
+    refresh();
+}
+
+void ProjectController::removeRamp()
+{
+    const QStringList ids = withLinked(primary());
+    if (ids.isEmpty())
+        return;
+    beginEdit(QStringLiteral("Remove Speed Ramp"));
+    for (const QString &id : ids)
+        m_session.removeRamp(id);
+    endEdit();
     refresh();
 }
 

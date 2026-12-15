@@ -159,9 +159,16 @@ public:
     // Title style of the selected title; see EditSession::setTitleStyle. Colours may be a QColor.
     Q_INVOKABLE void setTextStyle(const QString &key, const QVariant &value);
 
+    // Speed ramp of the selected clip (SpeedRamp.swift). Each position is a fraction of the clip's
+    // footage; a segment whose marks touch leaves that end at the clip's own speed. toggleRamp
+    // offers the Mac's default curve and removeRamp takes the ramp out. One undo step each.
+    Q_INVOKABLE void setRamp(double inStart, double inEnd, double outStart, double outEnd,
+                             double startSpeed, double midSpeed, double endSpeed);
+    Q_INVOKABLE void toggleRamp();
+    Q_INVOKABLE void removeRamp();
+
     // Keyframes of the selected clip at the playhead. track: x, y, scale, rotation, opacity.
-    Q_INVOKABLE void toggleKey(const QString &track);
-    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
+    Q_INVOKABLE void toggleKey(const QString &track);    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
     Q_INVOKABLE void setKeyEase(const QString &track, const QString &ease);
     // Retimes every key of a clip at `fromLocal` seconds after its start; one undo step.
     Q_INVOKABLE void moveClipKeys(const QString &clipId, double fromLocal, double toLocal);

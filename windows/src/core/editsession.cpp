@@ -1983,6 +1983,63 @@ QStringList EditSession::duplicate(const QStringList &clipIds)
     return done ? created : QStringList();
 }
 
+bool EditSession::setRamp(const QString &clipId, double inStart, double inEnd, double outStart,
+                          double outEnd, double startSpeed, double midSpeed, double endSpeed)
+{
+    return edit(QStringLiteral("Speed Ramp"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (!playsSource(c))
+            return false;
+        // An end only takes part when its two marks have room, and its speed must be sane.
+        const bool hasIn = inEnd - inStart > 0.001 && (std::isfinite(startSpeed) && startSpeed > 0);
+        const bool hasOut = outEnd - outStart > 0.001 && (std::isfinite(endSpeed) && endSpeed > 0);
+        if (!hasIn && !hasOut)
+            return false;
+        // The middle of the curve is the clip's own speed: the graph's middle dots drag it, and
+        // the clip keeps the same footage, so its length follows (Project.swift's setRamp).
+        const double mid = std::isfinite(midSpeed) && midSpeed > 0
+            ? std::clamp(midSpeed, 0.05, 100.0) : safeSpeed(c);
+        const double s0 = c.sourceStart, footage = std::max(kEps, sourceLength(c));
+        const auto at = [&](double v) {
+            return s0 + footage * (std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0);
+        };
+        const double inFrom = hasIn ? at(inStart) : s0;
+        const double inTo = hasIn ? at(inEnd) : s0;
+        const double outFrom = hasOut ? std::max(inTo, at(outStart)) : s0 + footage;
+        const double outTo = hasOut ? std::max(inTo, at(outEnd)) : s0 + footage;
+        c.speed = mid;
+        c.raw.insert("ramp", QJsonObject{{"inFrom", inFrom},
+                                         {"inTo", inTo},
+                                         {"outFrom", outFrom},
+                                         {"outTo", outTo},
+                                         {"startSpeed", hasIn ? std::clamp(startSpeed, 0.05, 100.0) : mid},
+                                         {"endSpeed", hasOut ? std::clamp(endSpeed, 0.05, 100.0) : mid}});
+        c.duration = std::max(snapFrame(p, timelineSpan(c, s0, s0 + footage)), 1 / p.fps);
+        resolveOverlaps(p, {c.id});
+        return true;
+    });
+}
+
+bool EditSession::removeRamp(const QString &clipId)
+{
+    return edit(QStringLiteral("Remove Speed Ramp"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (!c.raw.value(QLatin1String("ramp")).isObject() || !playsSource(c))
+            return false;
+        const double s0 = c.sourceStart, footage = std::max(kEps, sourceLength(c));
+        c.raw.remove(QLatin1String("ramp"));
+        c.duration = std::max(snapFrame(p, footage / safeSpeed(c)), 1 / p.fps);
+        resolveOverlaps(p, {c.id});
+        return true;
+    });
+}
+
 bool EditSession::setClipProperty(const QString &clipId, ClipProperty property, const QVariant &value,
                                   std::optional<double> atTime)
 {

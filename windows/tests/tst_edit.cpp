@@ -1,5 +1,6 @@
 #include "editsession.h"
 #include "projectio.h"
+#include "timeline.h"
 
 #include <QDir>
 #include <QFile>
@@ -396,6 +397,39 @@ private slots:
         QVERIFY(noOverlaps(f.s.project().clips));
         const QString still = f.s.addClip(f.image, v(f.s, 1), 0);
         QVERIFY(!f.s.setClipProperty(still, ClipProperty::Speed, 2.0));
+    }
+
+    void speedRamp()
+    {
+        Fixture f;
+        const QString a = f.s.addClip(f.film, v(f.s, 0), 0);
+        const double footage =
+            timeline::sourceTime(*clip(f.s, a), clip(f.s, a)->end()) - clip(f.s, a)->sourceStart;
+        QVERIFY(footage > 0);
+        QVERIFY(!f.s.setRamp(a, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0)); // no segment: refused
+        // The default curve of a toggle: easing into half the rate over the middle of the footage.
+        // The same footage stays in the clip and the timeline length follows the curve.
+        QVERIFY(f.s.setRamp(a, 0.3, 0.6, 1.0, 1.0, 1.0, 0.5, 1.0));
+        QJsonObject ramp = clip(f.s, a)->raw.value("ramp").toObject();
+        QCOMPARE(ramp.value("inFrom").toDouble(), 0.3 * footage);
+        QCOMPARE(ramp.value("inTo").toDouble(), 0.6 * footage);
+        QCOMPARE(ramp.value("outFrom").toDouble(), footage);  // without an out segment it ends there
+        QCOMPARE(ramp.value("startSpeed").toDouble(), 1.0);
+        QCOMPARE(ramp.value("endSpeed").toDouble(), 0.5);     // the held-out end takes the middle rate
+        QCOMPARE(clip(f.s, a)->speed, 0.5);                   // the middle dot drags the clip's speed
+        const Clip *shown = clip(f.s, a);
+        QVERIFY(std::abs(timeline::sourceTime(*shown, shown->end()) - clip(f.s, a)->sourceStart
+                         - footage) < 1e-2);                  // footage kept
+        QVERIFY(clip(f.s, a)->duration > footage);            // the slower rate stretches the clip
+        // Taking the ramp out puts every second back at the clip's rate.
+        QVERIFY(f.s.removeRamp(a));
+        QVERIFY(clip(f.s, a)->raw.value("ramp").toObject().isEmpty());
+        QCOMPARE(clip(f.s, a)->duration, footage / 0.5);
+        QVERIFY(!f.s.removeRamp(a));
+        // One undo takes the removal back: the ramp and its curve return.
+        QVERIFY(f.s.undo());
+        QVERIFY(clip(f.s, a)->raw.value("ramp").isObject());
+        QVERIFY(clip(f.s, a)->duration > footage);
     }
 
     void split()

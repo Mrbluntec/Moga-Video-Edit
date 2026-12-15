@@ -460,6 +460,37 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     check(corner.alpha() == 0 || qGray(corner.rgb()) < 40, "shape leaves the corners empty");
     c.discardChanges();
 
+    // The speed ramp: the toggle's default curve retimes the clip without losing footage.
+    c.importUrls({QUrl::fromLocalFile(media.filePath("a_clip.mp4"))});
+    QString footageId;
+    for (const QVariant &item : c.media()) {
+        const QVariantMap asset = item.toMap();
+        if (asset.value("name").toString() == QLatin1String("a_clip"))
+            footageId = asset.value("id").toString();
+    }
+    check(c.addAssetToTimeline(footageId, 0), "sound clip on the timeline for the ramp");
+    check(!c.selection().isEmpty(), "selection for the ramp");
+    check(c.selected().value("retimable").toBool() && c.selected().value("hasSound").toBool(),
+          "a retimable clip with sound is selected");
+    c.toggleRamp();
+    check(c.selected().value("ramped").toBool(), "ramp default curve offered");
+    const QVariantMap rampShape = c.selected().value("ramp").toMap();
+    check(near(rampShape.value("p1").toDouble(), 0.3, 0.01) && near(rampShape.value("p2").toDouble(), 0.6, 0.01)
+              && near(rampShape.value("startSpeed").toDouble(), 1.0, 0.01),
+          "ramp shape as fractions of the footage");
+    c.setRamp(0.0, 0.02, 0.5, 0.8, 4.0, 1.0, 0.25);
+    const QVariantMap redrawn = c.selected().value("ramp").toMap();
+    check(near(redrawn.value("startSpeed").toDouble(), 4.0, 0.01)
+              && near(redrawn.value("endSpeed").toDouble(), 0.25, 0.01)
+              && near(redrawn.value("p4").toDouble(), 0.8, 0.01),
+          "the graph's drops redraw the curve");
+    c.removeRamp();
+    check(!c.selected().value("ramped").toBool(), "ramp removed");
+    c.undo(); // one undo takes the removal back
+    check(c.selected().value("ramped").toBool(), "removing a ramp undoes itself");
+    c.setRamp(0.3, 0.6, 0.75, 1.0, 1.0, 1.0, 4.0); // a curve worth looking at
+    window->grabWindow().save(out.filePath("ramp.png"));
+
     // Recovery: one instance leaves unsaved work behind, the next one gets it back.
     const QString recovery = out.filePath("recovery");
     QDir(recovery).removeRecursively();

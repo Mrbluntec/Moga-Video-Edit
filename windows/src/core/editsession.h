@@ -118,6 +118,14 @@ public:
     bool removeTransition(const QString &clipId);
     static bool isTransitionKind(const QString &kind);
 
+    // --- Speed ramp (SpeedRamp.swift) ------------------------------------------------------------
+    // The clip keeps the same footage and its length follows. Each position is a fraction of the
+    // clip's footage (0..1); a segment with no length means that end plays at the clip's own speed.
+    // Speeds are percentages of the file's rate (0.05..100). One undo step.
+    bool setRamp(const QString &clipId, double inStart, double inEnd, double outStart, double outEnd,
+                 double startSpeed, double midSpeed, double endSpeed);
+    bool removeRamp(const QString &clipId);
+
     // --- Keyframes ------------------------------------------------------------------------------
     // Tracks: "x", "y", "scale", "rotation", "opacity". `atTime` is in timeline seconds.
     static bool isAnimatable(const QString &track);
