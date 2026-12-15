@@ -969,6 +969,108 @@ PanelFrame {
                                     }
                                 }
                             }
+                            // Stroke (Stroke / Trim Paths / Dashes / Taper / Wave of After Effects).
+                            Item {
+                                width: parent.width
+                                height: 28
+                                Label { text: "Paint" }
+                                MogaCombo {
+                                    x: 84
+                                    width: Math.max(0, parent.width - x)
+                                    objectName: "maskPaint_" + maskItem.index
+                                    readonly property var styles: ["reveal", "onOriginal", "onTransparent"]
+                                    model: ["Reveal", "On original", "On transparent"]
+                                    currentIndex: Math.max(0, styles.indexOf(maskItem.modelData.paintStyle ?? "reveal"))
+                                    onActivated: i => panel.controller.setVectorMask(maskItem.index, "paintStyle", styles[i])
+                                }
+                            }
+                            Item {
+                                width: parent.width
+                                height: 28
+                                Label { text: "Stroke color" }
+                                Row {
+                                    x: 84
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 3
+                                    Repeater {
+                                        model: ["", "#ffffff", "#000000", "#ff3b30", "#ffcc00", "#34c759", "#00c7ff", "#5856d6", "#ff2d92"]
+                                        delegate: Rectangle {
+                                            required property string modelData
+                                            objectName: "maskStrokeColor_" + maskItem.index + "_" + modelData
+                                            width: 16; height: 16; radius: 3
+                                            color: modelData === "" ? "transparent" : modelData
+                                            border.color: Theme.text
+                                            border.width: 1
+                                            Text { visible: parent.modelData === ""; anchors.centerIn: parent
+                                                   text: "×"; color: Theme.text; font.pixelSize: 11 }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                onClicked: panel.controller.setVectorMask(maskItem.index, "strokeColor", parent.modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Item {
+                                width: parent.width
+                                height: 28
+                                Label { text: "Cap" }
+                                MogaCombo {
+                                    x: 84
+                                    width: Math.max(0, parent.width - x) / 2 - 2
+                                    readonly property var caps: ["butt", "round", "square"]
+                                    model: ["Butt", "Round", "Square"]
+                                    currentIndex: Math.max(0, caps.indexOf(maskItem.modelData.strokeCap ?? "round"))
+                                    onActivated: i => panel.controller.setVectorMask(maskItem.index, "strokeCap", caps[i])
+                                }
+                                MogaCombo {
+                                    x: 84 + (parent.width - 84) / 2 + 2
+                                    width: Math.max(0, parent.width - x)
+                                    readonly property var joins: ["miter", "round", "bevel"]
+                                    model: ["Miter", "Round", "Bevel"]
+                                    currentIndex: Math.max(0, joins.indexOf(maskItem.modelData.strokeJoin ?? "round"))
+                                    onActivated: i => panel.controller.setVectorMask(maskItem.index, "strokeJoin", joins[i])
+                                }
+                            }
+                            Repeater {
+                                model: [
+                                    {label: "Stroke width", key: "strokeWidth", def: 0, from: 0, to: 500, step: 0.5, factor: 1, suffix: " pt"},
+                                    {label: "Stroke opacity", key: "strokeOpacity", def: 1, from: 0, to: 1, step: 0.005, factor: 100, suffix: " %"},
+                                    {label: "Hardness", key: "brushHardness", def: 100, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"},
+                                    {label: "Trim start", key: "trimStart", def: 0, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"},
+                                    {label: "Trim end", key: "trimEnd", def: 100, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"},
+                                    {label: "Trim offset", key: "trimOffset", def: 0, from: -3600, to: 3600, step: 1, factor: 1, suffix: " °"},
+                                    {label: "Dash", key: "dashLength", def: 0, from: 0, to: 1000, step: 0.5, factor: 1, suffix: " pt"},
+                                    {label: "Gap", key: "dashGap", def: 0, from: 0, to: 1000, step: 0.5, factor: 1, suffix: " pt"},
+                                    {label: "Dash offset", key: "dashOffset", def: 0, from: -2000, to: 2000, step: 0.5, factor: 1, suffix: " pt"},
+                                    {label: "Taper start", key: "taperStartLength", def: 0, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"},
+                                    {label: "Taper end", key: "taperEndLength", def: 0, from: 0, to: 100, step: 0.5, factor: 1, suffix: " %"}
+                                ]
+                                delegate: Item {
+                                    id: strokeRow
+                                    required property var modelData
+                                    width: parent.width
+                                    height: 28
+                                    Label { text: strokeRow.modelData.label }
+                                    ScrubValue {
+                                        objectName: "scrub_mask" + maskItem.index + "_" + strokeRow.modelData.key
+                                        x: 84
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - x
+                                        value: maskItem.modelData[strokeRow.modelData.key] ?? strokeRow.modelData.def
+                                        step: strokeRow.modelData.step
+                                        from: strokeRow.modelData.from
+                                        to: strokeRow.modelData.to
+                                        factor: strokeRow.modelData.factor
+                                        decimals: strokeRow.modelData.factor === 100 ? 0 : 1
+                                        suffix: strokeRow.modelData.suffix
+                                        onStarted: panel.controller.beginEdit("Edit Mask")
+                                        onMoved: next => panel.controller.setVectorMask(maskItem.index,
+                                                                                         strokeRow.modelData.key, next)
+                                        onFinished: panel.controller.endEdit()
+                                    }
+                                }
+                            }
                         }
                     }
                 }

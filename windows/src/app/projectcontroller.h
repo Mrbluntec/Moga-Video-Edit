@@ -258,6 +258,8 @@ public:
     // settings: folder (url), name, format (mp4 mov mkv wav m4a flac), alpha (mov), resolution, range,
     // quality ("high" or "web"), audio, overwrite.
     Q_INVOKABLE bool exportWith(const QVariantMap &settings);
+    // Writes the titles as SubRip (.srt) to `url`; false (with a status message) when there are none.
+    Q_INVOKABLE bool exportCaptions(const QUrl &url, bool useRange = false);
     Q_INVOKABLE QString exportPath(const QVariantMap &settings) const; // "" when the name is unusable
     Q_INVOKABLE bool fileExists(const QString &path) const;
     Q_INVOKABLE QUrl defaultExportFolder() const;

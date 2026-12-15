@@ -17,7 +17,4 @@ QJsonObject make(const QString &shape);
 // Rebuilds the path from the shape and its measures (a no-op for "freeform").
 void regenerate(QJsonObject &mask);
 
-// True when the mask uses something this port does not draw (strokes, paint styles).
-bool hasUndrawn(const QJsonObject &mask);
-
 } // namespace moga::vmask

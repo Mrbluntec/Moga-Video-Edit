@@ -566,6 +566,39 @@ private slots:
         QCOMPARE(clip(s, id)->raw.value("vectorMasks").toArray().size(), 1);
     }
 
+    void vectorMaskStrokes()
+    {
+        EditSession s;
+        const QString id = s.addSolid(0, {}, 4, v(s, 0));
+        QCOMPARE(s.addVectorMask(id, "rectangle"), 0);
+        const auto mask = [&] { return clip(s, id)->raw.value("vectorMasks").toArray().at(0).toObject(); };
+        QVERIFY(s.setVectorMask(id, 0, "strokeWidth", 12));
+        QVERIFY(s.setVectorMask(id, 0, "trimEnd", 60));
+        QVERIFY(s.setVectorMask(id, 0, "trimEnd", 250)); // clamped
+        QCOMPARE(mask().value("trimEnd").toDouble(), 100.0);
+        QVERIFY(s.setVectorMask(id, 0, "trimStart", 20));
+        QVERIFY(s.setVectorMask(id, 0, "dashLength", 8));
+        QVERIFY(s.setVectorMask(id, 0, "taperEndLength", 40));
+        QVERIFY(s.setVectorMask(id, 0, "brushHardness", 60));
+        QVERIFY(s.setVectorMask(id, 0, "strokeCap", "square"));
+        QVERIFY(!s.setVectorMask(id, 0, "strokeCap", "pointy"));
+        QVERIFY(s.setVectorMask(id, 0, "paintStyle", "onOriginal"));
+        QVERIFY(!s.setVectorMask(id, 0, "paintStyle", "wild"));
+        QVERIFY(!s.setVectorMask(id, 0, "strokeColor", "not a colour"));
+        QVERIFY(s.setVectorMask(id, 0, "strokeColor", "#ff0000"));
+        QCOMPARE(mask().value("strokeColor").toObject().value("r").toDouble(), 1.0);
+        QCOMPARE(mask().value("strokeColor").toObject().value("g").toDouble(), 0.0);
+        QCOMPARE(mask().value("strokeWidth").toDouble(), 12.0);
+        QCOMPARE(mask().value("paintStyle").toString(), QString("onOriginal"));
+        QVERIFY(s.setVectorMask(id, 0, "strokeOpacity", 0.5));
+        QVERIFY(s.setVectorMask(id, 0, "strokeColor", QString()));
+        QVERIFY(!mask().contains("strokeColor"));
+        QVERIFY(s.undo());
+        QVERIFY(s.undo());
+        QVERIFY(mask().contains("strokeColor"));
+        QCOMPARE(mask().value("strokeOpacity").toDouble(), 1.0);
+    }
+
     void keyframeAuthoring()
     {
         EditSession s;

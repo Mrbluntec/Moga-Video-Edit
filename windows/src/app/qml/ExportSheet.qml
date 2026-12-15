@@ -20,30 +20,43 @@ Dialog {
     readonly property bool marked: compInfo.hasIn || compInfo.hasOut
     readonly property bool validRange: marked && compInfo.rangeEnd > compInfo.rangeStart
     readonly property bool useRange: validRange && scope.currentIndex === 1
+    // `silent`: no sound track; `sequence`: a folder of PNGs; `lossless`: no bit rate to choose.
     readonly property var formats: [
-        { text: "MP4 (H.264 + AAC)", format: "mp4", video: true, alpha: false },
-        { text: "MOV (ProRes 422 HQ + PCM)", format: "mov", video: true, alpha: false },
-        { text: "MOV (ProRes 4444 + Alpha)", format: "mov", video: true, alpha: true },
-        { text: "MKV (H.264 + AAC)", format: "mkv", video: true, alpha: false },
-        { text: "WAV (audio only)", format: "wav", video: false, alpha: false },
-        { text: "M4A (AAC audio only)", format: "m4a", video: false, alpha: false },
-        { text: "FLAC (audio only)", format: "flac", video: false, alpha: false }
+        { text: "MP4 (H.264 + AAC)", format: "mp4", codec: "", video: true, alpha: false },
+        { text: "MOV (ProRes 422 HQ + PCM)", format: "mov", codec: "", video: true, alpha: false, lossless: true },
+        { text: "MOV (ProRes 4444 + Alpha)", format: "mov", codec: "", video: true, alpha: true, lossless: true },
+        { text: "MKV (H.264 + AAC)", format: "mkv", codec: "", video: true, alpha: false },
+        { text: "MKV (FFV1 lossless + PCM)", format: "mkv", codec: "ffv1", video: true, alpha: false, lossless: true },
+        { text: "MKV (FFV1 lossless + Alpha)", format: "mkv", codec: "ffv1", video: true, alpha: true, lossless: true },
+        { text: "WebM (VP9 + Opus)", format: "webm", codec: "vp9", video: true, alpha: false },
+        { text: "WebM (VP9 + Alpha)", format: "webm", codec: "vp9", video: true, alpha: true },
+        { text: "GIF (animated, 256 colors)", format: "gif", codec: "", video: true, alpha: false, silent: true },
+        { text: "APNG (animated PNG + Alpha)", format: "apng", codec: "", video: true, alpha: true, silent: true },
+        { text: "PNG sequence (folder)", format: "png_sequence", codec: "", video: true, alpha: false, silent: true, sequence: true, lossless: true },
+        { text: "PNG sequence + Alpha (folder)", format: "png_sequence", codec: "", video: true, alpha: true, silent: true, sequence: true, lossless: true },
+        { text: "WAV (audio only)", format: "wav", codec: "", video: false, alpha: false },
+        { text: "M4A (AAC audio only)", format: "m4a", codec: "", video: false, alpha: false },
+        { text: "FLAC (audio only)", format: "flac", codec: "", video: false, alpha: false }
     ]
     readonly property var kind: formats[format.currentIndex]
     readonly property bool prores: kind.format === "mov"
     readonly property bool alpha: kind.alpha
-    readonly property bool h264: kind.video && !prores
+    readonly property bool silent: kind.silent === true
+    readonly property bool h264: kind.video && !kind.lossless && !silent // has a bit rate to choose
+    readonly property bool hasSound: !silent && (!kind.video || audio.checked)
+    readonly property real loudness: [0, -14, -16, -23][lufs.currentIndex]
     readonly property int resolution: [0, 2160, 1440, 1080, 720][size.currentIndex]
     property url folder
     readonly property var settings: ({
         folder: folder, name: nameField.text, format: kind.format, alpha: kind.alpha,
         resolution: resolution, range: useRange, quality: quality.currentIndex === 1 ? "web" : "high",
-        audio: kind.video ? audio.checked : true, overwrite: false
+        audio: kind.video ? audio.checked : true, overwrite: false, codec: kind.codec,
+        loudness: hasSound ? loudness : 0, captions: kind.video && captionsBox.checked
     })
     // Where the file will go, "" while the name or folder cannot be used.
     function pathFor(request) {
         let name = request.name.trim()
-        const ext = "." + request.format
+        const ext = request.format === "png_sequence" ? "" : "." + request.format
         if (name.toLowerCase().endsWith(ext))
             name = name.slice(0, name.length - ext.length)
         const folder = request.folder.toString()
@@ -64,11 +77,12 @@ Dialog {
         const pixels = output.width * output.height * compInfo.fps
         let bits = 0
         if (kind.video)
-            bits = prores ? pixels * (alpha ? 5.2 : 3.5)
+            bits = kind.sequence ? pixels * 6 : kind.codec === "ffv1" ? pixels * 8 : silent ? pixels * 2
+                 : prores ? pixels * (alpha ? 5.2 : 3.5)
                  : Math.min(quality.currentIndex === 1 ? 4e7 : 8e7, Math.max(quality.currentIndex === 1 ? 5e5 : 1e6,
                                                                               pixels * (quality.currentIndex === 1 ? 0.07 : 0.14)))
-        if (!kind.video || audio.checked)
-            bits += ["mp4", "mkv", "m4a"].includes(kind.format) ? 192000 : kind.format === "flac" ? 900000 : 1536000
+        if (hasSound)
+            bits += ["mp4", "mkv", "m4a", "webm"].includes(kind.format) && kind.codec !== "ffv1" ? 192000 : kind.format === "flac" ? 900000 : 1536000
         return bits * seconds / 8
     }
     function megabytes(bytes) {
@@ -128,7 +142,7 @@ Dialog {
                         anchors.right: parent.right
                         anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "." + sheet.kind.format
+                        text: sheet.kind.sequence ? "" : "." + sheet.kind.format
                         color: Theme.faint
                         font.pixelSize: 12
                     }
@@ -207,7 +221,7 @@ Dialog {
                 }
             }
             Row {
-                visible: sheet.kind.video
+                visible: sheet.kind.video && !sheet.silent
                 spacing: 8
                 Label { text: "Audio" }
                 CheckBox {
@@ -223,6 +237,45 @@ Dialog {
                         verticalAlignment: Text.AlignVCenter
                     }
                 }
+            }
+            Row {
+                visible: sheet.hasSound
+                spacing: 8
+                Label { text: "Loudness" }
+                MogaCombo {
+                    id: lufs
+                    objectName: "exportLoudness"
+                    implicitWidth: 192
+                    implicitHeight: 28
+                    model: ["Keep levels", "-14 LUFS (YouTube, social)", "-16 LUFS (podcast)", "-23 LUFS (EBU R128 broadcast)"]
+                }
+            }
+            Row {
+                visible: sheet.kind.video
+                spacing: 8
+                Label { text: "Captions" }
+                CheckBox {
+                    id: captionsBox
+                    objectName: "exportCaptions"
+                    checked: false
+                    text: "Also write titles as .srt"
+                    focusPolicy: Qt.NoFocus
+                    contentItem: Text {
+                        leftPadding: 24
+                        text: captionsBox.text
+                        color: Theme.text
+                        font.pixelSize: 11
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Theme.faint
+                font.pixelSize: 10
+                text: "Not available in this build: HEVC, ProRes 422/LT/Proxy, DNxHR, AV1, CineForm, QuickTime Animation, MP3 and EXR "
+                    + "(they need encoders that are GPL or non-free and are not part of the bundled FFmpeg)."
             }
         }
         Rectangle { width: 1; height: parent.height; color: Theme.hairline }

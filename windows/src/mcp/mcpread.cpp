@@ -215,21 +215,32 @@ void registerRead(Registry &r, Context &ctx)
     });
 
     r.sync.insert("list_export_formats", [](const QJsonObject &) -> QJsonValue {
-        const auto fmt = [](const char *name, const char *ext, bool video, bool alpha, QJsonArray codecs) {
-            return QJsonObject{{"name", name}, {"extension", ext}, {"is_video", video}, {"is_sequence", false},
-                               {"is_audio_only", !video}, {"supports_alpha", alpha}, {"codecs", codecs}};
+        // Only what the bundled LGPL FFmpeg can encode. Loudness normalisation (EBU R128 / BS.1770 measurement, then a
+        // gain held under -1 dBFS) applies to every format that carries sound.
+        const auto fmt = [](const char *name, const char *ext, bool video, bool alpha, QJsonArray codecs, bool sequence = false,
+                            bool sound = true) {
+            return QJsonObject{{"name", name}, {"extension", ext}, {"is_video", video}, {"is_sequence", sequence},
+                               {"is_audio_only", !video}, {"supports_alpha", alpha}, {"supports_loudness", sound},
+                               {"supports_captions", video}, {"codecs", codecs}};
         };
-        const auto codec = [](const char *n, bool alpha) { return QJsonObject{{"name", n}, {"supports_alpha", alpha}, {"uses_quality", true}}; };
+        const auto codec = [](const char *n, bool alpha, bool quality = true) {
+            return QJsonObject{{"name", n}, {"supports_alpha", alpha}, {"uses_quality", quality}};
+        };
         QJsonArray formats{fmt("mp4", "mp4", true, false, {codec("h264", false)}),
-                           fmt("mov", "mov", true, true, {codec("prores4444", true)}),
-                           fmt("mkv", "mkv", true, false, {codec("h264", false)}),
+                           fmt("mov", "mov", true, true, {codec("prores4444", true, false), codec("prores422hq", false, false)}),
+                           fmt("mkv", "mkv", true, true, {codec("h264", false), codec("ffv1", true, false)}),
+                           fmt("webm", "webm", true, true, {codec("vp9", true)}),
+                           fmt("gif", "gif", true, false, {}, false, false),
+                           fmt("apng", "apng", true, true, {}, false, false),
+                           fmt("png_sequence", "png", true, true, {}, true, false),
                            fmt("wav", "wav", false, false, {}),
                            fmt("m4a", "m4a", false, false, {}),
                            fmt("flac", "flac", false, false, {})};
         return QJsonObject{{"formats", formats},
                            {"unsupported_on_windows",
-                            QJsonArray{"webm", "gif", "apng", "png_sequence", "exr_sequence", "mp3", "fcpxml", "hevc", "hevc_alpha",
-                                       "prores422", "dnxhr", "qtrle", "cineform", "utvideo", "ffv1", "vp9", "av1"}}};
+                            QJsonArray{"exr_sequence", "mp3", "fcpxml", "hevc", "hevc_alpha", "prores4444xq",
+                                       "prores422", "prores422lt", "prores422proxy", "dnxhr_hqx", "dnxhr_hq", "dnxhr_sq", "qtrle",
+                                       "cineform", "utvideo", "av1"}}};
     });
 
     r.sync.insert("list_compositions", [x](const QJsonObject &) -> QJsonValue {

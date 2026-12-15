@@ -1,6 +1,8 @@
 #include "exporter.h"
 
+#include "captions.h"
 #include "ffutil.h"
+#include "loudness.h"
 #include "mixer.h"
 #include "renderer.h"
 
@@ -30,12 +32,19 @@ using OutputPtr = std::unique_ptr<AVFormatContext, OutputDeleter>;
 
 struct TemporaryFile {
     QString path;
+    bool folder = false;
     ~TemporaryFile()
     {
-        if (!path.isEmpty())
+        if (path.isEmpty())
+            return;
+        if (folder)
+            QDir(path).removeRecursively();
+        else
             QFile::remove(path);
     }
 };
+
+enum class Kind { H264, ProRes, FFV1, VP9, GIF, APNG, PNG };
 
 struct Settings {
     QString comp;
@@ -47,13 +56,15 @@ struct Settings {
     AVCodecID sound; // AV_CODEC_ID_NONE: no audio stream
     bool video;
     bool alpha;
-    bool prores;
+    Kind kind;
+    float gain; // linear, applied to the mixed sound
 };
 
 enum class Result { Done, Cancelled, Failed, EncoderFailed };
 
 // Sends a frame (null to flush) and writes every packet that comes out.
-int encode(AVCodecContext *codec, const AVFrame *frame, AVStream *stream, AVFormatContext *output, AVPacket *packet)
+int encode(AVCodecContext *codec, const AVFrame *frame, AVStream *stream, AVFormatContext *output, AVPacket *packet,
+           bool video = false)
 {
     int rc = avcodec_send_frame(codec, frame);
     if (rc < 0)
@@ -65,6 +76,8 @@ int encode(AVCodecContext *codec, const AVFrame *frame, AVStream *stream, AVForm
         if (rc < 0)
             return rc;
         packet->stream_index = stream->index;
+        if (video && packet->duration <= 0)
+            packet->duration = 1; // one frame: GIF and APNG need it for the last delay
         av_packet_rescale_ts(packet, codec->time_base, stream->time_base);
         rc = av_interleaved_write_frame(output, packet);
         if (rc < 0)
@@ -77,10 +90,17 @@ ff::CodecPtr openVideoEncoder(const char *name, const Settings &s, bool globalHe
     const AVCodec *codec = avcodec_find_encoder_by_name(name);
     if (!codec)
         return nullptr;
-    const AVPixelFormat prores = s.alpha ? AV_PIX_FMT_YUVA444P10LE : AV_PIX_FMT_YUV422P10LE;
-    const AVPixelFormat formats[] = {s.prores ? prores : AV_PIX_FMT_YUV420P, AV_PIX_FMT_NV12};
-    for (int i = 0; i < (s.prores ? 1 : 2); ++i) {
-        const AVPixelFormat format = formats[i];
+    std::vector<AVPixelFormat> formats;
+    switch (s.kind) {
+    case Kind::ProRes: formats = {s.alpha ? AV_PIX_FMT_YUVA444P10LE : AV_PIX_FMT_YUV422P10LE}; break;
+    case Kind::FFV1: formats = {s.alpha ? AV_PIX_FMT_BGRA : AV_PIX_FMT_BGR0}; break;
+    case Kind::VP9: formats = {s.alpha ? AV_PIX_FMT_YUVA420P : AV_PIX_FMT_YUV420P}; break;
+    case Kind::GIF: formats = {AV_PIX_FMT_RGB8}; break; // fixed 3-3-2 palette, dithered by swscale
+    case Kind::APNG:
+    case Kind::PNG: formats = {s.alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24}; break;
+    default: formats = {AV_PIX_FMT_YUV420P, AV_PIX_FMT_NV12}; break;
+    }
+    for (const AVPixelFormat format : formats) {
         ff::CodecPtr context(avcodec_alloc_context3(codec));
         if (!context)
             return nullptr;
@@ -90,17 +110,32 @@ ff::CodecPtr openVideoEncoder(const char *name, const Settings &s, bool globalHe
         context->framerate = s.rate;
         context->time_base = av_inv_q(s.rate);
         context->gop_size = std::max(1, int(std::lround(av_q2d(s.rate) * 2)));
-        context->color_primaries = AVCOL_PRI_BT709;
-        context->color_trc = AVCOL_TRC_BT709;
-        context->colorspace = AVCOL_SPC_BT709;
-        context->color_range = AVCOL_RANGE_MPEG;
-        if (s.prores) {
+        const bool yuv = s.kind == Kind::H264 || s.kind == Kind::ProRes || s.kind == Kind::VP9;
+        if (yuv) {
+            context->color_primaries = AVCOL_PRI_BT709;
+            context->color_trc = AVCOL_TRC_BT709;
+            context->colorspace = AVCOL_SPC_BT709;
+            context->color_range = AVCOL_RANGE_MPEG;
+        }
+        if (s.kind == Kind::ProRes) {
             context->profile = s.alpha ? 4 : 3; // 4444 or HQ
             if (s.alpha && (av_opt_set_int(context->priv_data, "profile", 4, 0) < 0
                             || av_opt_set_int(context->priv_data, "alpha_bits", 16, 0) < 0))
                 return nullptr;
-        } else {
+        } else if (s.kind == Kind::H264 || s.kind == Kind::VP9) {
             context->bit_rate = s.bitrate;
+        }
+        if (s.kind == Kind::VP9) {
+            av_opt_set(context->priv_data, "deadline", "good", 0);
+            av_opt_set_int(context->priv_data, "cpu-used", 4, 0);
+            av_opt_set_int(context->priv_data, "row-mt", 1, 0);
+            if (s.alpha)
+                av_opt_set_int(context->priv_data, "auto-alt-ref", 0, 0); // required with an alpha plane
+        }
+        if (s.kind == Kind::FFV1) {
+            context->gop_size = 1;
+            av_opt_set_int(context->priv_data, "level", 3, 0);
+            av_opt_set_int(context->priv_data, "slicecrc", 1, 0);
         }
         if (globalHeader)
             context->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
@@ -125,6 +160,8 @@ ff::CodecPtr openAudioEncoder(AVCodecID id, bool globalHeader)
     context->time_base = av_make_q(1, AudioMixer::kSampleRate);
     if (planarFloat)
         context->bit_rate = 192000;
+    else if (id == AV_CODEC_ID_OPUS)
+        context->bit_rate = 160000;
     if (globalHeader)
         context->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     if (avcodec_open2(context.get(), codec, nullptr) < 0)
@@ -178,12 +215,16 @@ Result writeMovie(const Project &project, const Settings &s, const char *encoder
         audioStream->time_base = audio->time_base;
     }
 
-    rc = avio_open(&output->pb, file.constData(), AVIO_FLAG_WRITE);
-    if (rc < 0)
-        return fail(QStringLiteral("Cannot write to the destination folder"), rc);
+    if (!(output->oformat->flags & AVFMT_NOFILE)) {
+        rc = avio_open(&output->pb, file.constData(), AVIO_FLAG_WRITE);
+        if (rc < 0)
+            return fail(QStringLiteral("Cannot write to the destination folder"), rc);
+    }
     AVDictionary *muxer = nullptr;
     if (qstrcmp(s.muxer, "mp4") == 0 || qstrcmp(s.muxer, "ipod") == 0)
         av_dict_set(&muxer, "movflags", "+faststart", 0);
+    if (s.kind == Kind::APNG)
+        av_dict_set(&muxer, "plays", "0", 0); // loop forever
     rc = avformat_write_header(output.get(), &muxer);
     av_dict_free(&muxer);
     if (rc < 0)
@@ -195,12 +236,23 @@ Result writeMovie(const Project &project, const Settings &s, const char *encoder
     if (!picture || !sound || !composed || !packet)
         return fail(QStringLiteral("Out of memory"), 0);
     if (video) {
-        sws.reset(sws_getContext(s.width, s.height, AV_PIX_FMT_BGRA, s.width, s.height, video->pix_fmt,
-                                 SWS_BILINEAR | SWS_ACCURATE_RND, nullptr, nullptr, nullptr));
+        sws.reset(sws_alloc_context());
         if (!sws)
             return fail(QStringLiteral("Out of memory"), 0);
-        sws_setColorspaceDetails(sws.get(), sws_getCoefficients(SWS_CS_DEFAULT), 1,
-                                 sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
+        av_opt_set_int(sws.get(), "srcw", s.width, 0);
+        av_opt_set_int(sws.get(), "srch", s.height, 0);
+        av_opt_set_int(sws.get(), "src_format", AV_PIX_FMT_BGRA, 0);
+        av_opt_set_int(sws.get(), "dstw", s.width, 0);
+        av_opt_set_int(sws.get(), "dsth", s.height, 0);
+        av_opt_set_int(sws.get(), "dst_format", video->pix_fmt, 0);
+        av_opt_set_int(sws.get(), "sws_flags", SWS_BILINEAR | SWS_ACCURATE_RND, 0);
+        if (video->pix_fmt == AV_PIX_FMT_RGB8)
+            av_opt_set(sws.get(), "sws_dither", "ed", 0); // error diffusion over the fixed palette
+        if (sws_init_context(sws.get(), nullptr, nullptr) < 0)
+            return fail(QStringLiteral("Cannot convert the picture format"), 0);
+        if (s.kind == Kind::H264 || s.kind == Kind::ProRes || s.kind == Kind::VP9)
+            sws_setColorspaceDetails(sws.get(), sws_getCoefficients(SWS_CS_DEFAULT), 1,
+                                     sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
         picture->format = video->pix_fmt;
         picture->width = s.width;
         picture->height = s.height;
@@ -231,6 +283,9 @@ Result writeMovie(const Project &project, const Settings &s, const char *encoder
         while (written < until) {
             const int count = int(std::min<int64_t>(samples, totalSamples - written));
             mixer.mix(project, s.comp, s.start + double(written) / AudioMixer::kSampleRate, count, mixed.data());
+            if (s.gain != 1.f)
+                for (int i = 0; i < count * 2; ++i)
+                    mixed[size_t(i)] *= s.gain;
             if (const int r = av_frame_make_writable(sound.get()); r < 0)
                 return r;
             sound->nb_samples = count;
@@ -274,7 +329,7 @@ Result writeMovie(const Project &project, const Settings &s, const char *encoder
                           picture->data, picture->linesize) != s.height)
                 return fail(QStringLiteral("Incomplete video color conversion"), 0);
             picture->pts = n;
-            rc = encode(video.get(), picture.get(), videoStream, output.get(), packet.get());
+            rc = encode(video.get(), picture.get(), videoStream, output.get(), packet.get(), true);
             if (rc < 0)
                 // A broken encoder shows in the first frames; later errors (a full disk) are final.
                 return fail(QStringLiteral("Video encoding failed"), rc,
@@ -287,7 +342,7 @@ Result writeMovie(const Project &project, const Settings &s, const char *encoder
         }
     }
     if (video) {
-        rc = encode(video.get(), nullptr, videoStream, output.get(), packet.get());
+        rc = encode(video.get(), nullptr, videoStream, output.get(), packet.get(), true);
         if (rc < 0)
             return fail(QStringLiteral("Video encoding failed"), rc,
                         s.frames < 30 ? Result::EncoderFailed : Result::Failed);
@@ -295,7 +350,7 @@ Result writeMovie(const Project &project, const Settings &s, const char *encoder
     rc = audio ? encode(audio.get(), nullptr, audioStream, output.get(), packet.get()) : 0;
     if (rc >= 0)
         rc = av_write_trailer(output.get());
-    if (rc >= 0)
+    if (rc >= 0 && output->pb)
         rc = avio_closep(&output->pb);
     if (rc < 0)
         return fail(QStringLiteral("Cannot finish the file"), rc);
@@ -333,7 +388,7 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
         return fail(QStringLiteral("The composition does not exist"));
     const Composition comp = project.view(compId);
     const QFileInfo destination(options.path);
-    if (destination.isDir())
+    if (destination.isDir() && !options.sequence)
         return fail(QStringLiteral("The destination is a folder"));
     const QString canonical = destination.canonicalFilePath();
     if (!canonical.isEmpty())
@@ -346,22 +401,46 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
     s.width = (options.width > 0 ? options.width : comp.width) & ~1;
     s.height = (options.height > 0 ? options.height : comp.height) & ~1;
     const double fps = options.fps > 0 ? options.fps : comp.fps;
-    const QString suffix = destination.suffix().toLower();
-    s.video = suffix != QLatin1String("wav") && suffix != QLatin1String("m4a") && suffix != QLatin1String("flac");
-    s.prores = suffix == QLatin1String("mov");
+    const QString suffix = options.sequence ? QStringLiteral("png") : destination.suffix().toLower();
+    const bool audioOnly = !options.sequence && (suffix == QLatin1String("wav") || suffix == QLatin1String("m4a")
+                                                 || suffix == QLatin1String("flac"));
+    s.video = !audioOnly;
     s.alpha = options.alpha;
-    if (s.alpha && !s.prores)
-        return fail(QStringLiteral("Alpha requires a ProRes 4444 MOV destination"));
-    s.muxer = s.prores                          ? "mov"
-              : suffix == QLatin1String("mkv")  ? "matroska"
-              : suffix == QLatin1String("wav")  ? "wav"
-              : suffix == QLatin1String("m4a")  ? "ipod"
-              : suffix == QLatin1String("flac") ? "flac"
-                                                : "mp4";
-    s.sound = !options.audio && s.video ? AV_CODEC_ID_NONE
-              : s.prores || suffix == QLatin1String("wav") ? AV_CODEC_ID_PCM_S16LE
+    s.gain = 1.f;
+    const QString codec = options.codec.toLower();
+    const bool mkv = suffix == QLatin1String("mkv");
+    if (!codec.isEmpty() && codec != QLatin1String("h264") && codec != QLatin1String("ffv1") && codec != QLatin1String("vp9"))
+        return fail(QStringLiteral("The %1 codec is not available: only H.264, ProRes, FFV1, VP9, GIF, APNG and PNG are.").arg(codec));
+    if ((codec == QLatin1String("ffv1") && !mkv) || (codec == QLatin1String("vp9") && suffix != QLatin1String("webm"))
+        || (codec == QLatin1String("h264") && suffix != QLatin1String("mp4") && !mkv))
+        return fail(QStringLiteral("The %1 codec does not fit a .%2 file.").arg(codec, suffix));
+    s.kind = options.sequence                    ? Kind::PNG
+             : suffix == QLatin1String("mov")    ? Kind::ProRes
+             : mkv && codec == QLatin1String("ffv1") ? Kind::FFV1
+             : suffix == QLatin1String("webm")   ? Kind::VP9
+             : suffix == QLatin1String("gif")    ? Kind::GIF
+             : suffix == QLatin1String("apng")   ? Kind::APNG
+                                                 : Kind::H264;
+    if (s.alpha && (!s.video || s.kind == Kind::H264 || s.kind == Kind::GIF))
+        return fail(QStringLiteral("Alpha needs ProRes 4444 (MOV), FFV1 (MKV), VP9 (WebM), APNG or a PNG sequence."));
+    s.muxer = options.sequence                     ? "image2"
+              : s.kind == Kind::ProRes             ? "mov"
+              : mkv                                ? "matroska"
+              : s.kind == Kind::VP9                ? "webm"
+              : s.kind == Kind::GIF                ? "gif"
+              : s.kind == Kind::APNG               ? "apng"
+              : suffix == QLatin1String("wav")     ? "wav"
+              : suffix == QLatin1String("m4a")     ? "ipod"
+              : suffix == QLatin1String("flac")    ? "flac"
+                                                   : "mp4";
+    const bool silent = options.sequence || s.kind == Kind::GIF || s.kind == Kind::APNG;
+    s.sound = silent || (!options.audio && s.video) ? AV_CODEC_ID_NONE
+              : s.kind == Kind::ProRes || s.kind == Kind::FFV1 || suffix == QLatin1String("wav") ? AV_CODEC_ID_PCM_S16LE
+              : s.kind == Kind::VP9 ? AV_CODEC_ID_OPUS
               : suffix == QLatin1String("flac") ? AV_CODEC_ID_FLAC
                                                 : AV_CODEC_ID_AAC;
+    if (options.loudness != 0 && !(options.loudness >= -70 && options.loudness <= -5))
+        return fail(QStringLiteral("The loudness target must be between -70 and -5 LUFS."));
     const double whole = comp.duration();
     if (!std::isfinite(options.start) || !std::isfinite(options.end))
         return fail(QStringLiteral("Invalid export range"));
@@ -378,15 +457,37 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
         ? options.videoBitrate
         : int(std::clamp(double(s.width) * s.height * fps * 0.14, 1.0e6, 80.0e6));
     TemporaryFile temporary;
-    temporary.path = destination.absoluteDir().filePath(
-        QStringLiteral(".moga-export-%1.%2")
-            .arg(QRandomGenerator::global()->generate64(), 16, 16, QLatin1Char('0'))
-            .arg(suffix.isEmpty() ? QStringLiteral("mp4") : suffix));
+    const QString hidden = QStringLiteral(".moga-export-%1")
+                               .arg(QRandomGenerator::global()->generate64(), 16, 16, QLatin1Char('0'));
+    QString outFile; // what the muxer is given
+    if (options.sequence) {
+        if (!QDir().mkpath(destination.absolutePath()))
+            return fail(QStringLiteral("Cannot create the destination folder"));
+        temporary.path = destination.absoluteDir().filePath(hidden);
+        temporary.folder = true;
+        if (!QDir().mkdir(temporary.path))
+            return fail(QStringLiteral("Cannot write to the destination folder"));
+        // image2 reads '%' as a pattern: a literal one in the name must be doubled.
+        QString name = destination.fileName();
+        name.replace(QLatin1Char('%'), QStringLiteral("%%"));
+        outFile = QDir(temporary.path).filePath(name + QStringLiteral("_%05d.png"));
+    } else {
+        temporary.path = destination.absoluteDir().filePath(hidden + QLatin1Char('.') + (suffix.isEmpty() ? QStringLiteral("mp4") : suffix));
+        outFile = temporary.path;
+    }
 
     static const char *const h264[] = {"h264_videotoolbox", "h264_nvenc", "h264_mf", "libx264", "mpeg4"};
     static const char *const prores[] = {"prores_ks", "prores"};
-    const char *const *encoders = s.prores ? prores : h264;
-    size_t count = s.alpha ? 1 : (s.prores ? std::size(prores) : std::size(h264));
+    static const char *const ffv1[] = {"ffv1"};
+    static const char *const vp9[] = {"libvpx-vp9"};
+    static const char *const gif[] = {"gif"};
+    static const char *const apng[] = {"apng"};
+    static const char *const png[] = {"png"};
+    const char *const *encoders = s.kind == Kind::ProRes ? prores : s.kind == Kind::FFV1 ? ffv1 : s.kind == Kind::VP9 ? vp9
+                                : s.kind == Kind::GIF ? gif : s.kind == Kind::APNG ? apng : s.kind == Kind::PNG ? png : h264;
+    size_t count = s.kind == Kind::ProRes ? (s.alpha ? 1 : std::size(prores))
+                 : s.kind == Kind::FFV1 || s.kind == Kind::VP9 || s.kind == Kind::GIF || s.kind == Kind::APNG || s.kind == Kind::PNG
+                       ? 1 : std::size(h264);
 
     // An encoder can be built in yet unusable on this machine: move on to the next one.
     // The caller sees progress that never goes back, also across a retry.
@@ -397,15 +498,50 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
             reached = std::max(reached, value);
             return progress(reached);
         };
+    // Loudness: measure the whole mix first (the first tenth of the progress), then export with the gain.
+    double base = 0;
+    if (options.loudness < 0 && s.sound != AV_CODEC_ID_NONE) {
+        base = 0.1;
+        const int64_t total = std::llround(double(s.frames) / av_q2d(s.rate) * AudioMixer::kSampleRate);
+        AudioMixer mixer;
+        LoudnessMeter meter;
+        std::vector<float> block(size_t(4800) * 2);
+        for (int64_t at = 0; at < total;) {
+            if (report && !report(0.1 * double(at) / double(std::max<int64_t>(1, total))))
+                return fail(QStringLiteral("Export cancelled"));
+            const int n = int(std::min<int64_t>(4800, total - at));
+            mixer.mix(project, s.comp, s.start + double(at) / AudioMixer::kSampleRate, n, block.data());
+            meter.push(block.data(), n);
+            at += n;
+        }
+        const double measured = meter.integrated();
+        double gainDB = 0;
+        bool limited = false;
+        if (std::isfinite(measured)) {
+            gainDB = options.loudness - measured;
+            const double ceiling = std::pow(10.0, -1.0 / 20.0); // -1 dBFS, a stand-in for -1 dBTP
+            if (meter.samplePeak() > 0 && std::pow(10.0, gainDB / 20.0) * meter.samplePeak() > ceiling) {
+                gainDB = 20 * std::log10(ceiling / meter.samplePeak());
+                limited = true;
+            }
+            s.gain = float(std::pow(10.0, gainDB / 20.0));
+        }
+        if (options.report)
+            *options.report = {measured, gainDB, std::isfinite(measured) ? measured + gainDB : measured, limited};
+    }
+    const std::function<bool(double)> scaled = report ? std::function<bool(double)>([&](double v) {
+        return report(base + (1 - base) * v);
+    }) : nullptr;
+
     Result result = Result::EncoderFailed;
     if (!s.video) {
-        result = writeMovie(project, s, nullptr, temporary.path, report, error);
+        result = writeMovie(project, s, nullptr, outFile, scaled, error);
         count = 0;
     }
     for (size_t i = 0; i < count && result == Result::EncoderFailed; ++i) {
         if (!avcodec_find_encoder_by_name(encoders[i]))
             continue;
-        result = writeMovie(project, s, encoders[i], temporary.path, report, error);
+        result = writeMovie(project, s, encoders[i], outFile, scaled, error);
     }
     if (result != Result::Done) {
         if (error && error->isEmpty())
@@ -414,10 +550,38 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
     }
 
     std::error_code code;
+    if (options.sequence) {
+        // Replace only an earlier sequence of the same name; anything else in the folder is not ours.
+        const QDir old(destination.absoluteFilePath());
+        if (old.exists()) {
+            const QString prefix = destination.fileName() + QLatin1Char('_');
+            for (const QFileInfo &f : old.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden)) {
+                const QString n = f.fileName();
+                // Only <name>_<digits>.png, the files an earlier export of this sequence wrote.
+                const QStringView number = n.size() > prefix.size() + 4
+                    ? QStringView(n).mid(prefix.size(), n.size() - prefix.size() - 4) : QStringView();
+                const bool digits = !number.isEmpty()
+                    && std::all_of(number.begin(), number.end(), [](QChar c) { return c.isDigit(); });
+                if (!f.isFile() || !n.startsWith(prefix) || !n.endsWith(QLatin1String(".png")) || !digits)
+                    return fail(QStringLiteral("The destination folder already has other files in it"));
+            }
+            QDir(old).removeRecursively();
+        }
+    }
     std::filesystem::rename(nativePath(temporary.path), nativePath(destination.absoluteFilePath()), code);
     if (code)
         return fail(QStringLiteral("Cannot replace the destination: %1").arg(QString::fromStdString(code.message())));
     temporary.path.clear();
+    if (options.captions) {
+        const QString srt = options.sequence ? destination.absoluteFilePath() + QStringLiteral(".srt")
+                                             : destination.absoluteDir().filePath(destination.completeBaseName() + QStringLiteral(".srt"));
+        if (QString::compare(srt, destination.absoluteFilePath(), Qt::CaseInsensitive) == 0)
+            return fail(QStringLiteral("The file was exported but its captions would overwrite it: name it other than .srt"));
+        QString why;
+        if (!captionsSrt(project, compId, s.start, s.start + duration).isEmpty()
+            && !exportCaptions(project, compId, srt, s.start, s.start + duration, &why))
+            return fail(QStringLiteral("The file was exported but its captions were not: %1").arg(why));
+    }
     if (error)
         error->clear();
     return true;

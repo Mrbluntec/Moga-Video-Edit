@@ -988,7 +988,11 @@
     },
     "loudness": {
      "type": "number",
-     "description": "Target loudness in LUFS: -14 for YouTube and social, -16 for podcasts, -23 for broadcast. Peaks are limited to −1 dBTP, as Premiere does; the result says the loudness reached. Leave out to keep the levels."
+     "description": "Target integrated loudness in LUFS (-70 to -5): -14 for YouTube and social, -16 for podcasts, -23 for broadcast. Measured as EBU R128 / BS.1770, then one gain is applied; it is held back so samples stay under -1 dBFS, and the app's status says the loudness reached. Not for gif, apng or png_sequence (no sound). Leave out to keep the levels."
+    },
+    "captions": {
+     "type": "boolean",
+     "description": "Also write the project's titles as a .srt file beside the export (same name; only when there are titles)."
     },
     "range_only": {
      "type": "boolean",

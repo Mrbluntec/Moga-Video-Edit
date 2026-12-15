@@ -1,4 +1,6 @@
 #include "projectcontroller.h"
+
+#include "captions.h"
 #include "adjustments.h"
 #include "looks.h"
 #include "fxcatalog.h"
@@ -1876,11 +1878,11 @@ QString ProjectController::exportPath(const QVariantMap &settings) const
     const QUrl folder = settings.value("folder").toUrl();
     QString name = settings.value("name").toString().trimmed();
     const QString format = settings.value("format").toString();
-    static const QStringList formats{"mp4", "mov", "mkv", "wav", "m4a", "flac"};
+    static const QStringList formats{"mp4", "mov", "mkv", "webm", "gif", "apng", "png_sequence", "wav", "m4a", "flac"};
     if (!folder.isLocalFile() || !formats.contains(format))
         return {};
-    const QString suffix = QStringLiteral(".") + format;
-    if (name.endsWith(suffix, Qt::CaseInsensitive))
+    const QString suffix = format == QLatin1String("png_sequence") ? QString() : QStringLiteral(".") + format; // a folder
+    if (!suffix.isEmpty() && name.endsWith(suffix, Qt::CaseInsensitive))
         name.chop(suffix.size());
     const QString forbidden = QStringLiteral("<>:\"/\\|?*");
     if (name.isEmpty() || name.endsWith(QLatin1Char('.')) || std::any_of(name.cbegin(), name.cend(), [&](QChar c) {
@@ -1896,6 +1898,33 @@ QUrl ProjectController::defaultExportFolder() const
 {
     return hasPath() ? folderUrl()
                      : QUrl::fromLocalFile(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
+}
+
+bool ProjectController::exportCaptions(const QUrl &url, bool useRange)
+{
+    if (!url.isLocalFile())
+        return false;
+    m_session.commitGesture();
+    double start = 0, end = 0;
+    if (useRange) {
+        const auto range = markedRange(m_session.project(), m_view.duration());
+        if (!range.valid()) {
+            setStatus(QStringLiteral("Set Out after In before exporting."), true);
+            return false;
+        }
+        start = range.start;
+        end = range.end;
+    }
+    QString path = url.toLocalFile();
+    if (!path.endsWith(QLatin1String(".srt"), Qt::CaseInsensitive))
+        path += QStringLiteral(".srt");
+    QString error;
+    if (!moga::exportCaptions(m_original ? *m_original : m_session.project(), m_session.activeCompositionId(), path, start, end, &error)) {
+        setStatus(error, true);
+        return false;
+    }
+    setStatus(QStringLiteral("Captions exported: %1").arg(QDir::toNativeSeparators(path)), false);
+    return true;
 }
 
 bool ProjectController::exportWith(const QVariantMap &settings)
@@ -1928,8 +1957,14 @@ bool ProjectController::exportWith(const QVariantMap &settings)
         options.start = range.start;
         options.end = range.end;
     }
-    options.alpha = settings.value("alpha").toBool() && settings.value("format").toString() == QLatin1String("mov");
+    options.alpha = settings.value("alpha").toBool();
     options.audio = settings.value("audio", true).toBool();
+    options.sequence = settings.value("format").toString() == QLatin1String("png_sequence");
+    options.codec = settings.value("codec").toString();
+    options.loudness = settings.value("loudness").toDouble();
+    options.captions = settings.value("captions").toBool();
+    if (options.loudness != 0)
+        options.report = std::make_shared<ExportReport>();
     const int resolution = settings.value("resolution").toInt();
     double scale = 1;
     if (resolution == -2)
@@ -1973,12 +2008,17 @@ bool ProjectController::startExport(const ExportOptions &options)
                                  },
                                  &result->error);
     });
-    connect(m_exportThread, &QThread::finished, this, [this, result, path = options.path] {
+    connect(m_exportThread, &QThread::finished, this, [this, result, path = options.path, report = options.report] {
         m_exportThread->wait();
         m_exportThread->deleteLater();
         m_exportThread = nullptr;
         if (result->ok)
-            setStatus(QStringLiteral("Exported: %1").arg(QDir::toNativeSeparators(path)), false);
+            setStatus(QStringLiteral("Exported: %1").arg(QDir::toNativeSeparators(path))
+                          + (report && std::isfinite(report->measuredLUFS)
+                                 ? QStringLiteral(" (%1 LUFS%2)").arg(report->reachedLUFS, 0, 'f', 1)
+                                       .arg(report->peakLimited ? QStringLiteral(", held back by the -1 dBFS peak ceiling") : QString())
+                                 : QString()),
+                      false);
         else if (m_cancelExport->load())
             setStatus(QStringLiteral("Export cancelled."), false);
         else

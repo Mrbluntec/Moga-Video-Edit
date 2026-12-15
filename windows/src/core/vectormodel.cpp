@@ -101,9 +101,4 @@ void regenerate(QJsonObject &mask)
         mask.insert("path", generated(mask));
 }
 
-bool hasUndrawn(const QJsonObject &mask)
-{
-    return num(mask, "strokeWidth", 0) > 0 || mask.value("paintStyle").toString("reveal").toLower() != QLatin1String("reveal");
-}
-
 } // namespace moga::vmask

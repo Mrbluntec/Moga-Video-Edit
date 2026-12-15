@@ -640,6 +640,85 @@ private slots:
         QCOMPARE(moved.pixelColor(100, 90).alpha(), 0);
     }
 
+    void vectorMaskStrokes()
+    {
+        Project p = emptyProject();
+        p.clips << solid("s", "V1", 0, 2, rgb(1, 1, 1));
+        const auto vertex = [](double x, double y) { return QJsonObject{{"x", x}, {"y", y}}; };
+        // An open horizontal line across the middle of a 320x180 frame: x 64..256 at y 90.
+        const auto line = [&](QJsonObject extra) {
+            QJsonObject m = vmask::make("freeform");
+            m["path"] = QJsonObject{{"vertices", QJsonArray{vertex(0.2, 0.5), vertex(0.8, 0.5)}}, {"closed", false}};
+            m["strokeWidth"] = 60.0; // 10 px here
+            m["strokeCap"] = "butt";
+            m["paintStyle"] = "onTransparent";
+            m["strokeColor"] = QJsonObject{{"r", 1.0}, {"g", 0.0}, {"b", 0.0}, {"a", 1.0}};
+            for (auto it = extra.begin(); it != extra.end(); ++it)
+                m[it.key()] = it.value();
+            return m;
+        };
+        FrameRenderer renderer;
+        const auto draw = [&](const QJsonObject &m) {
+            for (Clip &c : p.clips)
+                c.raw["vectorMasks"] = QJsonArray{m};
+            return renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        };
+        // Coloured stroke on transparent: only the red line remains.
+        QImage img = draw(line({}));
+        QCOMPARE(img.pixelColor(160, 90).red(), 255);
+        QCOMPARE(img.pixelColor(160, 90).green(), 0);
+        QVERIFY(img.pixelColor(160, 90).alpha() > 250);
+        QCOMPARE(img.pixelColor(160, 70).alpha(), 0);
+        QCOMPARE(img.pixelColor(40, 90).alpha(), 0);
+        // Width and opacity.
+        img = draw(line({{"strokeWidth", 120.0}}));
+        QVERIFY(img.pixelColor(160, 82).alpha() > 250);
+        img = draw(line({{"strokeOpacity", 0.5}}));
+        const int half = img.pixelColor(160, 90).alpha();
+        QVERIFY(half > 120 && half < 136);
+        // Trim end 50%: the left half only.
+        img = draw(line({{"trimEnd", 50.0}}));
+        QVERIFY(img.pixelColor(100, 90).alpha() > 250);
+        QCOMPARE(img.pixelColor(220, 90).alpha(), 0);
+        // Trim offset slides the window (open paths wrap): start 0..50 shifted by 90 degrees = 25%.
+        img = draw(line({{"trimEnd", 50.0}, {"trimOffset", 90.0}}));
+        QCOMPARE(img.pixelColor(70, 90).alpha(), 0);
+        QVERIFY(img.pixelColor(130, 90).alpha() > 250);
+        // Dashes: 10 px on, 10 px off.
+        img = draw(line({{"dashLength", 60.0}, {"dashGap", 60.0}}));
+        int on = 0, off = 0;
+        for (int x = 70; x < 250; ++x)
+            (img.pixelColor(x, 90).alpha() > 250 ? on : off) += 1;
+        QVERIFY2(on > 60 && off > 60, "dashes alternate");
+        // Taper at the end narrows it to a point; the start stays full.
+        img = draw(line({{"taperEndLength", 100.0}, {"taperEndWidth", 0.0}, {"strokeWidth", 120.0}}));
+        QVERIFY(img.pixelColor(70, 85).alpha() > 250);
+        QCOMPARE(img.pixelColor(250, 86).alpha(), 0);
+        // Hardness below 100 softens the edge into a ramp.
+        img = draw(line({{"brushHardness", 0.0}, {"strokeWidth", 240.0}}));
+        int graded = 0;
+        for (int y = 60; y < 120; ++y) {
+            const int a = img.pixelColor(160, y).alpha();
+            if (a > 10 && a < 245)
+                ++graded;
+        }
+        QVERIFY2(graded >= 4, "soft brush");
+        // A stroke without a colour of its own is part of the cut: the layer survives only under the line.
+        QJsonObject cut = line({});
+        cut.remove("strokeColor");
+        cut["paintStyle"] = "reveal";
+        img = draw(cut);
+        QVERIFY(img.pixelColor(160, 90).alpha() > 250);
+        QCOMPARE(img.pixelColor(160, 70).alpha(), 0);
+        QCOMPARE(img.pixelColor(160, 90).red(), 255);
+        QCOMPARE(img.pixelColor(160, 90).green(), 255);
+        // Nothing is reported as unsupported any more.
+        for (Clip &c : p.clips)
+            c.raw["vectorMasks"] = QJsonArray{line({})};
+        for (const QString &f : unsupportedFeatures(p))
+            QVERIFY2(!f.contains("Mask strokes"), qPrintable(f));
+    }
+
     void particleRender()
     {
         Project p = emptyProject();

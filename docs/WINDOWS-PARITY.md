@@ -21,10 +21,10 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 | 2 | Títulos, keyframes (rombos U/P/S/R/T + color + parámetros de FX) | hecho (`tst_edit`, keys de ajustes en `adjustments.h`, keys FX en `tst_fx`) |
 | 3 | Text-anim (6 presets × unidades, stagger), export por rango, marcadores, ducking, curvas de fundido, rampa | hecho: text-anim, rango, marcadores, ducking, fades, waveform en clips, **rampa de velocidad con gráfico** (`RampGraph` en `InspectorPanel`, toggle estilo Mac, 2026-12-15). **Pendientes:** proxies (0 hits) |
 | 4 | Compositor GPU | pendiente: hoy CPU/QPainter (`renderer.cpp`); sin QRhi/shaders |
-| 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`), **mattes con los 4 modos** (`matteCut`, 2026-12-15), **máscaras vectoriales Bézier**. **Pendientes:** trazos de máscara (stroke/trim/dash) |
+| 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`), **mattes con los 4 modos** (`matteCut`, 2026-12-15), **máscaras vectoriales Bézier**, **trazos de máscara** (stroke, trim, dash, taper, wave). **Pendientes:** control de Wave/Miter en el inspector y selector de color libre |
 | 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, **partículas**, parenting | hecho: 59 efectos, las 38 reveals de transición + 6 directas (la nota «13 dibujadas» era errónea), **partículas completas** (`particles.{h,cpp}`, 2026-12-15), **parenting** y **motion blur** (CPU) |
 | 7 | 3D: capas, cámara, luces, extrusión, modelos | pendiente (solo round-trip JSON; el JSON se conserva `editsession.cpp:829`) |
-| 8 | Export H.264/ProRes 4444 alfa + audio WAV/FLAC/AAC | hecho lo básico; **Pendientes:** FFV1, loudness, pitch, transcripción/SRT |
+| 8 | Export H.264/ProRes 4444 alfa + audio WAV/FLAC/AAC | hecho: H.264, ProRes 4444 alfa, **FFV1 (MKV alfa)**, **WebM VP9 alfa**, **GIF**, **APNG**, **secuencia PNG**, **loudness BS.1770 propio (±0.001 LU)**, **SRT** (File > Export Captions + sidecar). **Fuera por no estar en el FFmpeg LGPL:** HEVC, ProRes 422/XQ, DNxHR, AV1, MP3, EXR. **Pendientes:** pitch |
 | 9 | MCP (87 herramientas), tracking, análisis de medios, Magic, HDR | servidor MCP en 127.0.0.1:47920; 104 herramientas listadas, 60 reales y 44 «not supported on Windows yet» |
 
 ## Hecho el 15 de diciembre de 2026 (relevo de la sesión de Codex)
@@ -89,3 +89,7 @@ Trabajo aprobado con reservas (sin commit en `windows/` hasta esta fecha). Pendi
 6. **`tabs()`:** ya no añade « ?»; ahora va en `tabDirty()`. Confirmar en QML y MCP.
 7. **MCP idle timeout (CERRADA):** (a) el timer de inactividad se reinicia con cada byte, así que un goteo mantiene la plaza ocupada; y un socket ya respondido sin lectura queda sin timer. Reiniciar el timer en `respond()`.
 8. **Caché de huellas de proxies (CERRADA):** (b) la caché no tiene límite de entradas; acotarla (p. ej. LRU).
+9. **Secuencia PNG:** borra la carpeta de destino antigua antes del rename; apartarla primero.
+10. **Captions:** sobrescribe un `.srt` existente sin avisar.
+11. **Loudness:** el tope usa pico de muestra, no true peak.
+12. **Strokes de máscara:** `strokeWidth` sin límite en proyecto cargado hace lento el blur de dureza.

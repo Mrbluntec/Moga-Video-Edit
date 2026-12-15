@@ -678,7 +678,10 @@ struct FrameRenderer::Impl {
             return masks;
         for (qsizetype i = 0; i < masks.size(); ++i) {
             QJsonObject m = masks.at(i).toObject();
-            for (const char *key : {"feather", "expansion", "opacity", "offsetX", "offsetY"})
+            for (const char *key : {"feather", "expansion", "opacity", "offsetX", "offsetY", "strokeWidth", "strokeOpacity",
+                                    "trimStart", "trimEnd", "trimOffset", "dashLength", "dashGap", "dashOffset",
+                                    "taperStartLength", "taperEndLength", "taperStartWidth", "taperEndWidth",
+                                    "waveAmount", "waveLength", "wavePhase", "brushHardness"})
                 if (const auto v = timeline::animValue(clip, QStringLiteral("vmask.%1.%2").arg(i).arg(QLatin1String(key)), u))
                     m.insert(QLatin1String(key), *v);
             masks.replace(i, m);
@@ -1027,9 +1030,6 @@ QStringList unsupportedFeatures(const Project &project)
                 add(QStringLiteral("3D cameras and lights"));
             if (c.kind == QLatin1String("model3D"))
                 add(QStringLiteral("3D models"));
-            for (const QJsonValue &m : o.value(QLatin1String("vectorMasks")).toArray())
-                if (vmask::hasUndrawn(m.toObject()))
-                    add(QStringLiteral("Mask strokes and paint styles"));
             if (const QJsonObject l3d = o.value(QLatin1String("layer3D")).toObject();
                 l3d.value("is3D").toBool() && (l3d.value("posZ").toDouble() != 0 || l3d.value("rotX").toDouble() != 0
                                                 || l3d.value("rotY").toDouble() != 0))

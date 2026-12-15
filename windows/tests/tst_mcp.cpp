@@ -239,7 +239,15 @@ private slots:
     {
         QVERIFY(call("new_project", {}).value("ok").toBool());
         QVERIFY(call("add_title", {{"text", "Out"}, {"start", 0}, {"duration", 0.5}}).value("ok").toBool());
-        QVERIFY(errorOf("export", {{"format", "gif"}}).contains("not supported on Windows yet"));
+        QVERIFY(errorOf("export", {{"format", "exr_sequence"}}).contains("not supported on Windows yet"));
+        QVERIFY(errorOf("export", {{"format", "mp4"}, {"alpha", true}}).contains("alpha"));
+        QVERIFY(errorOf("export", {{"format", "gif"}, {"loudness", -16}}).contains("loudness"));
+        QVERIFY(errorOf("export", {{"format", "mkv"}, {"codec", "vp9"}}).contains("not supported"));
+        QStringList formatNames;
+        for (const QJsonValue &f : call("list_export_formats", {}).value("formats").toArray())
+            formatNames << f.toObject().value("name").toString();
+        for (const char *n : {"webm", "gif", "apng", "png_sequence"})
+            QVERIFY(formatNames.contains(QLatin1String(n)));
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         // the default folder is the person's; use a name that cannot clash and remove the file after
@@ -253,6 +261,23 @@ private slots:
         QVERIFY(errorOf("export", {{"name", name}}).contains("already exists"));
         QVERIFY(call("export_status", {}).value("last").toObject().value("ok").toBool());
         QFile::remove(path);
+
+        // The new formats, loudness and the captions file go through the same route.
+        const QString name2 = name + QStringLiteral("-b");
+        const QJsonObject webm = call("export", {{"name", name2}, {"format", "webm"}, {"alpha", true}, {"height", 180},
+                                                 {"loudness", -16}, {"captions", true}, {"wait", true}}, &isError);
+        QVERIFY2(!isError, qPrintable(webm.value("text").toString()));
+        const QString webmPath = webm.value("path").toString();
+        QVERIFY(webmPath.endsWith(".webm") && QFileInfo(webmPath).size() > 500);
+        const QString srt = QFileInfo(webmPath).dir().filePath(name2 + ".srt");
+        QVERIFY(QFileInfo::exists(srt));
+        QFile::remove(webmPath);
+        QFile::remove(srt);
+        const QString name3 = name + QStringLiteral("-c");
+        const QJsonObject seq = call("export", {{"name", name3}, {"format", "png_sequence"}, {"height", 90}, {"wait", true}}, &isError);
+        QVERIFY2(!isError, qPrintable(seq.value("text").toString()));
+        QVERIFY(QDir(seq.value("path").toString()).entryList({"*.png"}).size() >= 1);
+        QDir(seq.value("path").toString()).removeRecursively();
     }
 
     void httpTransport()

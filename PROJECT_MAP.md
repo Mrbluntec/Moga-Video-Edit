@@ -108,18 +108,18 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint Windows · cierre del 15-12-2026 (reanudar aquí)
 
-**Estado:** `windows/` (C++20 · Qt 6.10.3 · FFmpeg) compila y pasa `ctest` **13/13** con selftest. Sin commit hasta la aprobación de Opus; el commit y el push a `origin/moga` los hace Haiku tras esa aprobación (solo `windows`, `docs/WINDOWS-PARITY.md` y `PROJECT_MAP.md`; nunca `upstream`).
+**Estado:** `windows/` (C++20 · Qt 6.10.3 · FFmpeg) compila y pasa `ctest` **13/13** con selftest. Cambios aprobados por Opus con reservas y subidos en un commit a `origin/moga` (`feat(windows): vector mask strokes, FFV1/WebM/GIF/APNG/PNG-sequence export, loudness normalization, SRT captions`; ver `git log`). Nunca `upstream`.
 
-**Lo nuevo de hoy:** parenting y motion blur (CPU) hechos; máscaras vectoriales Bézier hechas (faltan trazos stroke/trim/dash); proxies, Settings/About/Shortcuts, pestañas con punto, In/Out y 7 workspaces; servidor MCP en 127.0.0.1:47920 con 104 herramientas listadas, 60 reales y 44 «not supported on Windows yet».
+**Lo nuevo de hoy:** parenting y motion blur (CPU) hechos; máscaras vectoriales Bézier y trazos de máscara hechos (faltan control Wave/Miter en inspector); proxies, Settings/About/Shortcuts, pestañas con punto, In/Out y 7 workspaces; servidor MCP en 127.0.0.1:47920 con 104 herramientas listadas, 60 reales y 44 «not supported on Windows yet».
 
 **Talleres:**
 - `C:\Users\migue\moga-win-build-relevo` — el nuestro: `release-test.bat` (build + ctest) y `selftest-bat.bat`. El selftest necesita la ruta con espacios `F:\antigravity\Moga Video Edit\windows\tests\data`.
 - `C:\Users\migue\moga-win-build` — del otro agente; evitarlo.
 
 **Pendientes priorizados:**
-1. Reservas de Opus (6) en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md#reservas-de-opus-2026-12-15): timeouts y tope de conexiones MCP, gesto del Inspector, `save_project_as`, caché de SHA1 de proxies, `quint16` en motion blur, `tabDirty()`.
+1. Reservas de Opus abiertas en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md#reservas-de-opus-2026-12-15): gesto del Inspector (2), `quint16` en motion blur (5), `tabDirty()` (6), y nuevas 9 (secuencia PNG borra carpeta antes del rename), 10 (captions sobrescribe `.srt`), 11 (loudness usa pico de muestra, no true peak), 12 (`strokeWidth` sin límite).
 2. Fase 4: compositor GPU (QRhi/shaders).
 3. Fase 7: 3D.
-4. Fase 8: FFV1, loudness, pitch, SRT.
+4. Fase 9: tracking, Magic, análisis de medios.
 5. MCP: 44 herramientas «not supported on Windows yet».
-6. Trazos de máscara (stroke/trim/dash).
+6. Máscaras: control de Wave/Miter en inspector y selector de color libre. Fase 8: pitch.

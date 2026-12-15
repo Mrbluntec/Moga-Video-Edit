@@ -185,6 +185,16 @@ ApplicationWindow {
         }
     }
     FileDialog {
+        id: captionsFile
+        objectName: "captionsFile"
+        title: "Export Captions"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "srt"
+        currentFolder: window.controller.folderUrl
+        nameFilters: ["SubRip captions (*.srt)"]
+        onAccepted: window.controller.exportCaptions(selectedFile, false)
+    }
+    FileDialog {
         id: exportFile
         title: "Export As"
         fileMode: FileDialog.SaveFile
@@ -424,6 +434,11 @@ ApplicationWindow {
                 keys: "Ctrl+E"
                 enabled: window.controller.composition.duration > 0 && !window.controller.exporting
                 onTriggered: window.openExport()
+            }
+            MogaMenuItem {
+                text: "Export Captions…"
+                enabled: window.controller.composition.duration > 0
+                onTriggered: captionsFile.open()
             }
             MogaSeparator {}
             MogaMenuItem { text: "Make Proxies for All Media"; enabled: !window.controller.proxiesBusy; onTriggered: window.controller.makeProxies([]) }

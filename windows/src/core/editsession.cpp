@@ -2418,13 +2418,41 @@ bool EditSession::setVectorMask(const QString &clipId, int index, const QString 
             shapeChanged = true;
         } else if (field == QLatin1String("inverted") || field == QLatin1String("fillEnabled")) {
             mask.insert(field, value.toBool());
+        } else if (field == QLatin1String("strokeCap") || field == QLatin1String("strokeJoin")
+                   || field == QLatin1String("paintStyle")) {
+            const QString v = value.toString();
+            const QStringList allowed = field == QLatin1String("strokeCap") ? QStringList{"butt", "round", "square"}
+                                      : field == QLatin1String("strokeJoin") ? QStringList{"miter", "round", "bevel"}
+                                      : QStringList{"reveal", "onOriginal", "onTransparent"};
+            if (!allowed.contains(v))
+                return false;
+            mask.insert(field, v);
+        } else if (field == QLatin1String("strokeColor")) {
+            if (value.isNull() || (value.metaType().id() == QMetaType::QString && value.toString().isEmpty())) {
+                mask.remove(field); // back to the clip's own cut
+            } else {
+                const QString hex = value.toString();
+                bool ok = hex.size() == 7 && hex.startsWith('#');
+                const uint rgb = ok ? hex.mid(1).toUInt(&ok, 16) : 0;
+                if (!ok)
+                    return false;
+                mask.insert(field, QJsonObject{{"r", ((rgb >> 16) & 255) / 255.0}, {"g", ((rgb >> 8) & 255) / 255.0},
+                                               {"b", (rgb & 255) / 255.0}, {"a", 1.0}});
+            }
         } else {
             struct Range { const char *name; double lo, hi; bool geometry; };
             static const Range ranges[] = {
                 {"x", -1, 2, true}, {"y", -1, 2, true}, {"width", 0.01, 4, true}, {"height", 0.01, 4, true},
                 {"corner", 0, 1, true}, {"points", 3, 24, true}, {"inner", 0.05, 1, true},
                 {"feather", 0, 1000, false}, {"expansion", -500, 500, false}, {"opacity", 0, 1, false},
-                {"offsetX", -2, 2, false}, {"offsetY", -2, 2, false}};
+                {"offsetX", -2, 2, false}, {"offsetY", -2, 2, false},
+                {"strokeWidth", 0, 500, false}, {"strokeOpacity", 0, 1, false}, {"miterLimit", 1, 20, false},
+                {"dashLength", 0, 1000, false}, {"dashGap", 0, 1000, false}, {"dashOffset", -2000, 2000, false},
+                {"trimStart", 0, 100, false}, {"trimEnd", 0, 100, false}, {"trimOffset", -3600, 3600, false},
+                {"taperStartLength", 0, 100, false}, {"taperEndLength", 0, 100, false},
+                {"taperStartWidth", 0, 100, false}, {"taperEndWidth", 0, 100, false},
+                {"waveAmount", 0, 100, false}, {"waveLength", 4, 1000, false}, {"wavePhase", -3600, 3600, false},
+                {"brushHardness", 0, 100, false}};
             const Range *range = nullptr;
             for (const Range &r : ranges)
                 if (field == QLatin1String(r.name))

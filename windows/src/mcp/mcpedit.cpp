@@ -1108,13 +1108,31 @@ void registerEdit(Registry &r, Context &ctx)
             format = QStringLiteral("mp4");
         else if (format == QLatin1String("audio"))
             format = QStringLiteral("wav");
-        if (!QStringList{"mp4", "mov", "mkv", "wav", "m4a", "flac"}.contains(format))
+        if (!QStringList{"mp4", "mov", "mkv", "webm", "gif", "apng", "png_sequence", "wav", "m4a", "flac"}.contains(format))
             throw ToolError{QStringLiteral("not supported on Windows yet: the %1 format (see list_export_formats)").arg(format)};
+        QString codecName;
         if (const auto codec = optString(a, "codec")) {
-            const bool prores = codec->startsWith(QLatin1String("prores"));
-            if ((format == QLatin1String("mov") && !prores) || (format != QLatin1String("mov") && *codec != QLatin1String("h264")))
-                throw ToolError{QStringLiteral("not supported on Windows yet: codec %1 in %2 (mp4/mkv use h264, mov uses ProRes)").arg(*codec, format)};
+            // mov is ProRes 4444 (alpha) or 422 HQ; mp4 H.264; mkv H.264 or FFV1; webm VP9. The rest has no codec choice.
+            const QStringList allowed = format == QLatin1String("mov")  ? QStringList{"prores4444", "prores422hq"}
+                                        : format == QLatin1String("mkv") ? QStringList{"h264", "ffv1"}
+                                        : format == QLatin1String("webm") ? QStringList{"vp9"}
+                                        : format == QLatin1String("mp4") ? QStringList{"h264"} : QStringList{};
+            if (!allowed.contains(*codec))
+                throw ToolError{QStringLiteral("not supported on Windows yet: codec %1 in %2 (see list_export_formats)").arg(*codec, format)};
+            if (*codec == QLatin1String("ffv1") || *codec == QLatin1String("vp9") || *codec == QLatin1String("h264"))
+                codecName = *codec;
+            else if (*codec == QLatin1String("prores422hq") && a.value("alpha").toBool())
+                throw ToolError{QStringLiteral("prores422hq has no alpha: use prores4444")};
         }
+        if (a.value("alpha").toBool()
+            && !QStringList{"mov", "mkv", "webm", "apng", "png_sequence"}.contains(format))
+            throw ToolError{QStringLiteral("alpha isn't available in %1: use mov (ProRes 4444), mkv (ffv1), webm, apng or png_sequence").arg(format)};
+        if (a.value("alpha").toBool() && format == QLatin1String("mkv") && codecName != QLatin1String("ffv1"))
+            throw ToolError{QStringLiteral("alpha in mkv needs codec ffv1")};
+        if (a.value("alpha").toBool() && format == QLatin1String("webm"))
+            codecName = QStringLiteral("vp9");
+        if (const auto lufs = optNumber(a, "loudness", -70, -5); lufs && !QStringList{"mp4", "mov", "mkv", "webm", "wav", "m4a", "flac"}.contains(format))
+            throw ToolError{QStringLiteral("loudness needs a format with sound (not %1)").arg(format)};
         if (optString(a, "shape").value_or(QStringLiteral("original")) != QLatin1String("original"))
             throw ToolError{QStringLiteral("not supported on Windows yet: reframing to vertical, square or portrait")};
         QString name = optString(a, "name").value_or(QString());
@@ -1125,7 +1143,10 @@ void registerEdit(Registry &r, Context &ctx)
         QVariantMap settings{{"folder", x->c.defaultExportFolder()}, {"name", name}, {"format", format},
                              {"alpha", a.value("alpha").toBool()}, {"range", a.value("range_only").toBool()},
                              {"quality", optString(a, "quality").value_or(QStringLiteral("high"))},
-                             {"audio", optBool(a, "include_audio").value_or(true)}, {"overwrite", false}};
+                             {"audio", optBool(a, "include_audio").value_or(true)}, {"overwrite", false},
+                             {"codec", codecName}, {"captions", a.value("captions").toBool()}};
+        if (const auto lufs = optNumber(a, "loudness", -70, -5))
+            settings.insert("loudness", *lufs);
         if (const auto h = optNumber(a, "height", 16, 16384))
             settings.insert("resolution", int(*h));
         const QString path = x->c.exportPath(settings);
@@ -1139,7 +1160,7 @@ void registerEdit(Registry &r, Context &ctx)
         x->lastExport.has = false;
         QJsonObject started{{"started", true}, {"path", path}};
         QJsonArray notApplied;
-        for (const char *k : {"loudness", "reframe_x", "reframe_y"})
+        for (const char *k : {"reframe_x", "reframe_y"})
             if (a.contains(QLatin1String(k)))
                 notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(QLatin1String(k)));
         if (!notApplied.isEmpty())
