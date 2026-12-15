@@ -1102,6 +1102,12 @@ double shownValue(const Clip &c, const QString &track, double atTime)
         return c.raw.value("grade").toObject().value(adjust::tracks().value(track)).toDouble() / adjust::scale(track);
     if (c.kind == QLatin1String("text") && (track == QLatin1String("x") || track == QLatin1String("y")))
         return 0;
+    if (track == QLatin1String("posZ") || track == QLatin1String("rotX") || track == QLatin1String("rotY"))
+        return c.raw.value("layer3D").toObject().value(track).toDouble();
+    if (track.startsWith("cam."))
+        return c.raw.value("camera3D").toObject().value(track.mid(4)).toDouble(track == "cam.fov" ? 50 : 0);
+    if (track.startsWith("light."))
+        return c.raw.value("light3D").toObject().value(track.mid(6)).toDouble(track == "light.intensity" ? 1 : 0);
     for (ClipProperty property : {ClipProperty::X, ClipProperty::Y, ClipProperty::Scale, ClipProperty::Rotation,
                                   ClipProperty::Opacity})
         if (track == QLatin1String(animName(property)))
@@ -2315,6 +2321,332 @@ bool EditSession::set3D(const QString &clipId, bool on)
     });
 }
 
+namespace {
+
+const QStringList kLayer3DNumbers{"posZ", "rotX", "rotY", "rotZ", "anchorZ"};
+const QStringList kAnimated3D{"posZ", "rotX", "rotY"};
+
+// Stores `value` in `object[field]`, or as a key of `track` when that track is animated. False: nothing changed.
+bool putNumber(Clip &c, QJsonObject &object, const QString &field, const QString &track, double value,
+               std::optional<double> atTime)
+{
+    const QByteArray name = track.toUtf8();
+    QJsonArray keys = animKeys(c, name.constData());
+    if (keys.isEmpty()) {
+        if (object.contains(field) && object.value(field).toDouble() == value)
+            return false;
+        object.insert(field, value);
+        return true;
+    }
+    if (atTime) {
+        const double local = std::clamp(*atTime - c.start, 0.0, c.duration);
+        const qsizetype at = keyIndex(keys, local);
+        if (at >= 0) {
+            QJsonObject k = keys.at(at).toObject();
+            if (k.value("v").toDouble() == value)
+                return false;
+            k.insert("v", value);
+            keys.replace(at, k);
+        } else {
+            insertKey(keys, keyframe(local, value));
+        }
+    } else {
+        if (keys.size() > 1)
+            return false;
+        QJsonObject k = keys.at(0).toObject();
+        if (k.value("v").toDouble() == value)
+            return false;
+        k.insert("v", value);
+        keys.replace(0, k);
+    }
+    setAnimKeys(c, name.constData(), keys);
+    return true;
+}
+
+QJsonObject rgbaFromHex(const QString &hex)
+{
+    QString h = hex.trimmed();
+    if (h.startsWith('#'))
+        h.remove(0, 1);
+    bool ok = false;
+    const uint v = h.size() == 6 ? h.toUInt(&ok, 16) : 0;
+    if (!ok)
+        return QJsonObject{{"r", 1.0}, {"g", 1.0}, {"b", 1.0}, {"a", 1.0}};
+    return QJsonObject{{"r", ((v >> 16) & 255) / 255.0}, {"g", ((v >> 8) & 255) / 255.0}, {"b", (v & 255) / 255.0}, {"a", 1.0}};
+}
+
+// The vertical field of view of a lens (36 mm sensor, 1920x1080 frame), as the Mac derives it.
+double fovFromLens(double mm)
+{
+    const double zoom = std::max(1.0, 1920.0 * (std::max(5.0, mm) / 36.0));
+    return 2.0 * std::atan(540.0 / zoom) * 180.0 / 3.14159265358979323846;
+}
+
+bool rigClip(const Clip &c, const char *kind) { return c.kind == QLatin1String(kind); }
+
+} // namespace
+
+double EditSession::layer3DValue(const QString &clipId, const QString &field, double atTime) const
+{
+    const Clip *c = findClip(m_document.project, clipId);
+    if (!c || !kLayer3DNumbers.contains(field))
+        return 0;
+    if (kAnimated3D.contains(field))
+        return shownValue(*c, field, atTime);
+    return c->raw.value("layer3D").toObject().value(field).toDouble();
+}
+
+bool EditSession::setLayer3D(const QString &clipId, const QString &field, const QVariant &value, std::optional<double> atTime)
+{
+    const bool number = kLayer3DNumbers.contains(field);
+    if (!number && field != QLatin1String("acceptsLights") && field != QLatin1String("castsShadows"))
+        return false;
+    bool ok = false;
+    const double v = number ? value.toDouble(&ok) : 0;
+    if (number && (!ok || !std::isfinite(v) || std::abs(v) > 1.0e6))
+        return false;
+    if (atTime && !validTime(*atTime))
+        return false;
+    return edit(QStringLiteral("3D Layer"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.kind == kAudio || c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+            return false;
+        QJsonObject object = c.raw.value("layer3D").toObject();
+        bool changed = !object.value("is3D").toBool();
+        object.insert("is3D", true);
+        if (number) {
+            changed |= putNumber(c, object, field, kAnimated3D.contains(field) ? field : QString(), v, atTime);
+        } else {
+            changed |= object.value(field).toBool(true) != value.toBool() || !object.contains(field);
+            object.insert(field, value.toBool());
+        }
+        if (!changed)
+            return false;
+        c.raw.insert("layer3D", object);
+        return true;
+    });
+}
+
+QStringList EditSession::addImportedClips(const QList<Clip> &clips, double start, const QString &undoName)
+{
+    QStringList ids;
+    if (clips.isEmpty() || clips.size() > 500 || !validTime(start))
+        return ids;
+    edit(undoName, false, [&](Project &p) {
+        for (Clip clip : clips) {
+            if (clip.duration <= 0 || !validTime(clip.start))
+                continue;
+            clip.id = newId();
+            clip.start = std::max(0.0, clip.start + start);
+            clip.trackId = addTrackTo(p, kVideo);
+            ids << clip.id;
+            p.clips.append(clip);
+        }
+        return !ids.isEmpty();
+    });
+    return ids;
+}
+
+QString EditSession::addCameraLayer(double start, double duration, double lensMm, bool twoNode)
+{
+    if (!validTime(start) || !validTime(duration) || duration <= 0 || !std::isfinite(lensMm))
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Camera"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("camera"), {}, std::max(0.0, snapFrame(p, start)),
+                             std::max(1 / p.fps, snapFrame(p, duration)));
+        clip.raw.remove("color");
+        clip.raw.remove("text");
+        clip.raw.insert("camera3D", QJsonObject{{"enabled", true}, {"twoNode", twoNode},
+                                                {"fov", fovFromLens(std::clamp(lensMm, 5.0, 1000.0))},
+                                                {"posX", 0.0}, {"posY", 0.0}, {"posZ", -1000.0}});
+        id = clip.id;
+        return placeGenerated(p, clip, {});
+    });
+    return done ? id : QString();
+}
+
+QString EditSession::addLightLayer(double start, double duration, const QString &kind, const QString &colorHex,
+                                   double intensityPercent, bool castsShadows)
+{
+    if (!validTime(start) || !validTime(duration) || duration <= 0 || !std::isfinite(intensityPercent)
+        || !QStringList{"point", "spot", "directional", "ambient"}.contains(kind))
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Light"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("light"), {}, std::max(0.0, snapFrame(p, start)),
+                             std::max(1 / p.fps, snapFrame(p, duration)));
+        clip.raw.remove("color");
+        clip.raw.remove("text");
+        QJsonObject light{{"enabled", true}, {"kind", kind}, {"color", rgbaFromHex(colorHex.isEmpty() ? QStringLiteral("#FFFFFF") : colorHex)},
+                          {"intensity", std::clamp(intensityPercent, 0.0, 500.0) / 100}};
+        if (kind == QLatin1String("spot")) {
+            light.insert("coneAngle", 55.0);
+            light.insert("targetX", 0.0);
+            light.insert("targetY", 0.0);
+            light.insert("targetZ", 0.0);
+        }
+        if (castsShadows)
+            light.insert("castsShadows", true);
+        clip.raw.insert("light3D", light);
+        id = clip.id;
+        return placeGenerated(p, clip, {});
+    });
+    return done ? id : QString();
+}
+
+QString EditSession::addNull3D(double start, double duration)
+{
+    if (!validTime(start) || !validTime(duration) || duration <= 0)
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Null 3D"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("solid"), {}, std::max(0.0, snapFrame(p, start)),
+                             std::max(1 / p.fps, snapFrame(p, duration)));
+        clip.raw.insert("color", colorJson({0, 0, 0, 0}));
+        clip.raw.insert("layer3D", QJsonObject{{"is3D", true}});
+        id = clip.id;
+        return placeGenerated(p, clip, {});
+    });
+    return done ? id : QString();
+}
+
+QJsonObject EditSession::cameraData(const QString &clipId) const
+{
+    if (clipId.isEmpty())
+        return m_document.project.raw.value("camera3D").toObject();
+    const Clip *c = findClip(m_document.project, clipId);
+    return c && rigClip(*c, "camera") ? c->raw.value("camera3D").toObject() : QJsonObject();
+}
+
+QJsonObject EditSession::lightData(const QString &clipId) const
+{
+    if (clipId.isEmpty())
+        return m_document.project.raw.value("light3D").toObject();
+    const Clip *c = findClip(m_document.project, clipId);
+    return c && rigClip(*c, "light") ? c->raw.value("light3D").toObject() : QJsonObject();
+}
+
+bool EditSession::setCamera(const QString &clipId, const QString &fieldName, const QVariant &value, std::optional<double> atTime)
+{
+    static const QStringList numbers{"posX", "posY", "posZ", "poiX", "poiY", "poiZ", "rotX", "rotY", "rotZ", "fov",
+                                     "dofFocus", "dofAperture", "dofBlur"};
+    static const QStringList bools{"enabled", "twoNode", "autoFocusPOI", "dofEnabled"};
+    QString field = fieldName;
+    QVariant val = value;
+    if (field == QLatin1String("lensMm")) {
+        bool ok = false;
+        const double mm = value.toDouble(&ok);
+        if (!ok || !std::isfinite(mm))
+            return false;
+        field = QStringLiteral("fov");
+        val = fovFromLens(std::clamp(mm, 5.0, 1000.0));
+    }
+    const bool number = numbers.contains(field);
+    if (!number && !bools.contains(field))
+        return false;
+    bool ok = false;
+    double v = number ? val.toDouble(&ok) : 0;
+    if (number && (!ok || !std::isfinite(v) || std::abs(v) > 1.0e7))
+        return false;
+    if (field == QLatin1String("fov"))
+        v = std::clamp(v, 5.0, 160.0);
+    if (atTime && !validTime(*atTime))
+        return false;
+    return edit(QStringLiteral("Camera"), false, [&](Project &p) {
+        if (clipId.isEmpty()) {
+            QJsonObject object = p.raw.value("camera3D").toObject();
+            const QJsonObject before = object;
+            object.insert(field, number ? QJsonValue(v) : QJsonValue(val.toBool()));
+            if (object == before)
+                return false;
+            p.raw.insert("camera3D", object);
+            return true;
+        }
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId) || !rigClip(p.clips[i], "camera"))
+            return false;
+        Clip &c = p.clips[i];
+        QJsonObject object = c.raw.value("camera3D").toObject();
+        const QJsonObject before = object;
+        bool changed = false;
+        if (number)
+            changed = putNumber(c, object, field, field == "fov" || field.startsWith("pos") || field.startsWith("poi") || field.startsWith("rot")
+                                                       ? QStringLiteral("cam.") + field : QString(), v, atTime);
+        else if (!object.contains(field) || object.value(field).toBool() != val.toBool()) {
+            object.insert(field, val.toBool());
+            changed = true;
+        }
+        if (!changed)
+            return false;
+        if (object != before)
+            c.raw.insert("camera3D", object);
+        return true;
+    });
+}
+
+bool EditSession::setLight(const QString &clipId, const QString &field, const QVariant &value, std::optional<double> atTime)
+{
+    static const QStringList numbers{"posX", "posY", "posZ", "targetX", "targetY", "targetZ", "intensity", "ambient", "specular",
+                                     "shininess", "coneAngle", "coneFeather", "falloffRadius", "falloffDistance", "shadowDarkness"};
+    static const QStringList bools{"enabled", "castsShadows"};
+    const bool number = numbers.contains(field);
+    QJsonValue stored;
+    bool ok = false;
+    if (number) {
+        double v = value.toDouble(&ok);
+        if (!ok || !std::isfinite(v) || std::abs(v) > 1.0e7)
+            return false;
+        if (field == QLatin1String("intensity"))
+            v = std::clamp(v, 0.0, 5.0); // stored 0..5 (the tools take percent)
+        stored = v;
+    } else if (bools.contains(field)) {
+        stored = value.toBool();
+    } else if (field == QLatin1String("kind")) {
+        if (!QStringList{"point", "spot", "directional", "ambient"}.contains(value.toString()))
+            return false;
+        stored = value.toString();
+    } else if (field == QLatin1String("falloff")) {
+        if (!QStringList{"none", "smooth", "inverseSquareClamped"}.contains(value.toString()))
+            return false;
+        stored = value.toString();
+    } else if (field == QLatin1String("color")) {
+        stored = rgbaFromHex(value.toString());
+    } else {
+        return false;
+    }
+    if (atTime && !validTime(*atTime))
+        return false;
+    return edit(QStringLiteral("Light"), false, [&](Project &p) {
+        if (clipId.isEmpty()) {
+            QJsonObject object = p.raw.value("light3D").toObject();
+            if (object.value(field) == stored)
+                return false;
+            object.insert(field, stored);
+            p.raw.insert("light3D", object);
+            return true;
+        }
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId) || !rigClip(p.clips[i], "light"))
+            return false;
+        Clip &c = p.clips[i];
+        QJsonObject object = c.raw.value("light3D").toObject();
+        if (number && (field.startsWith("pos") || field == QLatin1String("intensity"))) {
+            if (!putNumber(c, object, field, QStringLiteral("light.") + field, stored.toDouble(), atTime))
+                return false;
+        } else {
+            if (object.value(field) == stored)
+                return false;
+            object.insert(field, stored);
+        }
+        c.raw.insert("light3D", object);
+        return true;
+    });
+}
+
 QJsonObject EditSession::sequenceMotionBlur() const
 {
     return m_document.project.raw.value(QLatin1String("motionBlur")).toObject();
@@ -2884,8 +3216,12 @@ bool EditSession::isAnimatable(const QString &track)
     if (track.startsWith("fx.") && track.count('.')==2) return true;
     if (adjust::tracks().contains(track)) return true;
     static const QStringList tracks{QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("scale"),
-                                    QStringLiteral("rotation"), QStringLiteral("opacity")};
-    return tracks.contains(track);
+                                    QStringLiteral("rotation"), QStringLiteral("opacity"), QStringLiteral("posZ"),
+                                    QStringLiteral("rotX"), QStringLiteral("rotY")};
+    static const QStringList cameraTracks{"cam.posX", "cam.posY", "cam.posZ", "cam.poiX", "cam.poiY", "cam.poiZ",
+                                          "cam.rotX", "cam.rotY", "cam.rotZ", "cam.fov", "light.posX", "light.posY",
+                                          "light.posZ", "light.intensity"};
+    return tracks.contains(track) || cameraTracks.contains(track);
 }
 
 QJsonArray EditSession::keyframes(const QString &clipId, const QString &track) const
@@ -2910,7 +3246,10 @@ bool EditSession::editKeys(const QString &name, const QString &clipId, const QSt
         if (i < 0 || isLocked(p, p.clips[i].trackId))
             return false;
         Clip &c = p.clips[i];
-        if (c.kind == kAudio || c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+        const bool rig = track.startsWith("cam.") || track.startsWith("light.");
+        if (c.kind == kAudio || (!rig && (c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))))
+            return false;
+        if (rig && c.kind != (track.startsWith("cam.") ? QLatin1String("camera") : QLatin1String("light")))
             return false;
         if (track.startsWith("fx.") && !fx::tracks(c.raw).contains(track)) return false;
         const QByteArray key = track.toUtf8();

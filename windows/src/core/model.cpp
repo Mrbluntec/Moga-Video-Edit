@@ -57,8 +57,10 @@ Composition Project::view(const QString &compId) const
     live.audioTracks = audioTracks;
     live.clips = clips;
     live.markers = markers;
-    if (raw.value(QLatin1String("motionBlur")).isObject()) // the open composition keeps its shutter up here
-        live.raw.insert(QLatin1String("motionBlur"), raw.value(QLatin1String("motionBlur")));
+    // The open composition keeps its shutter, camera and light up here.
+    for (const char *key : {"motionBlur", "camera3D", "light3D"})
+        if (raw.value(QLatin1String(key)).isObject())
+            live.raw.insert(QLatin1String(key), raw.value(QLatin1String(key)));
     return live;
 }
 

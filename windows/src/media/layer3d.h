@@ -1,0 +1,287 @@
+#pragma once
+
+// Pure 3D layer maths for the CPU compositor. World: origin at the centre of the frame, X right,
+// Y down, Z away from the viewer, in pixels of the canvas. Euler order is After Effects' (X, then Y,
+// then Z). Rotation matrices follow Model/Transform3D.swift on the Mac (itself from Deathcore
+// Studio's core/timeline/transform3d.h).
+
+#include <QJsonObject>
+#include <QRectF>
+#include <QSizeF>
+#include <QString>
+#include <QTransform>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <optional>
+#include <vector>
+
+namespace moga::l3d {
+
+constexpr double kDeg = 3.14159265358979323846 / 180.0;
+
+struct Vec3 {
+    double x = 0, y = 0, z = 0;
+};
+inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3 operator*(Vec3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+inline double dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline double length(Vec3 a) { return std::sqrt(dot(a, a)); }
+inline Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+inline Vec3 normalized(Vec3 a)
+{
+    const double l = length(a);
+    return l > 1e-9 ? a * (1 / l) : Vec3{0, 0, 1};
+}
+
+// 4x4, column-major like GLSL: m[column * 4 + row]. M * v takes the point on the right.
+struct Mat4 {
+    std::array<double, 16> m{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    double &at(int col, int row) { return m[size_t(col * 4 + row)]; }
+    double at(int col, int row) const { return m[size_t(col * 4 + row)]; }
+};
+
+inline Mat4 operator*(const Mat4 &a, const Mat4 &b) // applies b first
+{
+    Mat4 r;
+    for (int c = 0; c < 4; ++c)
+        for (int row = 0; row < 4; ++row) {
+            double s = 0;
+            for (int k = 0; k < 4; ++k)
+                s += a.at(k, row) * b.at(c, k);
+            r.at(c, row) = s;
+        }
+    return r;
+}
+inline Mat4 translation(double x, double y, double z)
+{
+    Mat4 r;
+    r.at(3, 0) = x;
+    r.at(3, 1) = y;
+    r.at(3, 2) = z;
+    return r;
+}
+inline Mat4 scaling(double x, double y, double z)
+{
+    Mat4 r;
+    r.at(0, 0) = x;
+    r.at(1, 1) = y;
+    r.at(2, 2) = z;
+    return r;
+}
+inline Mat4 rotX(double rad)
+{
+    Mat4 r;
+    const double c = std::cos(rad), s = std::sin(rad);
+    r.at(1, 1) = c; r.at(2, 1) = -s;
+    r.at(1, 2) = s; r.at(2, 2) = c;
+    return r;
+}
+inline Mat4 rotY(double rad)
+{
+    Mat4 r;
+    const double c = std::cos(rad), s = std::sin(rad);
+    r.at(0, 0) = c; r.at(2, 0) = s;
+    r.at(0, 2) = -s; r.at(2, 2) = c;
+    return r;
+}
+inline Mat4 rotZ(double rad)
+{
+    Mat4 r;
+    const double c = std::cos(rad), s = std::sin(rad);
+    r.at(0, 0) = c; r.at(1, 0) = -s;
+    r.at(0, 1) = s; r.at(1, 1) = c;
+    return r;
+}
+// X first, then Y, then Z (After Effects' order).
+inline Mat4 euler(double rxDeg, double ryDeg, double rzDeg) { return rotZ(rzDeg * kDeg) * rotY(ryDeg * kDeg) * rotX(rxDeg * kDeg); }
+inline Vec3 point(const Mat4 &m, Vec3 p)
+{
+    return {m.at(0, 0) * p.x + m.at(1, 0) * p.y + m.at(2, 0) * p.z + m.at(3, 0),
+            m.at(0, 1) * p.x + m.at(1, 1) * p.y + m.at(2, 1) * p.z + m.at(3, 1),
+            m.at(0, 2) * p.x + m.at(1, 2) * p.y + m.at(2, 2) * p.z + m.at(3, 2)};
+}
+inline Vec3 direction(const Mat4 &m, Vec3 p) { return point(m, p) - Vec3{m.at(3, 0), m.at(3, 1), m.at(3, 2)}; }
+
+// One step of a layer's chain, in the space of its parent: position (x, y as fractions of the frame,
+// z in pixels), anchor (fractions of the frame, z in pixels), uniform scale and orientation in degrees.
+struct Local {
+    double x = 0, y = 0, z = 0;
+    double anchorX = 0, anchorY = 0, anchorZ = 0;
+    double scale = 1;
+    double rotX = 0, rotY = 0, rotZ = 0;
+};
+inline Mat4 localMatrix(const Local &l, double width, double height)
+{
+    const double ax = l.anchorX * width, ay = l.anchorY * height;
+    return translation(l.x * width + ax, l.y * height + ay, l.z + l.anchorZ)
+         * euler(l.rotX, l.rotY, l.rotZ) * scaling(l.scale, l.scale, 1)
+         * translation(-ax, -ay, -l.anchorZ);
+}
+
+// A camera: where it is and how it looks. `right`, `down` and `forward` are world directions.
+struct Camera {
+    Vec3 position;
+    Vec3 right{1, 0, 0}, down{0, 1, 0}, forward{0, 0, 1};
+    double fovY = 50; // degrees
+    bool active = false;
+};
+
+// The camera every 3D layer sees when no camera layer exists: 1 world pixel is 1 canvas pixel at z = 0.
+inline Camera defaultCamera(double height, double fovY = 50)
+{
+    Camera c;
+    c.fovY = std::clamp(fovY, 5.0, 160.0);
+    c.position = {0, 0, -(height / 2) / std::tan(c.fovY * 0.5 * kDeg)};
+    return c;
+}
+
+// From a camera3D object (keys as on the Mac: posX.., poiX.., rotX.., fov, twoNode). Two-Node aims at the
+// point of interest and then adds the orientation; One-Node only has the orientation.
+inline Camera cameraFrom(const QJsonObject &o, double height)
+{
+    Camera c;
+    c.active = true;
+    c.fovY = std::clamp(o.value("fov").toDouble(50), 5.0, 160.0);
+    c.position = {o.value("posX").toDouble(), o.value("posY").toDouble(), o.value("posZ").toDouble(-1000)};
+    Vec3 right{1, 0, 0}, down{0, 1, 0}, forward{0, 0, 1};
+    const bool twoNode = o.contains("twoNode") ? o.value("twoNode").toBool(true) : true;
+    if (twoNode) {
+        const Vec3 poi{o.value("poiX").toDouble(), o.value("poiY").toDouble(), o.value("poiZ").toDouble()};
+        const Vec3 to = poi - c.position;
+        if (length(to) > 1e-6) {
+            forward = normalized(to);
+            Vec3 r = cross(Vec3{0, 1, 0}, forward);
+            if (length(r) < 1e-6)
+                r = Vec3{1, 0, 0}; // looking straight along Y
+            right = normalized(r);
+            down = cross(forward, right);
+        }
+    }
+    // The orientation turns the camera about its own axes: B' = B * R.
+    const Mat4 r = euler(o.value("rotX").toDouble(), o.value("rotY").toDouble(), o.value("rotZ").toDouble());
+    const auto turn = [&](int col) {
+        return right * r.at(col, 0) + down * r.at(col, 1) + forward * r.at(col, 2);
+    };
+    c.right = normalized(turn(0));
+    c.down = normalized(turn(1));
+    c.forward = normalized(turn(2));
+    (void)height;
+    return c;
+}
+
+// Distance of a world point along the camera's view direction (what orders layers: larger = farther).
+inline double depthOf(const Camera &cam, Vec3 p) { return dot(p - cam.position, cam.forward); }
+
+// The 3x3 that sends a canvas pixel of the layer's own plane (its picture drawn at the unmoved place)
+// to the screen: perspective of `model` through `cam`. Null when any corner of `plane` is behind the
+// camera (nothing sensible to draw).
+inline std::optional<QTransform> projection(const Mat4 &model, const Camera &cam, QSizeF canvas, const QRectF &plane)
+{
+    const double f = (canvas.height() / 2) / std::tan(cam.fovY * 0.5 * kDeg);
+    const double hw = canvas.width() / 2, hh = canvas.height() / 2;
+    // The plane point (lx, ly) relative to the frame centre becomes world u*lx + v*ly + p.
+    const Vec3 u = direction(model, {1, 0, 0}), v = direction(model, {0, 1, 0});
+    const Vec3 p = point(model, {0, 0, 0}) - cam.position;
+    const double near = 1.0;
+    const QPointF corners[] = {plane.topLeft(), plane.topRight(), plane.bottomLeft(), plane.bottomRight()};
+    for (const QPointF &c : corners) {
+        const double lx = c.x() - hw, ly = c.y() - hh;
+        if (dot(u * lx + v * ly + p, cam.forward) < near)
+            return std::nullopt;
+    }
+    // rows of [Xn; Yn; Wn] over (lx, ly, 1)
+    const double wx = dot(u, cam.forward), wy = dot(v, cam.forward), w0 = dot(p, cam.forward);
+    const double xx = f * dot(u, cam.right) + hw * wx, xy = f * dot(v, cam.right) + hw * wy, x0 = f * dot(p, cam.right) + hw * w0;
+    const double yx = f * dot(u, cam.down) + hh * wx, yy = f * dot(v, cam.down) + hh * wy, y0 = f * dot(p, cam.down) + hh * w0;
+    // Pixel (px, py) = (lx + hw, ly + hh): fold that shift into the last column.
+    const double X0 = x0 - xx * hw - xy * hh, Y0 = y0 - yx * hw - yy * hh, W0 = w0 - wx * hw - wy * hh;
+    // Normalised so that a layer that is not turned or moved in depth is a plain 2D transform (m33 = 1).
+    return QTransform(xx / W0, yx / W0, wx / W0, xy / W0, yy / W0, wy / W0, X0 / W0, Y0 / W0, 1.0);
+}
+
+// ---- Lights -----------------------------------------------------------------------------------------
+
+struct Light {
+    QString kind = QStringLiteral("point"); // point, spot, directional, ambient
+    Vec3 position{400, -400, -800}, target;
+    double r = 1, g = 1, b = 1;
+    double intensity = 1, ambient = 0.35, specular = 0.25, shininess = 32;
+    double cone = 60, feather = 50;
+    QString falloff = QStringLiteral("none");
+    double falloffRadius = 500, falloffDistance = 1000;
+};
+
+struct Shading {
+    double dr = 1, dg = 1, db = 1; // diffuse multiplier per channel
+    double sr = 0, sg = 0, sb = 0; // specular, added (premultiplied by alpha)
+};
+
+// What `lights` do to a flat layer with the world matrix `model`, seen from `eye`. Diffuse is Lambert
+// per layer (one normal), specular Blinn-Phong; the layer is lit from both sides.
+inline Shading shade(const std::vector<Light> &lights, const Mat4 &model, Vec3 eye)
+{
+    Shading out;
+    if (lights.empty())
+        return out;
+    Vec3 n = normalized(cross(direction(model, {1, 0, 0}), direction(model, {0, 1, 0})));
+    const Vec3 p = point(model, {0, 0, 0});
+    Vec3 view = normalized(eye - p);
+    if (dot(n, view) < 0)
+        n = n * -1;
+    double dr = 0, dg = 0, db = 0, sr = 0, sg = 0, sb = 0;
+    for (const Light &l : lights) {
+        const double inten = std::max(0.0, l.intensity);
+        const double amb = std::clamp(l.ambient, 0.0, 1.0);
+        if (l.kind == QLatin1String("ambient")) {
+            dr += l.r * inten; dg += l.g * inten; db += l.b * inten;
+            continue;
+        }
+        dr += l.r * amb * 0.5; dg += l.g * amb * 0.5; db += l.b * amb * 0.5;
+        Vec3 to = l.kind == QLatin1String("directional") ? l.position - l.target : l.position - p;
+        const double dist = length(to);
+        to = normalized(to);
+        double atten = 1;
+        if (l.kind != QLatin1String("directional") && l.falloff != QLatin1String("none") && dist > l.falloffRadius) {
+            const double x = (dist - l.falloffRadius) / std::max(1.0, l.falloffDistance);
+            if (l.falloff == QLatin1String("smooth")) {
+                const double t = std::min(1.0, x);
+                atten = 1 - t * t * (3 - 2 * t);
+            } else {
+                atten = 1 / (1 + x * x);
+            }
+        }
+        double spot = 1;
+        if (l.kind == QLatin1String("spot")) {
+            const Vec3 dir = normalized(l.target - l.position);
+            const double cosA = dot(to * -1, dir);
+            const double half = std::clamp(l.cone, 2.0, 175.0) * 0.5 * kDeg;
+            const double feather = std::clamp(l.feather, 0.0, 100.0) / 100;
+            const double cosOuter = std::cos(half), cosInner = std::cos(half * std::max(0.01, 1 - feather));
+            if (cosA <= cosOuter)
+                spot = 0;
+            else if (cosA < cosInner) {
+                const double t = (cosA - cosOuter) / std::max(1e-5, cosInner - cosOuter);
+                spot = t * t * (3 - 2 * t);
+            }
+        }
+        const double ndotl = std::max(0.0, dot(n, to)) * spot * atten;
+        const double diff = (1 - amb * 0.5) * inten * ndotl;
+        dr += l.r * diff; dg += l.g * diff; db += l.b * diff;
+        const double spec = std::clamp(l.specular, 0.0, 2.0);
+        if (ndotl > 0 && spec > 0 && inten > 0) {
+            const Vec3 h = normalized(to + view);
+            const double s = spec * inten * spot * atten * std::pow(std::max(0.0, dot(n, h)), std::clamp(l.shininess, 1.0, 256.0));
+            sr += l.r * s; sg += l.g * s; sb += l.b * s;
+        }
+    }
+    out.dr = std::max(0.02, dr);
+    out.dg = std::max(0.02, dg);
+    out.db = std::max(0.02, db);
+    out.sr = sr; out.sg = sg; out.sb = sb;
+    return out;
+}
+
+} // namespace moga::l3d

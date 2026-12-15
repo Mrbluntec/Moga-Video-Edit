@@ -899,16 +899,183 @@ void registerEdit(Registry &r, Context &ctx)
         put("scale", ClipProperty::Scale, 0.05, 10);
         put("x", ClipProperty::X, -10, 10);
         put("y", ClipProperty::Y, -10, 10);
+        // 3D (Layer3D): the layer's depth, orientation and the light it takes. Setting any turns the 3D switch on.
+        if (const auto on = optBool(a, "is_3d"))
+            m.set3D(id, *on);
+        const double now = x->c.playhead();
+        for (const auto &[key, field, lo, hi] : {std::tuple{"pos_z", "posZ", -1.0e6, 1.0e6}, {"rot_x", "rotX", -3600.0, 3600.0},
+                                                  {"rot_y", "rotY", -3600.0, 3600.0}, {"anchor_z", "anchorZ", -1.0e6, 1.0e6}})
+            if (const auto v = optNumber(a, key, lo, hi))
+                if (!m.setLayer3D(id, QLatin1String(field), *v, now) && m.layer3DValue(id, QLatin1String(field), now) != *v)
+                    notApplied.append(QStringLiteral("%1: not changed (animated: use set_keyframes)").arg(QLatin1String(key)));
+        for (const auto &[key, field] : {std::pair{"accepts_lights", "acceptsLights"}, {"casts_shadows", "castsShadows"}})
+            if (const auto v = optBool(a, key))
+                m.setLayer3D(id, QLatin1String(field), *v);
         static const QStringList other{"anchor_x", "anchor_y", "focus_x", "focus_y", "zoom", "zoom_from", "zoom_seconds", "zoom_start",
                                        "zoom_smooth", "x_move", "x_from", "from_focus_x", "x_seconds", "x_start", "x_smooth", "y_move",
-                                       "y_from", "from_focus_y", "y_seconds", "y_start", "y_smooth", "motion_blur", "is_3d", "pos_z",
-                                       "rot_x", "rot_y", "anchor_z", "extrusion_depth", "casts_shadows", "accepts_lights", "mat_ambient",
+                                       "y_from", "from_focus_y", "y_seconds", "y_start", "y_smooth", "motion_blur",
+                                       "extrusion_depth", "mat_ambient",
                                        "mat_diffuse", "mat_specular", "mat_shininess", "mat_metal", "mat_rough"};
         for (const QString &k : other)
             if (a.contains(k))
                 notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(k));
         refresh(*x);
         return clipsResult(*x, {id}, notApplied);
+    });
+
+    // --- 3D: cameras, lights, nulls (Camera3DData, Light3DData) ----------------------------------------
+    const auto layerSpan = [x](const QJsonObject &a) {
+        const double start = number(a, "start", x->c.playhead(), 0, 1.0e6);
+        const double total = x->view().duration();
+        return std::pair{start, number(a, "duration", total > start + 0.5 ? std::max(5.0, total - start) : 8.0, 0.01, 1.0e6)};
+    };
+    r.sync.insert("add_camera_layer", [x, layerSpan](const QJsonObject &a) -> QJsonValue {
+        const auto [start, duration] = layerSpan(a);
+        const QString id = mut(*x).addCameraLayer(start, duration, number(a, "lens_mm", 50, 5, 1000), optBool(a, "two_node").value_or(true));
+        if (id.isEmpty())
+            throw ToolError{QStringLiteral("The camera layer could not be added.")};
+        refresh(*x);
+        return clipsResult(*x, {id});
+    });
+    r.sync.insert("add_light_layer", [x, layerSpan](const QJsonObject &a) -> QJsonValue {
+        const auto [start, duration] = layerSpan(a);
+        const QString kind = optString(a, "light_type").value_or(QStringLiteral("point"));
+        const QColor color = hexColor(optString(a, "color").value_or(QStringLiteral("#FFFFFF")));
+        const QString id = mut(*x).addLightLayer(start, duration, kind, color.name(), number(a, "intensity", 100, 0, 500),
+                                                 optBool(a, "casts_shadows").value_or(false));
+        if (id.isEmpty())
+            throw ToolError{QStringLiteral("light_type is point, spot, directional or ambient.")};
+        refresh(*x);
+        return clipsResult(*x, {id});
+    });
+    r.sync.insert("add_null_3d", [x, layerSpan](const QJsonObject &a) -> QJsonValue {
+        const auto [start, duration] = layerSpan(a);
+        const QString id = mut(*x).addNull3D(start, duration);
+        if (id.isEmpty())
+            throw ToolError{QStringLiteral("The null layer could not be added.")};
+        refresh(*x);
+        return clipsResult(*x, {id});
+    });
+    // A clip id of the camera or light layer the tool edits; empty: the sequence's own.
+    const auto rigId = [x](const QJsonObject &a, const char *kind) {
+        const QString id = optString(a, "clip_id").value_or(QString()).trimmed();
+        if (id.isEmpty())
+            return id;
+        requireClips(*x, {id}, "clip_id");
+        if (findClip(x->view(), id)->kind != QLatin1String(kind))
+            throw ToolError{QStringLiteral("%1 is not a %2 layer.").arg(id, QLatin1String(kind))};
+        return id;
+    };
+    r.sync.insert("set_camera", [x, rigId](const QJsonObject &a) -> QJsonValue {
+        const QString id = rigId(a, "camera");
+        EditSession &m = mut(*x);
+        QJsonArray notApplied;
+        const double now = x->c.playhead();
+        if (const auto v = optBool(a, "enabled"))
+            m.setCamera(id, QStringLiteral("enabled"), *v);
+        if (const auto v = optBool(a, "two_node"))
+            m.setCamera(id, QStringLiteral("twoNode"), *v);
+        if (const auto v = optBool(a, "auto_focus_poi"))
+            m.setCamera(id, QStringLiteral("autoFocusPOI"), *v);
+        if (const auto v = optBool(a, "dof_enabled"))
+            m.setCamera(id, QStringLiteral("dofEnabled"), *v);
+        if (const auto v = optNumber(a, "lens_mm", 5, 1000))
+            m.setCamera(id, QStringLiteral("lensMm"), *v);
+        for (const auto &[key, field] : {std::pair{"pos_x", "posX"}, {"pos_y", "posY"}, {"pos_z", "posZ"}, {"poi_x", "poiX"},
+                                         {"poi_y", "poiY"}, {"poi_z", "poiZ"}, {"rot_x", "rotX"}, {"rot_y", "rotY"},
+                                         {"rot_z", "rotZ"}, {"fov", "fov"}, {"dof_focus", "dofFocus"},
+                                         {"dof_aperture", "dofAperture"}, {"dof_blur", "dofBlur"}})
+            if (const auto v = optNumber(a, key))
+                m.setCamera(id, QLatin1String(field), *v, now);
+        if (a.contains("parent_id")) {
+            if (id.isEmpty())
+                notApplied.append(QStringLiteral("parent_id: only a camera layer can have a parent"));
+            else if (!m.setParent(id, optString(a, "parent_id").value_or(QString()).trimmed()))
+                notApplied.append(QStringLiteral("parent_id: could not be set"));
+        }
+        for (const char *k : {"bloom", "bloom_threshold", "ambient_occlusion", "iris_sides", "iris_rotation"})
+            if (a.contains(QLatin1String(k)))
+                notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(QLatin1String(k)));
+        refresh(*x);
+        return ok({{"camera", m.cameraData(id)}, {"notApplied", notApplied}});
+    });
+    r.sync.insert("set_light", [x, rigId](const QJsonObject &a) -> QJsonValue {
+        const QString id = rigId(a, "light");
+        EditSession &m = mut(*x);
+        QJsonArray notApplied;
+        const double now = x->c.playhead();
+        if (const auto v = optBool(a, "enabled"))
+            m.setLight(id, QStringLiteral("enabled"), *v);
+        if (const auto v = optBool(a, "casts_shadows"))
+            m.setLight(id, QStringLiteral("castsShadows"), *v);
+        if (const auto v = optString(a, "light_type"))
+            if (!m.setLight(id, QStringLiteral("kind"), *v) && !QStringList{"point", "spot", "directional", "ambient"}.contains(*v))
+                throw ToolError{QStringLiteral("light_type is point, spot, directional or ambient.")};
+        if (const auto v = optString(a, "falloff"))
+            if (!m.setLight(id, QStringLiteral("falloff"), *v) && !QStringList{"none", "smooth", "inverseSquareClamped"}.contains(*v))
+                throw ToolError{QStringLiteral("falloff is none, smooth or inverseSquareClamped.")};
+        if (const auto v = optString(a, "color"))
+            m.setLight(id, QStringLiteral("color"), hexColor(*v).name());
+        // Percent in the tools, fractions in the model (intensity 100 % = 1, ambient 0..100 = 0..1, specular 0..200 = 0..2).
+        for (const auto &[key, field, scale] : {std::tuple{"intensity", "intensity", 0.01}, {"ambient", "ambient", 0.01},
+                                                 {"specular", "specular", 0.01}, {"shadow_darkness", "shadowDarkness", 1.0},
+                                                 {"pos_x", "posX", 1.0}, {"pos_y", "posY", 1.0}, {"pos_z", "posZ", 1.0},
+                                                 {"target_x", "targetX", 1.0}, {"target_y", "targetY", 1.0},
+                                                 {"target_z", "targetZ", 1.0}, {"shininess", "shininess", 1.0},
+                                                 {"cone_angle", "coneAngle", 1.0}, {"cone_feather", "coneFeather", 1.0},
+                                                 {"falloff_radius", "falloffRadius", 1.0}, {"falloff_distance", "falloffDistance", 1.0}})
+            if (const auto v = optNumber(a, key))
+                m.setLight(id, QLatin1String(field), *v * scale, now);
+        if (a.contains("parent_id")) {
+            if (id.isEmpty())
+                notApplied.append(QStringLiteral("parent_id: only a light layer can have a parent"));
+            else if (!m.setParent(id, optString(a, "parent_id").value_or(QString()).trimmed()))
+                notApplied.append(QStringLiteral("parent_id: could not be set"));
+        }
+        refresh(*x);
+        return ok({{"light", m.lightData(id)}, {"notApplied", notApplied}});
+    });
+    r.sync.insert("motion_depth", [x](const QJsonObject &a) -> QJsonValue {
+        const QStringList ids = requireClips(*x, stringList(a, "clip_ids"), "clip_ids");
+        const QString action = requiredString(a, "action");
+        EditSession &m = mut(*x);
+        const Composition comp = x->view();
+        if (action == QLatin1String("distribute")) {
+            // The topmost layer stays at 0; each one under it sits `step` further back.
+            const double step = number(a, "step", 200, -1.0e5, 1.0e5);
+            QList<QPair<qsizetype, QString>> order;
+            for (const QString &id : ids) {
+                qsizetype track = 0;
+                for (qsizetype i = 0; i < comp.videoTracks.size(); ++i)
+                    if (comp.videoTracks.at(i).id == findClip(comp, id)->trackId)
+                        track = i;
+                order.append({track, id});
+            }
+            std::stable_sort(order.begin(), order.end(), [](const auto &l, const auto &r) { return l.first > r.first; });
+            m.beginGesture(QStringLiteral("Distribute in Depth"));
+            for (qsizetype i = 0; i < order.size(); ++i)
+                m.setLayer3D(order.at(i).second, QStringLiteral("posZ"), i * step, x->c.playhead());
+            m.commitGesture();
+        } else if (action == QLatin1String("toggle_3d")) {
+            m.beginGesture(QStringLiteral("Toggle 3D"));
+            for (const QString &id : ids)
+                m.set3D(id, !m.is3D(id));
+            m.commitGesture();
+        } else if (action == QLatin1String("reset_rotation")) {
+            m.beginGesture(QStringLiteral("Reset Rotation"));
+            for (const QString &id : ids) {
+                if (m.is3D(id))
+                    for (const char *f : {"rotX", "rotY", "rotZ"})
+                        m.setLayer3D(id, QLatin1String(f), 0.0, x->c.playhead());
+                else
+                    m.setClipProperty(id, ClipProperty::Rotation, 0.0);
+            }
+            m.commitGesture();
+        } else {
+            throw ToolError{QStringLiteral("action is distribute, toggle_3d or reset_rotation.")};
+        }
+        refresh(*x);
+        return clipsResult(*x, ids);
     });
 
     r.sync.insert("set_title_style", [x](const QJsonObject &a) -> QJsonValue {

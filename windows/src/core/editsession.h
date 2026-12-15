@@ -171,9 +171,37 @@ public:
     // Sets the clip gain (dB, -24..12) of several audio clips as one undo step.
     bool setGains(const QHash<QString, double> &gains);
 
-    // The 3D switch (Layer3D.is3D) of a layer. Only the switch is stored and shown: there is no 3D renderer.
+    // Places clips built elsewhere (the Lottie import) on new video tracks, first clip lowest, each
+    // moved by `start` seconds. Returns their ids (empty when nothing could be placed). One undo step.
+    QStringList addImportedClips(const QList<Clip> &clips, double start, const QString &undoName);
+
+    // The 3D switch (Layer3D.is3D) of a layer.
     bool set3D(const QString &clipId, bool on);
     bool is3D(const QString &clipId) const;
+    // --- 3D layers, cameras and lights (Layer3D, Camera3DData, Light3DData of Model/Transform3D.swift) ----
+    // Layer fields: posZ, rotX, rotY, rotZ (degrees), anchorZ, acceptsLights, castsShadows. Turns the 3D
+    // switch on when it is off. With keys on posZ/rotX/rotY the value becomes a key at `atTime`
+    // (without `atTime`, a single key is edited; more is refused). One undo step.
+    bool setLayer3D(const QString &clipId, const QString &field, const QVariant &value,
+                    std::optional<double> atTime = std::nullopt);
+    double layer3DValue(const QString &clipId, const QString &field, double atTime) const;
+    // Camera layers (kind "camera"), light layers (kind "light") and the invisible Null 3D (a solid with
+    // no colour, its 3D switch on). Return the new clip's id, empty on failure.
+    QString addCameraLayer(double start, double duration, double lensMm = 50, bool twoNode = true);
+    QString addLightLayer(double start, double duration, const QString &kind = QStringLiteral("point"),
+                          const QString &colorHex = QString(), double intensityPercent = 100, bool castsShadows = false);
+    QString addNull3D(double start, double duration);
+    // Camera fields: enabled, twoNode, autoFocusPOI, posX/Y/Z, poiX/Y/Z, rotX/Y/Z, fov, lensMm, dofEnabled,
+    // dofFocus, dofAperture, dofBlur. Light fields: enabled, kind, color (#hex), posX/Y/Z, targetX/Y/Z,
+    // intensity (%), ambient (0..1), specular, shininess, coneAngle, coneFeather, falloff, falloffRadius,
+    // falloffDistance, castsShadows, shadowDarkness. An empty clipId is the sequence's own camera / light.
+    // With keys on cam.* / light.* tracks the value becomes a key (see setLayer3D). One undo step.
+    bool setCamera(const QString &clipId, const QString &field, const QVariant &value,
+                   std::optional<double> atTime = std::nullopt);
+    bool setLight(const QString &clipId, const QString &field, const QVariant &value,
+                  std::optional<double> atTime = std::nullopt);
+    QJsonObject cameraData(const QString &clipId) const; // {} when there is none
+    QJsonObject lightData(const QString &clipId) const;
 
     // --- Motion blur (MotionBlur.swift) ------------------------------------------------------------
     // The per-clip switch (video, image, solid, text, model 3D clips). The first time one is turned

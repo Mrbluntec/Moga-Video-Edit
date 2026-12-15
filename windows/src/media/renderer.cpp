@@ -5,6 +5,7 @@
 #include "fxstack.h"
 #include "fxcatalog.h"
 #include "blend.h"
+#include "layer3d.h"
 #include "motionblur.h"
 #include "vectormask.h"
 
@@ -649,12 +650,22 @@ struct FrameRenderer::Impl {
                 }
             }
         }
+        struct Item {
+            const Clip *clip;
+            timeline::Plan plan;
+            bool threeD;
+            double depth;
+        };
+        std::vector<Item> items;
+        const l3d::Camera camera = cameraAt(comp, time, target.size());
         for (const Track &track : comp.videoTracks) {
             if (track.hidden)
                 continue;
             const QList<const Clip *> clips = timeline::trackClips(comp, track.id);
             for (qsizetype i = 0; i < clips.size(); ++i) {
                 const Clip &clip = *clips.at(i);
+                if (clip.kind == QLatin1String("camera") || clip.kind == QLatin1String("light"))
+                    continue; // they shape the 3D layers and draw nothing
                 // A transition reaches at most its own length past a clip's edges.
                 const double margin = std::max(
                     clip.transitionIn ? clip.transitionIn->duration : 0.0,
@@ -664,8 +675,170 @@ struct FrameRenderer::Impl {
                 const timeline::Plan plan = timeline::transitionPlan(project, comp.fps, clips, i);
                 if (time < clip.start - plan.leadIn - 1e-9 || time >= clip.end() + plan.tailOut - 1e-9)
                     continue;
-                drawClip(project, clip, plan, time, target, depth,
-                         matteImages.isEmpty() ? nullptr : &matteImages);
+                const bool threeD = isThreeD(clip);
+                items.push_back({&clip, plan, threeD,
+                                 threeD ? l3d::depthOf(camera, l3d::point(worldModel(clip, ancestors(clip), time, target.size()),
+                                                                          {0, 0, 0}))
+                                        : 0.0});
+            }
+        }
+        // 3D layers next to each other draw far to near; a flat layer in between keeps its place.
+        for (size_t i = 0; i < items.size();) {
+            if (!items[i].threeD) {
+                ++i;
+                continue;
+            }
+            size_t j = i;
+            while (j < items.size() && items[j].threeD)
+                ++j;
+            std::stable_sort(items.begin() + qptrdiff(i), items.begin() + qptrdiff(j),
+                             [](const Item &a, const Item &b) { return a.depth > b.depth; });
+            i = j;
+        }
+        for (const Item &item : items)
+            drawClip(project, *item.clip, item.plan, time, target, depth,
+                     matteImages.isEmpty() ? nullptr : &matteImages);
+    }
+
+    // ---- 3D ---------------------------------------------------------------------------------------
+
+    static bool isThreeD(const Clip &clip)
+    {
+        return clip.kind != QLatin1String("audio") && clip.kind != QLatin1String("camera")
+            && clip.kind != QLatin1String("light")
+            && clip.raw.value(QLatin1String("layer3D")).toObject().value(QLatin1String("is3D")).toBool();
+    }
+
+    static double layerValue(const Clip &c, const char *track, double u, double fallback)
+    {
+        return timeline::animValue(c, QLatin1String(track), u).value_or(fallback);
+    }
+
+    // One step of a layer's chain at timeline time `tt`. Only a layer with its 3D switch on turns
+    // in 3D or leaves Z = 0; the others stay flat.
+    static l3d::Local localOf(const Clip &c, double tt)
+    {
+        const double u = std::clamp(tt, c.start, c.end()) - c.start;
+        const timeline::Framing g = timeline::framing(c, u);
+        l3d::Local l;
+        l.x = g.x;
+        l.y = g.y;
+        l.anchorX = g.anchorX;
+        l.anchorY = g.anchorY;
+        l.scale = g.scale;
+        l.rotZ = g.rotation;
+        if (isThreeD(c)) {
+            const QJsonObject o = c.raw.value(QLatin1String("layer3D")).toObject();
+            l.z = layerValue(c, "posZ", u, o.value("posZ").toDouble());
+            l.rotX = layerValue(c, "rotX", u, o.value("rotX").toDouble());
+            l.rotY = layerValue(c, "rotY", u, o.value("rotY").toDouble());
+            l.anchorZ = o.value("anchorZ").toDouble();
+            if (!timeline::animValue(c, QStringLiteral("rotation"), u))
+                l.rotZ = o.value("rotZ").toDouble();
+        }
+        return l;
+    }
+
+    // The layer's place in the world: its parents' steps from the farthest, then its own.
+    static l3d::Mat4 worldModel(const Clip &clip, const QList<const Clip *> &parents, double tt, QSize canvas)
+    {
+        l3d::Mat4 m;
+        for (qsizetype i = parents.size() - 1; i >= 0; --i)
+            m = m * l3d::localMatrix(localOf(*parents.at(i), tt), canvas.width(), canvas.height());
+        return m * l3d::localMatrix(localOf(clip, tt), canvas.width(), canvas.height());
+    }
+
+    // The camera of the composition at `tt`: the topmost camera layer under the playhead, else the
+    // composition's own camera, else the default one (a layer at Z = 0 appears at its flat size).
+    static l3d::Camera cameraAt(const Composition &comp, double tt, QSize canvas)
+    {
+        const Clip *best = nullptr;
+        qsizetype bestTrack = -1;
+        for (const Clip &c : comp.clips) {
+            if (c.kind != QLatin1String("camera") || tt < c.start || tt >= c.end()
+                || !c.raw.value(QLatin1String("camera3D")).toObject().value("enabled").toBool())
+                continue;
+            qsizetype index = 0;
+            for (qsizetype i = 0; i < comp.videoTracks.size(); ++i)
+                if (comp.videoTracks.at(i).id == c.trackId)
+                    index = i;
+            if (!best || index > bestTrack || (index == bestTrack && c.start > best->start)) {
+                best = &c;
+                bestTrack = index;
+            }
+        }
+        if (best) {
+            QJsonObject o = best->raw.value(QLatin1String("camera3D")).toObject();
+            const double u = tt - best->start;
+            for (const char *key : {"posX", "posY", "posZ", "poiX", "poiY", "poiZ", "rotX", "rotY", "rotZ", "fov"})
+                if (const auto v = timeline::animValue(*best, QStringLiteral("cam.") + QLatin1String(key), u))
+                    o.insert(QLatin1String(key), *v);
+            return l3d::cameraFrom(o, canvas.height());
+        }
+        const QJsonObject global = comp.raw.value(QLatin1String("camera3D")).toObject();
+        if (global.value("enabled").toBool())
+            return l3d::cameraFrom(global, canvas.height());
+        return l3d::defaultCamera(canvas.height(), global.value("fov").toDouble(50));
+    }
+
+    static std::vector<l3d::Light> lightsAt(const Composition &comp, double tt)
+    {
+        std::vector<l3d::Light> out;
+        const auto read = [](const QJsonObject &o) {
+            l3d::Light l;
+            l.kind = o.value("kind").toString(QStringLiteral("point"));
+            l.position = {o.value("posX").toDouble(400), o.value("posY").toDouble(-400), o.value("posZ").toDouble(-800)};
+            l.target = {o.value("targetX").toDouble(), o.value("targetY").toDouble(), o.value("targetZ").toDouble()};
+            const QJsonObject c = o.value("color").toObject();
+            l.r = c.value("r").toDouble(1);
+            l.g = c.value("g").toDouble(1);
+            l.b = c.value("b").toDouble(1);
+            l.intensity = o.value("intensity").toDouble(1);
+            l.ambient = o.value("ambient").toDouble(0.35);
+            l.specular = o.value("specular").toDouble(0.25);
+            l.shininess = o.value("shininess").toDouble(32);
+            l.cone = o.value("coneAngle").toDouble(60);
+            l.feather = o.value("coneFeather").toDouble(50);
+            l.falloff = o.value("falloff").toString(QStringLiteral("none"));
+            l.falloffRadius = o.value("falloffRadius").toDouble(500);
+            l.falloffDistance = o.value("falloffDistance").toDouble(1000);
+            return l;
+        };
+        for (const Clip &c : comp.clips) {
+            if (c.kind != QLatin1String("light") || tt < c.start || tt >= c.end())
+                continue;
+            QJsonObject o = c.raw.value(QLatin1String("light3D")).toObject();
+            if (!o.value("enabled").toBool())
+                continue;
+            const double u = tt - c.start;
+            for (const char *key : {"posX", "posY", "posZ", "intensity"})
+                if (const auto v = timeline::animValue(c, QStringLiteral("light.") + QLatin1String(key), u))
+                    o.insert(QLatin1String(key), *v);
+            out.push_back(read(o));
+        }
+        if (const QJsonObject global = comp.raw.value(QLatin1String("light3D")).toObject(); global.value("enabled").toBool())
+            out.push_back(read(global));
+        return out;
+    }
+
+    // Multiplies the picture by the light it gets and adds the highlights.
+    static void light(QImage &image, const l3d::Shading &s)
+    {
+        if (image.isNull())
+            return;
+        if (image.format() != QImage::Format_ARGB32_Premultiplied)
+            image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < image.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                const QRgb c = line[x];
+                const int a = qAlpha(c);
+                if (!a)
+                    continue;
+                const auto mix = [a](int v, double d, double sp) {
+                    return std::clamp(int(v * d + sp * a + 0.5), 0, a);
+                };
+                line[x] = qRgba(mix(qRed(c), s.dr, s.sr), mix(qGreen(c), s.dg, s.sg), mix(qBlue(c), s.db, s.sb), a);
             }
         }
     }
@@ -737,6 +910,8 @@ struct FrameRenderer::Impl {
             return QRectF(QPointF((canvas.width() - fitted.width()) / 2, (canvas.height() - fitted.height()) / 2), fitted);
         };
         const MediaAsset *asset = clip.assetId ? project.asset(*clip.assetId) : nullptr;
+        const QList<const Clip *> parents = ancestors(clip);
+        const bool threeD = isThreeD(clip);
 
         if (clip.kind == QLatin1String("video")) {
             if (!asset || asset->resolvedPath.isEmpty())
@@ -817,6 +992,23 @@ struct FrameRenderer::Impl {
             clipfx::adjustPixels(source,clip.raw);
         }
 
+        // Lights shade a 3D layer by the way it faces them.
+        if (threeD && comp) {
+            const std::vector<l3d::Light> lights = lightsAt(*comp, held);
+            if (!lights.empty()
+                && clip.raw.value(QLatin1String("layer3D")).toObject().value("acceptsLights").toBool(true)) {
+                const l3d::Camera cam = cameraAt(*comp, held, canvas);
+                const l3d::Shading s = l3d::shade(lights, worldModel(clip, parents, held, canvas), cam.position);
+                if (solid.isValid()) {
+                    solid = QColor::fromRgbF(std::clamp(solid.redF() * s.dr + s.sr, 0.0, 1.0),
+                                             std::clamp(solid.greenF() * s.dg + s.sg, 0.0, 1.0),
+                                             std::clamp(solid.blueF() * s.db + s.sb, 0.0, 1.0), solid.alphaF());
+                } else {
+                    light(source, s);
+                }
+            }
+        }
+
         // Vector masks cut the clip's own picture, before the transform (they travel with it).
         if (const QJsonArray masks = animatedMasks(clip, u); !masks.isEmpty()) {
             QImage own(canvas, QImage::Format_ARGB32_Premultiplied);
@@ -837,14 +1029,27 @@ struct FrameRenderer::Impl {
 
         // The layer's place at time `tt`: the parents' transforms first (Transform3D.worldMatrix,
         // flat), then its own, all around the centre of the frame.
-        const QList<const Clip *> parents = ancestors(clip);
         const auto localStep = [&canvas](QTransform &t, const timeline::Framing &g) {
             t.translate((g.x + g.anchorX) * canvas.width(), (g.y + g.anchorY) * canvas.height());
             t.rotate(g.rotation);
             t.scale(g.scale, g.scale);
             t.translate(-g.anchorX * canvas.width(), -g.anchorY * canvas.height());
         };
+        bool behindCamera = false;
         const auto placeAt = [&](double tt) {
+            if (threeD && comp) {
+                // The layer's plane through the camera: a perspective quad (a homography).
+                const auto t = l3d::projection(worldModel(clip, parents, tt, canvas), cameraAt(*comp, tt, canvas),
+                                               QSizeF(canvas), rect);
+                if (!t) {
+                    behindCamera = true;
+                    return QTransform(0, 0, 0, 0, 0, 0);
+                }
+                QTransform place = *t;
+                if (slideAt >= 0)
+                    place *= QTransform::fromTranslate((1 - slideAt) * canvas.width(), 0);
+                return place;
+            }
             QTransform t;
             t.translate(canvas.width() / 2.0, canvas.height() / 2.0);
             for (qsizetype i = parents.size() - 1; i >= 0; --i)
@@ -856,7 +1061,9 @@ struct FrameRenderer::Impl {
             return t;
         };
         const QTransform transform = placeAt(held);
-        const bool rotated = f.rotation != 0 || !parents.isEmpty();
+        if (behindCamera)
+            return;
+        const bool rotated = f.rotation != 0 || !parents.isEmpty() || (threeD && transform.type() > QTransform::TxScale);
 
         // Motion blur: the shutter's samples of the layer's movement.
         std::vector<QTransform> shutter;
@@ -1026,14 +1233,12 @@ QStringList unsupportedFeatures(const Project &project)
         for (const Clip &c : clips) {
             const QJsonObject &o = c.raw;
             const auto has = [&o](const char *key) { return o.value(QLatin1String(key)).isObject(); };
-            if (c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
-                add(QStringLiteral("3D cameras and lights"));
             if (c.kind == QLatin1String("model3D"))
                 add(QStringLiteral("3D models"));
-            if (const QJsonObject l3d = o.value(QLatin1String("layer3D")).toObject();
-                l3d.value("is3D").toBool() && (l3d.value("posZ").toDouble() != 0 || l3d.value("rotX").toDouble() != 0
-                                                || l3d.value("rotY").toDouble() != 0))
-                add(QStringLiteral("3D layers"));
+            if (o.value(QLatin1String("camera3D")).toObject().value("dofEnabled").toBool())
+                add(QStringLiteral("3D depth of field"));
+            if (o.value(QLatin1String("light3D")).toObject().value("castsShadows").toBool())
+                add(QStringLiteral("3D shadows"));
             if (isOn(o.value(QLatin1String("voiceIsolation"))))
                 add(QStringLiteral("Voice isolation"));
             for (const auto &item:o.value("fx").toArray()) {

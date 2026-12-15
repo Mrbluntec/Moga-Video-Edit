@@ -1,4 +1,5 @@
 #include "projectcontroller.h"
+#include "lottieimport.h"
 
 #include "captions.h"
 #include "adjustments.h"
@@ -12,6 +13,8 @@
 #include "timeline.h"
 
 #include <QDir>
+#include <QFile>
+#include <QUrl>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -518,7 +521,11 @@ namespace {
 
 QStringList animatableTracks(const Clip &clip)
 {
-    static const QStringList tracks{"x", "y", "scale", "rotation", "opacity", "exposure", "contrast", "saturation", "color.temp", "color.tint", "stylize.vignette", "stylize.grain", "stylize.aberration", "stylize.pixelate", "stylize.glitch"};
+    if (clip.kind == QLatin1String("camera"))
+        return {"cam.posX", "cam.posY", "cam.posZ", "cam.poiX", "cam.poiY", "cam.poiZ", "cam.rotX", "cam.rotY", "cam.rotZ", "cam.fov"};
+    if (clip.kind == QLatin1String("light"))
+        return {"light.posX", "light.posY", "light.posZ", "light.intensity"};
+    static const QStringList tracks{"posZ", "rotX", "rotY", "x", "y", "scale", "rotation", "opacity", "exposure", "contrast", "saturation", "color.temp", "color.tint", "stylize.vignette", "stylize.grain", "stylize.aberration", "stylize.pixelate", "stylize.glitch"};
     return tracks + fx::tracks(clip.raw);
 }
 
@@ -723,8 +730,23 @@ QVariantMap ProjectController::selected() const
         map.insert("x", value(ClipProperty::X));
         map.insert("y", value(ClipProperty::Y));
         map.insert("rotation", value(ClipProperty::Rotation));
+        map.insert("is3D", m_session.is3D(c->id));
+        for (const char *field : {"posZ", "rotX", "rotY", "anchorZ"})
+            map.insert(QLatin1String(field), m_session.layer3DValue(c->id, QLatin1String(field), m_playhead));
+        map.insert("acceptsLights", c->raw.value("layer3D").toObject().value("acceptsLights").toBool(true));
     }
-    if (isVisual(*c)) {
+    if (c->kind == QLatin1String("camera") || c->kind == QLatin1String("light")) {
+        const bool camera = c->kind == QLatin1String("camera");
+        map.insert("rig", c->kind);
+        const QJsonObject rig = c->raw.value(camera ? "camera3D" : "light3D").toObject();
+        map.insert("rigData", rig.toVariantMap());
+        for (const QString &track : animatableTracks(*c))
+            map.insert(track, m_session.trackValue(c->id, track, m_playhead));
+        if (camera)
+            map.insert("lensMm", 540.0 / std::tan(std::clamp(rig.value("fov").toDouble(50), 5.0, 160.0) * 0.5
+                                                    * 3.14159265358979323846 / 180) * 36.0 / 1920.0);
+    }
+    if (isVisual(*c) || c->kind == QLatin1String("camera") || c->kind == QLatin1String("light")) {
         const double local = std::clamp(m_playhead - c->start, 0.0, c->duration);
         QVariantMap animation;
         for (const QString &track : animatableTracks(*c)) {
@@ -1280,6 +1302,20 @@ void ProjectController::setClipValue(const QString &key, const QVariant &value)
             refresh();
         return;
     }
+    // 3D: layer fields (posZ, rotX, rotY, l3d.<field>), camera (cam.<field>) and light (light.<field>) layers.
+    if (key == "posZ" || key == "rotX" || key == "rotY" || key.startsWith("l3d.")) {
+        m_session.setLayer3D(c->id, key.startsWith("l3d.") ? key.mid(4) : key, value, m_playhead);
+        refresh();
+        return;
+    }
+    if (key.startsWith("cam.") || key.startsWith("light.")) {
+        if (key.startsWith("cam."))
+            m_session.setCamera(c->id, key.mid(4), value, m_playhead);
+        else
+            m_session.setLight(c->id, key.mid(6), value, m_playhead);
+        refresh();
+        return;
+    }
     static const QHash<QString, ClipProperty> properties{
         {"opacity", ClipProperty::Opacity}, {"scale", ClipProperty::Scale},     {"x", ClipProperty::X},
         {"y", ClipProperty::Y},             {"rotation", ClipProperty::Rotation}, {"fadeIn", ClipProperty::FadeIn},
@@ -1449,6 +1485,35 @@ void ProjectController::setLayer3D(const QString &clipId, bool on)
     m_session.commitGesture();
     if (m_session.set3D(clipId, on))
         refresh();
+}
+
+QStringList ProjectController::importLottie(const QString &path)
+{
+    QString local = path;
+    if (local.startsWith(QLatin1String("file:")))
+        local = QUrl(local).toLocalFile();
+    QFile file(local);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 64 * 1024 * 1024) {
+        setStatus(QStringLiteral("Cannot read %1.").arg(QFileInfo(local).fileName()), true);
+        return {};
+    }
+    const moga::LottieImport lottie = moga::parseLottie(file.readAll());
+    if (!lottie.ok) {
+        setStatus(lottie.error, true);
+        return {};
+    }
+    m_session.commitGesture();
+    const QStringList ids = m_session.addImportedClips(lottie.clips, m_playhead, QStringLiteral("Import Lottie"));
+    if (ids.isEmpty()) {
+        setStatus(QStringLiteral("Nothing in %1 could be imported.").arg(QFileInfo(local).fileName()), true);
+        return {};
+    }
+    refresh();
+    setStatus(lottie.omitted.isEmpty()
+                  ? QStringLiteral("Imported %1 Lottie layers.").arg(ids.size())
+                  : QStringLiteral("Imported %1 Lottie layers; left out: %2.").arg(ids.size()).arg(lottie.omitted.join(QStringLiteral("; "))),
+              false);
+    return ids;
 }
 
 void ProjectController::setBlendFor(const QString &clipId, const QString &mode)

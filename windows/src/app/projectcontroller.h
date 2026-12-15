@@ -215,6 +215,9 @@ public:
     Q_INVOKABLE void setClipMotionBlur(const QString &clipId, bool on);
     Q_INVOKABLE void setSequenceMotionBlur(const QString &field, const QVariant &value);
     Q_INVOKABLE void setLayer3D(const QString &clipId, bool on);
+    // Imports a Lottie animation (.json) as layers on new tracks at the playhead; what the model cannot
+    // hold is listed in the status line. Returns the ids of the clips made.
+    Q_INVOKABLE QStringList importLottie(const QString &path);
     Q_INVOKABLE void setBlendFor(const QString &clipId, const QString &mode);
     Q_INVOKABLE void addVectorMask(const QString &shape);
     Q_INVOKABLE void setVectorMask(int index, const QString &field, const QVariant &value);

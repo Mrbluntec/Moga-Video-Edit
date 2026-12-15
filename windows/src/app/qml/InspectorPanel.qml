@@ -729,6 +729,140 @@ PanelFrame {
                     }
                 }
 
+                // MOGA: 3D layers (Layer3D): depth, orientation and the light they accept, seen
+                // through the sequence's camera. The scrubbers of an animated property key at the playhead.
+                Section {
+                    id: layer3DSection
+                    title: "3D Layer"
+                    visible: panel.clip.visual === true && panel.clip.kind !== "audio"
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "3D Layer" }
+                        MogaButton {
+                            objectName: "toggle_3d"
+                            x: 84
+                            text: panel.clip.is3D ? "On" : "Off"
+                            accented: panel.clip.is3D === true
+                            onClicked: panel.controller.setLayer3D(panel.clip.id, !panel.clip.is3D)
+                        }
+                    }
+                    Property {
+                        visible: panel.clip.is3D === true
+                        label: "Position Z"; key: "posZ"; animatable: true; value: panel.clip.posZ ?? 0
+                        step: 2; from: -100000; to: 100000; decimals: 0; suffix: " px"
+                    }
+                    Property {
+                        visible: panel.clip.is3D === true
+                        label: "Rotation X"; key: "rotX"; animatable: true; value: panel.clip.rotX ?? 0
+                        step: 0.5; from: -3600; to: 3600; decimals: 1; suffix: "°"
+                    }
+                    Property {
+                        visible: panel.clip.is3D === true
+                        label: "Rotation Y"; key: "rotY"; animatable: true; value: panel.clip.rotY ?? 0
+                        step: 0.5; from: -3600; to: 3600; decimals: 1; suffix: "°"
+                    }
+                    Property {
+                        visible: panel.clip.is3D === true
+                        label: "Anchor Z"; key: "l3d.anchorZ"; value: panel.clip.anchorZ ?? 0
+                        step: 2; from: -100000; to: 100000; decimals: 0; suffix: " px"
+                    }
+                    Item {
+                        visible: panel.clip.is3D === true
+                        width: parent.width
+                        height: 28
+                        Label { text: "Lights" }
+                        MogaButton {
+                            objectName: "toggle_acceptsLights"
+                            x: 84
+                            text: panel.clip.acceptsLights ? "Accepts" : "Ignores"
+                            accented: panel.clip.acceptsLights === true
+                            onClicked: panel.controller.setClipValue("l3d.acceptsLights", !panel.clip.acceptsLights)
+                        }
+                    }
+                }
+
+                // MOGA: a camera layer (Camera3DData) and a light layer (Light3DData).
+                Section {
+                    id: cameraSection
+                    title: "Camera"
+                    visible: panel.clip.rig === "camera"
+                    readonly property var data: panel.clip.rigData ?? {}
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Type" }
+                        MogaButton {
+                            objectName: "toggle_twoNode"
+                            x: 84
+                            readonly property bool two: cameraSection.data.twoNode ?? true
+                            text: two ? "Two-Node" : "One-Node"
+                            accented: two
+                            onClicked: panel.controller.setClipValue("cam.twoNode", !two)
+                        }
+                    }
+                    Property {
+                        label: "Lens"; key: "cam.lensMm"; value: panel.clip.lensMm ?? 50
+                        step: 0.5; from: 5; to: 1000; decimals: 0; suffix: " mm"
+                    }
+                    Property {
+                        label: "Field of View"; key: "cam.fov"; animatable: true; value: panel.clip["cam.fov"] ?? 50
+                        step: 0.2; from: 5; to: 160; decimals: 1; suffix: "°"
+                    }
+                    Repeater {
+                        model: [
+                            {label: "Position X", key: "cam.posX"}, {label: "Position Y", key: "cam.posY"},
+                            {label: "Position Z", key: "cam.posZ"}, {label: "Target X", key: "cam.poiX", two: true},
+                            {label: "Target Y", key: "cam.poiY", two: true}, {label: "Target Z", key: "cam.poiZ", two: true},
+                            {label: "Rotation X", key: "cam.rotX", deg: true}, {label: "Rotation Y", key: "cam.rotY", deg: true},
+                            {label: "Rotation Z", key: "cam.rotZ", deg: true}
+                        ]
+                        delegate: Property {
+                            required property var modelData
+                            visible: !modelData.two || (cameraSection.data.twoNode ?? true)
+                            label: modelData.label; key: modelData.key; animatable: true
+                            value: panel.clip[modelData.key] ?? 0
+                            step: modelData.deg ? 0.5 : 2; from: -1000000; to: 1000000
+                            decimals: modelData.deg ? 1 : 0; suffix: modelData.deg ? "°" : " px"
+                        }
+                    }
+                }
+                Section {
+                    id: lightSection
+                    title: "Light"
+                    visible: panel.clip.rig === "light"
+                    readonly property var data: panel.clip.rigData ?? {}
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Type" }
+                        MogaCombo {
+                            objectName: "lightKind"
+                            x: 84
+                            width: Math.max(0, parent.width - x)
+                            anchors.verticalCenter: parent.verticalCenter
+                            readonly property var kinds: ["point", "spot", "directional", "ambient"]
+                            model: ["Point", "Spot", "Parallel", "Ambient"]
+                            currentIndex: kinds.indexOf(lightSection.data.kind ?? "point")
+                            onActivated: index => panel.controller.setClipValue("light.kind", kinds[index])
+                        }
+                    }
+                    Property {
+                        label: "Intensity"; key: "light.intensity"; animatable: true; value: panel.clip["light.intensity"] ?? 1
+                        step: 0.01; from: 0; to: 5; factor: 100; decimals: 0; suffix: " %"
+                    }
+                    Repeater {
+                        model: [{label: "Position X", key: "light.posX"}, {label: "Position Y", key: "light.posY"},
+                                {label: "Position Z", key: "light.posZ"}]
+                        delegate: Property {
+                            required property var modelData
+                            label: modelData.label; key: modelData.key; animatable: true
+                            value: panel.clip[modelData.key] ?? 0
+                            step: 2; from: -1000000; to: 1000000; decimals: 0; suffix: " px"
+                        }
+                    }
+                }
+
                 // MOGA: the track matte (MatteMode): another clip's alpha or luminance cuts this
                 // one; the candidates sit on earlier video tracks, like on the Mac.
                 Section {

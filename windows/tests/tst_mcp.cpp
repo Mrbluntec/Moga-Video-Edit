@@ -110,9 +110,32 @@ private slots:
     void unsupportedAnswersClearly()
     {
         bool isError = false;
-        const QJsonObject o = call(QStringLiteral("add_camera_layer"), {}, &isError);
+        const QJsonObject o = call(QStringLiteral("add_primitive"), {{"shape", "cube"}}, &isError);
         QVERIFY(isError);
         QVERIFY(o.value("text").toString().startsWith(QLatin1String("not supported on Windows yet: ")));
+    }
+
+    void threeDTools()
+    {
+        QVERIFY(call("new_project", {{"width", 640}, {"height", 360}, {"fps", 30}}).value("ok").toBool());
+        const QString layer = call("add_solid", {{"color", "#FFFFFF"}, {"duration", 4}}).value("clips").toArray().first().toObject().value("id").toString();
+        QVERIFY(!layer.isEmpty());
+        QVERIFY(call("set_transform", {{"clip_id", layer}, {"is_3d", true}, {"rot_y", 30}, {"pos_z", 100}}).value("ok").toBool());
+        const QString camera = call("add_camera_layer", {{"lens_mm", 35}, {"start", 0}, {"duration", 4}}).value("clips").toArray().first().toObject().value("id").toString();
+        QVERIFY(!camera.isEmpty());
+        QJsonObject set = call("set_camera", {{"clip_id", camera}, {"pos_x", 120}, {"two_node", false}});
+        QVERIFY(set.value("ok").toBool());
+        QCOMPARE(set.value("camera").toObject().value("posX").toDouble(), 120.0);
+        QCOMPARE(set.value("camera").toObject().value("twoNode").toBool(true), false);
+        QVERIFY(call("set_camera", {{"fov", 60}}).value("camera").toObject().value("fov").toDouble() == 60.0); // the sequence's own
+        const QString light = call("add_light_layer", {{"light_type", "spot"}, {"intensity", 150}, {"color", "#FFE4B5"}}).value("clips").toArray().first().toObject().value("id").toString();
+        QVERIFY(!light.isEmpty());
+        QCOMPARE(call("set_light", {{"clip_id", light}, {"intensity", 200}, {"cone_angle", 40}}).value("light").toObject().value("intensity").toDouble(), 2.0);
+        QVERIFY(!call("add_null_3d", {}).value("clips").toArray().isEmpty());
+        QVERIFY(call("motion_depth", {{"clip_ids", QJsonArray{layer}}, {"action", "reset_rotation"}}).value("ok").toBool());
+        bool isError = false;
+        call("set_camera", {{"clip_id", layer}, {"fov", 40}}, &isError); // not a camera layer
+        QVERIFY(isError);
     }
 
     void validatesArguments()

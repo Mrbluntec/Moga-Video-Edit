@@ -1,0 +1,236 @@
+// 3D layers in the CPU compositor: perspective of a layer through the camera, depth order, camera
+// and light layers, undo and the project file round trip. Pixels are measured against a projection
+// worked out here by hand, not against the renderer's own maths.
+
+#include "editsession.h"
+#include "projectio.h"
+#include "renderer.h"
+
+#include <QTest>
+
+#include <cmath>
+#include <memory>
+
+using namespace moga;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+const QSize kSize(192, 108);
+
+bool lit(const QImage &image, int x, int y)
+{
+    if (!QRect(QPoint(0, 0), image.size()).contains(x, y))
+        return false;
+    const QRgb c = image.pixel(x, y);
+    return qRed(c) + qGreen(c) + qBlue(c) > 200;
+}
+
+QImage render(const EditSession &s, double time = 0.5)
+{
+    FrameRenderer r;
+    return r.render(s.project(), QString(), time, kSize);
+}
+
+} // namespace
+
+class Layer3DTest : public QObject {
+    Q_OBJECT
+
+    static EditSession *fresh()
+    {
+        auto *s = new EditSession;
+        s->newProject(1920, 1080, 30);
+        return s;
+    }
+
+private slots:
+    // A layer turned 30 degrees about Y becomes a trapezoid: its far (left) edge is shorter. Measured on
+    // the top and bottom edges at one column, against the pinhole projection worked out by hand.
+    void rotatedLayerIsATrapezoid()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {1, 1, 1, 1}, 5);
+        QVERIFY(s->setLayer3D(id, "rotY", 30));
+        const QImage img = render(*s);
+        QCOMPARE(img.size(), kSize);
+
+        const double hw = kSize.width() / 2.0, hh = kSize.height() / 2.0;
+        const double d = hh / std::tan(25 * kPi / 180); // default camera: 50 degrees vertical
+        const double a = 30 * kPi / 180;
+        const double lx = -70; // a column of the layer, measured from the centre
+        const double zc = d - std::sin(a) * lx; // rotY: z = -sin(a) * x
+        const double sx = hw + d * std::cos(a) * lx / zc;
+        const double top = hh - d * hh / zc, bottom = hh + d * hh / zc;
+        const int x = int(std::lround(sx));
+        QVERIFY2(top > 4 && bottom < kSize.height() - 4, "the test column must be inside the frame");
+        QVERIFY(lit(img, x, int(top) + 3));
+        QVERIFY(lit(img, x, int(bottom) - 3));
+        QVERIFY(!lit(img, x, int(top) - 3));
+        QVERIFY(!lit(img, x, int(bottom) + 3));
+        // The far edge ends where the projection says; nothing lies beyond it.
+        const double left = hw + d * std::cos(a) * -hw / (d + std::sin(a) * hw);
+        QVERIFY(!lit(img, int(left) - 3, kSize.height() / 2));
+        QVERIFY(lit(img, int(left) + 3, kSize.height() / 2));
+        // Nearer edge is taller: more lit rows at the right of the frame than at the left.
+        const auto rows = [&](int col) {
+            int n = 0;
+            for (int y = 0; y < img.height(); ++y)
+                n += lit(img, col, y);
+            return n;
+        };
+        QVERIFY(rows(int(left) + 6) < rows(kSize.width() - 4));
+    }
+
+    // The 3D switch alone changes nothing; neither does a layer at Z = 0 that does not turn.
+    void sameWithoutRotation()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {0.8, 0.3, 0.1, 1}, 5);
+        QVERIFY(s->setClipProperty(id, ClipProperty::Scale, 0.5));
+        QVERIFY(s->setClipProperty(id, ClipProperty::X, 0.1));
+        const QImage flat = render(*s);
+        QVERIFY(s->set3D(id, true));
+        const QImage three = render(*s);
+        QCOMPARE(three.size(), flat.size());
+        int differing = 0;
+        for (int y = 0; y < flat.height(); ++y)
+            for (int x = 0; x < flat.width(); ++x) {
+                const QRgb a = flat.pixel(x, y), b = three.pixel(x, y);
+                if (std::abs(qRed(a) - qRed(b)) > 2 || std::abs(qGreen(a) - qGreen(b)) > 2 || std::abs(qBlue(a) - qBlue(b)) > 2)
+                    ++differing;
+            }
+        QVERIFY2(differing <= 4, qPrintable(QString::number(differing)));
+    }
+
+    // Depth wins over track order between 3D layers: the nearer one is on top even from the lower track.
+    void depthOrder()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString lower = s->addSolid(0, {0, 1, 0, 1}, 5); // V1, green
+        const QString upper = s->addSolid(0, {1, 0, 0, 1}, 5); // V2, red
+        QVERIFY(!lower.isEmpty() && !upper.isEmpty());
+        QVERIFY(s->set3D(lower, true));
+        QVERIFY(s->set3D(upper, true));
+        QImage img = render(*s);
+        QCOMPARE(img.pixel(96, 54), qRgb(255, 0, 0)); // same depth: track order
+        QVERIFY(s->setLayer3D(upper, "posZ", 400)); // red goes back
+        img = render(*s);
+        QCOMPARE(qGreen(img.pixel(96, 54)) > 200 && qRed(img.pixel(96, 54)) < 50, true);
+        QVERIFY(s->setLayer3D(upper, "posZ", -100)); // red comes forward
+        img = render(*s);
+        QVERIFY(qRed(img.pixel(96, 54)) > 200 && qGreen(img.pixel(96, 54)) < 50);
+    }
+
+    // A camera layer moves what the 3D layers show; a layer behind the camera is dropped.
+    void cameraLayer()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {1, 1, 1, 1}, 5);
+        QVERIFY(s->setClipProperty(id, ClipProperty::Scale, 0.25));
+        QVERIFY(s->set3D(id, true));
+        const auto centreOfMass = [](const QImage &img) {
+            double sum = 0, n = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x)
+                    if (lit(img, x, y)) {
+                        sum += x;
+                        n += 1;
+                    }
+            return n ? sum / n : -1.0;
+        };
+        const double before = centreOfMass(render(*s));
+        QVERIFY(std::abs(before - 96) < 2);
+
+        const QString cam = s->addCameraLayer(0, 5, 50);
+        QVERIFY(!cam.isEmpty());
+        QCOMPARE(s->cameraData(cam).value("enabled").toBool(), true);
+        QVERIFY(s->setCamera(cam, "posX", 300));
+        QVERIFY(s->setCamera(cam, "poiX", 300)); // looks straight ahead from there
+        const double moved = centreOfMass(render(*s));
+        QVERIFY2(moved < 96 - 4, qPrintable(QString::number(moved))); // the camera went right: the layer goes left
+        QCOMPARE(render(*s).size(), kSize);
+
+        // A camera sitting in front of the layer's plane sees nothing of it.
+        QVERIFY(s->setCamera(cam, "posX", 0));
+        QVERIFY(s->setCamera(cam, "poiX", 0));
+        QVERIFY(s->setCamera(cam, "posZ", 500));
+        QVERIFY(s->setCamera(cam, "poiZ", 1000));
+        QCOMPARE(centreOfMass(render(*s)), -1.0);
+    }
+
+    // A point light darkens a layer that faces away from it.
+    void lightShadesTheLayer()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {1, 1, 1, 1}, 5);
+        QVERIFY(s->set3D(id, true));
+        const int plain = qRed(render(*s).pixel(96, 54));
+        QCOMPARE(plain, 255);
+        const QString light = s->addLightLayer(0, 5, "point", "#FFFFFF", 100);
+        QVERIFY(!light.isEmpty());
+        QVERIFY(s->setLight(light, "posX", 0));
+        QVERIFY(s->setLight(light, "posY", 0));
+        QVERIFY(s->setLight(light, "posZ", 1500)); // behind the layer: its front is unlit
+        QVERIFY(s->setLight(light, "ambient", 0.2));
+        const int dark = qRed(render(*s).pixel(96, 54));
+        QVERIFY2(dark < 200, qPrintable(QString::number(dark)));
+        QVERIFY(s->setLayer3D(id, "acceptsLights", false));
+        QCOMPARE(qRed(render(*s).pixel(96, 54)), 255);
+    }
+
+    void keyframesUndoAndRoundTrip()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {1, 1, 1, 1}, 4);
+        QVERIFY(s->setLayer3D(id, "rotY", 10));
+        QVERIFY(s->toggleKeyframe(id, "rotY", 0));
+        QVERIFY(s->setKeyframe(id, "rotY", 2, 40));
+        QCOMPARE(s->trackValue(id, "rotY", 2), 40.0);
+        QVERIFY(s->setLayer3D(id, "rotY", 25, 1.0)); // an animated value becomes a key at the time
+        QCOMPARE(s->keyframes(id, "rotY").size(), 3);
+        const QString cam = s->addCameraLayer(0, 4, 35, false);
+        QVERIFY(s->setCamera(cam, "rotX", 5));
+        QVERIFY(s->toggleKeyframe(cam, "cam.posZ", 0));
+        QVERIFY(s->setKeyframe(cam, "cam.posZ", 3, -400));
+        QVERIFY(s->setLight(s->addLightLayer(0, 4, "spot", "#FFE4B5", 150, true), "coneAngle", 40));
+        QVERIFY(s->addNull3D(0, 4).size() > 0);
+        QVERIFY(s->setCamera(QString(), "enabled", true)); // the sequence's own camera
+        QVERIFY(s->setCamera(QString(), "fov", 70));
+
+        QString error;
+        auto parsed = parseDocument(serializeDocument(s->document()), &error);
+        QVERIFY2(parsed, qPrintable(error));
+        const Project &p = parsed->project;
+        QCOMPARE(p.raw.value("camera3D").toObject().value("fov").toDouble(), 70.0);
+        int cameras = 0, lights = 0, nulls = 0;
+        for (const Clip &c : p.clips) {
+            if (c.kind == "camera") {
+                ++cameras;
+                QCOMPARE(c.raw.value("camera3D").toObject().value("twoNode").toBool(true), false);
+                QVERIFY(c.raw.value("anim").toObject().value("tracks").toObject().contains("cam.posZ"));
+            } else if (c.kind == "light") {
+                ++lights;
+                QCOMPARE(c.raw.value("light3D").toObject().value("kind").toString(), QString("spot"));
+                QCOMPARE(c.raw.value("light3D").toObject().value("castsShadows").toBool(), true);
+            } else if (c.raw.value("layer3D").toObject().value("is3D").toBool() && c.id != id) {
+                ++nulls;
+            } else if (c.id == id) {
+                QCOMPARE(c.raw.value("layer3D").toObject().value("rotY").toDouble(), 10.0);
+            }
+        }
+        QCOMPARE(cameras, 1);
+        QCOMPARE(lights, 1);
+        QCOMPARE(nulls, 1);
+
+        QVERIFY(s->undo()); // the sequence camera's fov
+        QCOMPARE(s->cameraData(QString()).value("fov").toDouble(50), 50.0);
+        QVERIFY(s->redo());
+        QVERIFY(!s->setCamera(id, "posX", 1)); // not a camera layer
+        QVERIFY(!s->setLayer3D(cam, "posZ", 1)); // a camera is not a 3D layer
+        QVERIFY(!s->setLight(QString(), "kind", "laser"));
+    }
+};
+
+QTEST_GUILESS_MAIN(Layer3DTest)
+#include "tst_layer3d.moc"
