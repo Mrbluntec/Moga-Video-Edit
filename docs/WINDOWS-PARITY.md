@@ -25,7 +25,7 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 | 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, **partículas**, parenting | hecho: 59 efectos, las 38 reveals de transición + 6 directas (la nota «13 dibujadas» era errónea), **partículas completas** (`particles.{h,cpp}`, 2026-12-15), **parenting** y **motion blur** (CPU) |
 | 7 | 3D: capas, cámara, luces, extrusión, modelos | pendiente (solo round-trip JSON; el JSON se conserva `editsession.cpp:829`) |
 | 8 | Export H.264/ProRes 4444 alfa + audio WAV/FLAC/AAC | hecho: H.264, ProRes 4444 alfa, **FFV1 (MKV alfa)**, **WebM VP9 alfa**, **GIF**, **APNG**, **secuencia PNG**, **loudness BS.1770 propio (±0.001 LU)**, **SRT** (File > Export Captions + sidecar). **Fuera por no estar en el FFmpeg LGPL:** HEVC, ProRes 422/XQ, DNxHR, AV1, MP3, EXR. **Pendientes:** pitch |
-| 9 | MCP (87 herramientas), tracking, análisis de medios, Magic, HDR | servidor MCP en 127.0.0.1:47920; 104 herramientas listadas, 60 reales y 44 «not supported on Windows yet» |
+| 9 | MCP (87 herramientas), tracking, análisis de medios, Magic, HDR | servidor MCP en 127.0.0.1:47920; 104 herramientas listadas, 73 reales y 31 «not supported on Windows yet». Ahora reales: set_parent, freeze_frame, reverse_clip, detach_audio, align_clips, distribute_clips, close_gaps, ripple_trim, copy_properties, even_out_levels, make_proxies, reload_media, set_settings (parcial). Siguen sin soporte (31): 3D, tracking, IA, descargas, Lottie, package, Motion Tools, list_shortcuts/set_shortcut (atajos fijos en QML) |
 
 ## Hecho el 15 de diciembre de 2026 (relevo de la sesión de Codex)
 
@@ -93,3 +93,6 @@ Trabajo aprobado con reservas (sin commit en `windows/` hasta esta fecha). Pendi
 10. **Captions:** sobrescribe un `.srt` existente sin avisar.
 11. **Loudness:** el tope usa pico de muestra, no true peak.
 12. **Strokes de máscara:** `strokeWidth` sin límite en proyecto cargado hace lento el blur de dureza.
+13. **make_proxies:** asíncrono y ancho fijo 640; Mac espera el resultado. Confirmar paridad de comportamiento.
+14. **even_out_levels:** mide por ventanas de 50 ms; test débil; puede diferir unos dB de Mac.
+15. **Offset de títulos con keyframes en align/distribute:** no verificado contra Mac.

@@ -100,7 +100,7 @@ private slots:
             QVERIFY2(names.contains(QLatin1String(n)), n);
         const QStringList real = tools->supportedNames(), none = tools->unsupportedNames();
         QCOMPARE(real.size() + none.size(), tools->names().size());
-        QVERIFY(real.size() >= 45);
+        QVERIFY(real.size() >= 72);
         for (const QString &n : none)
             QVERIFY2(!tools->unsupportedReason(n).isEmpty(), qPrintable(n));
         qInfo() << "MCP tools:" << tools->names().size() << "listed," << real.size() << "implemented," << none.size()
@@ -221,6 +221,147 @@ private slots:
         QVERIFY(call("delete_clips", {{"clip_ids", QJsonArray{titleId}}}).value("ok").toBool());
         QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool());
         QVERIFY(call("get_project", {}).value("can_undo").toBool());
+    }
+
+    // The timeline operations that used to answer "not supported": one case per tool, each one undo step.
+    void timelineTools()
+    {
+        QVERIFY(call("new_project", {{"width", 1280}, {"height", 720}, {"fps", 30}}).value("ok").toBool());
+        const QString asset = call("import_media", {{"paths", QJsonArray{dataPath("a_clip.mp4")}}})
+                                  .value("imported").toArray().first().toObject().value("id").toString();
+        const auto clips = [&] { return c->session().activeComposition().clips; };
+        const auto find = [&](const QString &id) {
+            for (const moga::Clip &k : clips())
+                if (k.id == id)
+                    return k;
+            return moga::Clip();
+        };
+        const auto undo = [&] { QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool()); };
+        const auto firstOf = [&](const QJsonObject &o) { return o.value("clips").toArray().first().toObject().value("id").toString(); };
+
+        const QString video = firstOf(call("add_clip", {{"asset_id", asset}, {"start", 0}, {"track", "V1"}}));
+        QVERIFY(!video.isEmpty());
+        const moga::Clip original = find(video);
+        const QString link = original.linkId.value_or(QString());
+
+        // set_parent
+        const QString solid = firstOf(call("add_solid", {{"color", "#336699"}, {"start", 0}, {"duration", 2}, {"track", "V2"}}));
+        QVERIFY(call("set_parent", {{"clip_id", solid}, {"parent_id", video}}).value("ok").toBool());
+        QCOMPARE(c->session().parentOf(solid), video);
+        QVERIFY(errorOf("set_parent", {{"clip_id", video}, {"parent_id", solid}}).length() > 0); // upwards: not offered
+        QVERIFY(errorOf("set_parent", {{"clip_id", solid}, {"parent_id", solid}}).contains("its own parent"));
+        undo();
+        QVERIFY(c->session().parentOf(solid).isEmpty());
+        QVERIFY(call("set_parent", {{"clip_id", solid}, {"parent_id", video}}).value("ok").toBool());
+        QVERIFY(call("set_parent", {{"clip_id", solid}}).value("ok").toBool()); // let go
+        QVERIFY(c->session().parentOf(solid).isEmpty());
+
+        // reverse_clip: the same stretch of footage from the other end, and back again
+        const int before = clips().size();
+        QVERIFY(call("reverse_clip", {{"clip_id", video}}).value("ok").toBool());
+        QVERIFY(find(video).raw.value("reversed").toBool());
+        QVERIFY(call("reverse_clip", {{"clip_id", video}}).value("ok").toBool());
+        QVERIFY(!find(video).raw.contains("reversed"));
+        QCOMPARE(find(video).sourceStart, original.sourceStart);
+        QCOMPARE(clips().size(), before);
+
+        // detach_audio (when the footage has sound it is linked)
+        if (!link.isEmpty()) {
+            QVERIFY(call("detach_audio", {{"clip_id", video}}).value("ok").toBool());
+            QVERIFY(!find(video).linkId.has_value());
+            undo();
+            QVERIFY(find(video).linkId.has_value());
+        } else {
+            QVERIFY(errorOf("detach_audio", {{"clip_id", video}}).contains("isn't linked"));
+        }
+
+        // align_clips / distribute_clips on three solids
+        QStringList three;
+        for (int i = 0; i < 3; ++i)
+            three << firstOf(call("add_solid", {{"color", "#AA5500"}, {"start", 10.0 + i * 3}, {"duration", 2}}));
+        QVERIFY(call("set_transform", {{"clip_id", three[0]}, {"scale", 0.3}, {"x", -0.4}}).value("ok").toBool());
+        QVERIFY(call("set_transform", {{"clip_id", three[1]}, {"scale", 0.3}, {"x", 0.3}}).value("ok").toBool());
+        QVERIFY(call("set_transform", {{"clip_id", three[2]}, {"scale", 0.3}, {"x", 0.4}}).value("ok").toBool());
+        QVERIFY(call("distribute_clips", {{"clip_ids", QJsonArray::fromStringList(three)}, {"axis", "horizontal"}}).value("ok").toBool());
+        const auto xOf = [&](const QString &id) { return find(id).raw.value("transform").toObject().value("x").toDouble(); };
+        QVERIFY(std::abs(xOf(three[1]) - (xOf(three[0]) + xOf(three[2])) / 2) < 1e-9);
+        QVERIFY(errorOf("distribute_clips", {{"clip_ids", QJsonArray{three[0], three[1]}}, {"axis", "horizontal"}}).contains("at least 3"));
+        QVERIFY(call("align_clips", {{"clip_ids", QJsonArray{three[0]}}, {"alignment", "left"}}).value("ok").toBool());
+        QVERIFY(xOf(three[0]) < -0.3); // against the left edge of the frame
+        QVERIFY(call("align_clips", {{"clip_ids", QJsonArray{three[0]}}, {"alignment", "center_frame"}}).value("ok").toBool());
+        QCOMPARE(find(three[0]).raw.contains("transform") ? xOf(three[0]) : 0.0, 0.0);
+        undo();
+        QVERIFY(xOf(three[0]) < -0.3);
+        QVERIFY(errorOf("align_clips", {{"clip_ids", QJsonArray{three[0]}}, {"alignment", "sideways"}}).length() > 0);
+
+        // freeze_frame: cut, hold, and what follows moves along
+        const moga::Clip after = find(three[0]);
+        QVERIFY(call("delete_clips", {{"clip_ids", QJsonArray::fromStringList(three)}}).value("ok").toBool());
+        const moga::Clip v = find(video);
+        const QString held = firstOf(call("freeze_frame", {{"clip_id", video}, {"at", v.start + v.duration / 2}, {"seconds", 1.5}}));
+        QVERIFY(!held.isEmpty());
+        QVERIFY(find(held).raw.value("freeze").toBool());
+        QCOMPARE(find(held).duration, 1.5);
+        QVERIFY(errorOf("freeze_frame", {{"clip_id", held}}).contains("video clip"));
+        QVERIFY(errorOf("freeze_frame", {{"clip_id", video}, {"at", 99999}}).length() > 0);
+        undo();
+        QVERIFY(find(held).id.isEmpty());
+        Q_UNUSED(after)
+
+        // close_gaps and ripple_trim: a clip moved away leaves a gap that closes
+        QVERIFY(call("add_track", {{"kind", "video"}}).value("ok").toBool());
+        const QString second = firstOf(call("add_clip", {{"asset_id", asset}, {"start", 40}, {"track", "V3"}}));
+        QVERIFY(!second.isEmpty());
+        // Gaps between clips close from the first clip on; the empty stretch before the first one stays.
+        const QString third = firstOf(call("add_clip", {{"asset_id", asset}, {"start", 50}, {"track", "V3"}}));
+        QVERIFY(!third.isEmpty());
+        const double firstEnd = find(second).end();
+        QVERIFY(call("close_gaps", {{"tracks", QJsonArray{"V3"}}}).value("changed").toBool());
+        QCOMPARE(find(second).start, 40.0);
+        QVERIFY(std::abs(find(third).start - firstEnd) < 1e-6);
+        QVERIFY(!call("close_gaps", {{"tracks", QJsonArray{"V3"}}}).value("changed").toBool());
+        undo();
+        QCOMPARE(find(third).start, 50.0);
+        QVERIFY(errorOf("close_gaps", {{"tracks", QJsonArray{"V3"}}, {"at", 40.1}}).length() > 0); // a clip is there
+        QVERIFY(call("close_gaps", {{"tracks", QJsonArray{"V3"}}, {"at", 5}}).value("ok").toBool());
+        QVERIFY(find(second).start < 39); // as far left as its sound fits
+
+        const moga::Clip target = find(second);
+        const double mid = target.start + target.duration / 2;
+        const double length = target.duration;
+        const QJsonObject trimmed = call("ripple_trim", {{"side", "start"}, {"time", mid}});
+        QVERIFY(trimmed.value("ok").toBool());
+        QVERIFY(std::abs(trimmed.value("removed_seconds").toDouble() - length / 2) < 0.1);
+        QVERIFY(errorOf("ripple_trim", {{"side", "end"}, {"time", 500}}).contains("Nothing to trim"));
+        undo();
+
+        // copy_properties: the grade of one clip onto another, then everything
+        QVERIFY(call("set_grade", {{"clip_ids", QJsonArray{video}}, {"exposure", 0.5}}).value("ok").toBool());
+        QVERIFY(call("set_transform", {{"clip_id", video}, {"scale", 1.4}}).value("ok").toBool());
+        QVERIFY(!find(second).raw.contains("grade") || find(second).raw.value("grade") != find(video).raw.value("grade"));
+        QVERIFY(call("copy_properties", {{"from_clip_id", video}, {"to_clip_ids", QJsonArray{second}}, {"only", "grade"}}).value("ok").toBool());
+        QCOMPARE(find(second).raw.value("grade"), find(video).raw.value("grade"));
+        QVERIFY(!find(second).raw.contains("transform"));
+        QVERIFY(call("copy_properties", {{"from_clip_id", video}, {"to_clip_ids", QJsonArray{second}}}).value("ok").toBool());
+        QCOMPARE(find(second).raw.value("transform"), find(video).raw.value("transform"));
+        undo();
+        QVERIFY(!find(second).raw.contains("transform"));
+        QVERIFY(errorOf("copy_properties", {{"from_clip_id", solid}, {"to_clip_ids", QJsonArray{second}}, {"only", "grade"}}).contains("colour grade"));
+
+        // even_out_levels: only audio with a measurable level
+        const QString lastError = errorOf("even_out_levels", {});
+        if (!link.isEmpty()) {
+            QVERIFY2(lastError.isEmpty() || lastError.contains("measurable"), qPrintable(lastError));
+        }
+
+        // make_proxies / reload_media
+        QVERIFY(call("make_proxies", {{"asset_ids", QJsonArray{asset}}}).value("ok").toBool());
+        QVERIFY(call("reload_media", {{"asset_ids", QJsonArray{asset}}}).value("reloaded").toBool());
+        QVERIFY(call("set_settings", {{"autosave", false}, {"media_layout", "list"}, {"theme", "dark"}}).value("not_applied").toArray().size() == 1);
+        QVERIFY(!call("get_settings", {}).value("autosave").toBool());
+        QCOMPARE(call("get_settings", {}).value("media_layout").toString(), QStringLiteral("list"));
+        QVERIFY(call("set_settings", {{"autosave", true}, {"media_layout", "thumbnails"}}).value("ok").toBool());
+        QVERIFY(errorOf("reload_media", {{"folders", QJsonArray{"C:/nowhere"}}}).contains("not supported"));
     }
 
     void readOnlyCatalogues()

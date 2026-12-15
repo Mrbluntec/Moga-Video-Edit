@@ -3,6 +3,7 @@
 #include "model.h"
 
 #include <QJsonArray>
+#include <QHash>
 #include <QSet>
 #include <QStringList>
 #include <QVariant>
@@ -143,6 +144,32 @@ public:
     bool setParent(const QString &clipId, const QString &parentId);
     QStringList parentCandidates(const QString &clipId) const; // clip ids the Parent menu offers
     QString parentOf(const QString &clipId) const;
+
+    // --- Timeline operations of the MCP tools (the Mac EditorModel's) --------------------------------
+    // Cuts a video clip at `at` (default its middle), holds that frame for `seconds` (default 2) and
+    // moves what follows on those tracks along. Returns the held clip's id. One undo step.
+    QString freezeFrame(const QString &clipId, std::optional<double> at = std::nullopt, double seconds = 2);
+    // Plays the clip (and its linked sound) backwards; again plays it forwards. Returns the clips changed.
+    QStringList reverseClip(const QString &clipId);
+    // Takes the link off a clip and its partners, so each moves on its own.
+    bool detachAudio(const QString &clipId);
+    // alignment: left, center_h, right, top, center_v, bottom, center_frame. Relative to the frame, or to
+    // the 80% Title Safe box. `atTime` is where animated positions take their key.
+    bool alignClips(const QStringList &clipIds, const QString &alignment, bool safeMargin, double atTime);
+    // Spaces the centres of 3 or more clips evenly along an axis.
+    bool distributeClips(const QStringList &clipIds, bool horizontal, double atTime);
+    // Closes the empty stretches of the tracks (all when empty); with `at`, only the gap at that time
+    // on the one track named.
+    bool closeGaps(const QStringList &trackIds, std::optional<double> at = std::nullopt);
+    // Removes the part of the clips under `time` before it (head) or after it, and closes the hole. The
+    // tracks of `selected` (and their links) are cut, or every unlocked track when none is under the
+    // time. Returns the seconds removed (0: nothing).
+    double rippleTrim(double time, bool head, const QStringList &selected = {});
+    // Paste Properties: transform, mask, fades, grade, level of one clip onto others (gradeOnly: the
+    // colour alone: grade, hue/saturation, levels).
+    bool copyProperties(const QString &fromId, const QStringList &toIds, bool gradeOnly);
+    // Sets the clip gain (dB, -24..12) of several audio clips as one undo step.
+    bool setGains(const QHash<QString, double> &gains);
 
     // The 3D switch (Layer3D.is3D) of a layer. Only the switch is stored and shown: there is no 3D renderer.
     bool set3D(const QString &clipId, bool on);

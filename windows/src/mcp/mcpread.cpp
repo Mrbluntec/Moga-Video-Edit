@@ -270,7 +270,11 @@ void registerRead(Registry &r, Context &ctx)
     r.sync.insert("get_settings", [x](const QJsonObject &) -> QJsonValue {
         return QJsonObject{{"snapping", x->c.snapping()},
                            {"preview_divisor", x->c.previewDivisor()},
-                           {"autosave", true},
+                           {"autosave", x->c.pref(QStringLiteral("autosave"), true).toBool()},
+                           {"play_from_skimmer", x->c.pref(QStringLiteral("skimmer"), false).toBool()},
+                           {"media_layout", x->c.pref(QStringLiteral("mediaView"), QStringLiteral("grid")).toString() == QLatin1String("list")
+                                                ? "list" : "thumbnails"},
+                           {"speech_language", x->c.pref(QStringLiteral("speechLanguage"), QString()).toString()},
                            {"platform", "windows"}};
     });
 
