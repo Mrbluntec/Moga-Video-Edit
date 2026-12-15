@@ -3604,22 +3604,25 @@ enum SelfTest {
         let save = press("s", code: 1, .command).flatMap(keys.action(for:))
         let ripple = press("\u{7f}", code: 51, .shift).flatMap(keys.action(for:))
         let findOK = space == .playPause && scrub == .audioScrubbing && save == .save && ripple == .rippleDelete
-        // P for Snapping; then S (Snapping's old key) for Loop, which has to take it from nobody.
-        keys.set(.snapping, to: KeyCombo("p"))
-        let taken = keys.set(.loop, to: KeyCombo("s"))
-        let moved = keys.action(for: KeyCombo("p")) == .snapping && keys.action(for: KeyCombo("s")) == .loop && taken == nil
+        // After Effects' reveal keys, with Snapping and Sticky moved out of their way.
+        let revealOK = keys.action(for: KeyCombo("s")) == .revealScale && keys.action(for: KeyCombo("r")) == .revealRotation
+            && keys.action(for: KeyCombo("n")) == .snapping && keys.action(for: KeyCombo("r", shift: true)) == .sticky
+        // J for Snapping; then N (Snapping's default) for Loop, which has to take it from nobody.
+        keys.set(.snapping, to: KeyCombo("j"))
+        let taken = keys.set(.loop, to: KeyCombo("n"))
+        let moved = keys.action(for: KeyCombo("j")) == .snapping && keys.action(for: KeyCombo("n")) == .loop && taken == nil
         // ⇧S for Loop takes it from Audio Scrubbing.
         let stolen = keys.set(.loop, to: KeyCombo("s", shift: true))
         let stealOK = stolen == .audioScrubbing && keys.combos(.audioScrubbing).isEmpty
         let reloaded = ShortcutStore()
-        let persisted = reloaded.combos(.snapping) == [KeyCombo("p")]
+        let persisted = reloaded.combos(.snapping) == [KeyCombo("j")]
         reloaded.resetAll()
         let resetOK = ShortcutStore().combos(.snapping) == ShortcutAction.snapping.defaults
         // Delete shows its ⌫ in the menu (typed in a field or a sheet it goes there, not to the clips);
         // other plain named keys, like Space, stay with the editor window.
         let menuOK = reloaded.menu(.delete) != nil && reloaded.menu(.playPause) == nil && reloaded.menu(.save) != nil
-        let good = findOK && moved && stealOK && persisted && resetOK && menuOK
-        log("SHORTCUTS \(good ? "OK" : "FAIL") find=\(findOK) move=\(moved) steal=\(stealOK) saved=\(persisted) reset=\(resetOK) menu=\(menuOK)")
+        let good = findOK && revealOK && moved && stealOK && persisted && resetOK && menuOK
+        log("SHORTCUTS \(good ? "OK" : "FAIL") find=\(findOK) reveal=\(revealOK) move=\(moved) steal=\(stealOK) saved=\(persisted) reset=\(resetOK) menu=\(menuOK)")
         selfTest.ok = selfTest.ok && good
     }
 

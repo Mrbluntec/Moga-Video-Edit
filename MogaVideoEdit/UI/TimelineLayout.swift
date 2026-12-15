@@ -1,12 +1,46 @@
 import AppKit
 
+/// MOGA: qué propiedades se ven bajo cada capa (U, P, S, R, T de After Effects, o el chevron).
+struct TrackReveal: Equatable {
+    enum Mode: String, CaseIterable {
+        case all, keyframed, position, scale, rotation, opacity
+
+        /// Si el modo enseña la fila de esta propiedad (`.keyframed` depende de los clips, no de la clave).
+        func shows(_ key: String) -> Bool {
+            switch self {
+            case .all, .keyframed: true
+            case .position: ["x", "y", "posZ", "cam.posX", "cam.posY", "cam.posZ", "light.posX", "light.posY", "light.posZ"].contains(key)
+            case .scale: key == AnimProp.scale.rawValue
+            case .rotation: ["rotation", "rotX", "rotY", "cam.rotX", "cam.rotY", "cam.rotZ"].contains(key)
+            case .opacity: key == AnimProp.opacity.rawValue
+            }
+        }
+    }
+
+    var modes: [UUID: Mode] = [:]
+
+    var isEmpty: Bool { modes.isEmpty }
+    func contains(_ trackID: UUID) -> Bool { modes[trackID] != nil }
+}
+
 /// Vertical arrangement of the timeline, shared by the canvas and the track headers.
 struct TimelineLayout {
     static let ruler: CGFloat = 26
     static let zone: CGFloat = 26
     static let gap: CGFloat = 1
     static let divider: CGFloat = 9
-    static let headerWidth: CGFloat = 304
+    // MOGA: anchos de las columnas de la cabecera (los comparten las filas y la cabecera de columnas).
+    static let headerInset: CGFloat = 6
+    static let columnSpacing: CGFloat = 4
+    /// Chevron (20) + etiqueta de color (4) + nombre de pista (26) y sus dos separaciones.
+    static let layerColumn: CGFloat = 58
+    /// Ojo/candado o M/S/candado.
+    static let switchColumn: CGFloat = 68
+    static let sourceColumn: CGFloat = 134
+    static let threeDColumn: CGFloat = 22
+    static let blurColumn: CGFloat = 20
+    static let modeColumn: CGFloat = 60
+    static let headerWidth: CGFloat = 456
     static let propRowHeight: CGFloat = 22
 
     struct Row {
@@ -91,17 +125,26 @@ struct TimelineLayout {
         return specs
     }
 
+    /// Las filas que se ven bajo una pista según lo que se haya pedido revelar.
+    static func propSpecs(for track: Track, in project: Project, mode: TrackReveal.Mode) -> [PropSpec] {
+        let specs = propSpecs(for: track, in: project)
+        guard mode == .keyframed else { return specs.filter { mode.shows($0.key) } }
+        let clips = project.clips.filter { $0.trackID == track.id }
+        return specs.filter { spec in clips.contains { $0.anim?.track(spec.key)?.keys.isEmpty == false } }
+    }
+
     /// Altura adicional que ocupan las capas desplegadas (para scroll vertical sincronizado).
-    static func extraHeight(project: Project, expanded: Set<UUID>) -> CGFloat {
+    static func extraHeight(project: Project, expanded: TrackReveal) -> CGFloat {
         guard !expanded.isEmpty else { return 0 }
         var total: CGFloat = 0
-        for t in project.videoTracks where expanded.contains(t.id) {
-            total += CGFloat(propSpecs(for: t, in: project).count) * (propRowHeight + gap)
+        for t in project.videoTracks {
+            guard let mode = expanded.modes[t.id] else { continue }
+            total += CGFloat(propSpecs(for: t, in: project, mode: mode).count) * (propRowHeight + gap)
         }
         return total
     }
 
-    init(project: Project, rowHeight: CGFloat, expanded: Set<UUID> = []) {
+    init(project: Project, rowHeight: CGFloat, expanded: TrackReveal = TrackReveal()) {
         var y: CGFloat = 0
         if project.captions != nil {
             captionY = y
@@ -112,8 +155,8 @@ struct TimelineLayout {
         for (i, t) in project.videoTracks.enumerated().reversed() {
             rows.append(Row(track: t, index: i, y: y, height: rowHeight))
             y += rowHeight + Self.gap
-            if expanded.contains(t.id) {
-                for spec in Self.propSpecs(for: t, in: project) {
+            if let mode = expanded.modes[t.id] {
+                for spec in Self.propSpecs(for: t, in: project, mode: mode) {
                     propRows.append(PropRow(
                         id: "\(t.id.uuidString):\(spec.key)",
                         track: t,

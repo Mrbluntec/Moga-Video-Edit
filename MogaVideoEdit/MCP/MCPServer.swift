@@ -106,9 +106,12 @@ final class MCPServer: ObservableObject {
             Task { @MainActor in
                 var buf = buffer
                 if let data { buf.append(data) }
-                if let request = HTTPRequest(buf) {
+                if let status = HTTPRequest.rejection(buf) {
+                    let head = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                } else if let request = HTTPRequest(buf) {
                     await self.respond(conn, request)
-                } else if complete || error != nil || buf.count > 32 << 20 {
+                } else if complete || error != nil || buf.count > HTTPRequest.maxBody + (64 << 10) {
                     conn.cancel()
                 } else {
                     self.receive(conn, buffer: buf)
@@ -200,6 +203,21 @@ struct HTTPRequest {
     let headers: [String: String]
     let body: Data
 
+    static let maxBody = 32 << 20
+
+    /// The status to refuse with when the headers have arrived and Content-Length is unacceptable.
+    static func rejection(_ data: Data) -> String? {
+        guard let end = data.range(of: Data("\r\n\r\n".utf8)),
+              let head = String(data: data[data.startIndex..<end.lowerBound], encoding: .utf8) else { return nil }
+        for line in head.components(separatedBy: "\r\n").dropFirst() {
+            guard let colon = line.firstIndex(of: ":"),
+                  line[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == "content-length" else { continue }
+            guard let n = Int(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)), n >= 0 else { return "400 Bad Request" }
+            if n > maxBody { return "413 Payload Too Large" }
+        }
+        return nil
+    }
+
     /// Nil until the whole request (headers and body) has arrived.
     init?(_ data: Data) {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
@@ -214,7 +232,7 @@ struct HTTPRequest {
         }
         let length = Int(h["content-length"] ?? "0") ?? 0
         let bodyStart = end.upperBound
-        guard data.count - (bodyStart - data.startIndex) >= length else { return nil }
+        guard (0...Self.maxBody).contains(length), data.count - (bodyStart - data.startIndex) >= length else { return nil }
         method = String(parts[0])
         path = String(parts[1])
         headers = h
@@ -356,6 +374,7 @@ enum MCPHandler {
         case "trim_clip": return on("trimming", clip())
         case "split_clip": return on("splitting", clip())
         case "delete_clips": return "removing clips"
+        case "rename_composition", "delete_composition": return "arranging compositions"
         case "duplicate_clip": return on("duplicating", clip())
         case "set_speed", "set_speed_ramp": return on("changing the speed of", clip())
         case "reverse_clip": return on("reversing", clip())

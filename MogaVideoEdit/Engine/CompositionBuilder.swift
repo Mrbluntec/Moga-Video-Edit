@@ -119,7 +119,6 @@ enum CompositionBuilder {
         let clipsByTrack = Dictionary(grouping: project.clips, by: \.trackID)
             .mapValues { $0.sorted { $0.start < $1.start } }
         let hasTransitions = project.clips.contains { $0.transitionIn != nil }
-        let tol = 0.5 / project.fps
 
         // Video
         var layers: [RenderLayer] = []
@@ -130,6 +129,7 @@ enum CompositionBuilder {
         // MOGA: el 3D se mide en pixeles del proyecto, y el lienzo puede ser mas pequeno (el visor, la
         // exportacion): la camara y las profundidades se pasan a las unidades del lienzo.
         let unitScale = canvas.height / CGFloat(max(project.height, 1))
+        let video = VideoBuild(comp: comp, media: media, canvas: canvas, hdr: hdr, exporting: exporting)
 
         // MOGA: los clips que se usan como mate de otro: su imagen no se dibuja, sólo recorta.
         let matteIDs = Set(project.clips.compactMap { $0.matteClipID })
@@ -146,73 +146,21 @@ enum CompositionBuilder {
                     }
                 }
                 let clips = clipsByTrack[track.id] ?? []
-                // Clips alternate between two composition tracks, so neighbours can overlap in a transition.
-                var compTracks: [AVMutableCompositionTrack?] = [nil, nil]
-                var cursors: [CMTime] = [.zero, .zero]
+                var lanes = Lanes()
                 for (index, clip) in clips.enumerated() {
                     // MOGA: la cadena de emparentado de la capa (su padre, su abuelo...): la
                     // transformación que hereda. Se resuelve con los clips del proyecto y no con
                     // las capas dibujadas: un padre en una pista oculta sigue moviendo a sus hijos.
                     let ancestors = ParentChain.of(clip, in: project, unitScale: unitScale).nodes
-                    let plan: TransitionPlan
-                    if hasTransitions && clip.kind != .audio {
-                        let prev = index > 0 && clips[index - 1].kind != .audio && abs(clips[index - 1].end - clip.start) <= tol ? clips[index - 1] : nil
-                        let next = index + 1 < clips.count && clips[index + 1].kind != .audio && abs(clips[index + 1].start - clip.end) <= tol ? clips[index + 1] : nil
-                        plan = project.transitionPlan(clip, previous: prev, next: next)
-                    } else {
-                        plan = TransitionPlan()
-                    }
+                    let plan = hasTransitions ? Self.transitionPlan(at: index, of: clips, in: project) : TransitionPlan()
                     switch clip.kind {
-                    case .video where clip.playsBackwards:
-                        // Read backwards from the file as it plays; no composition track needed.
-                        guard let id = clip.assetID, let rt = runtime(id),
-                              let frames = hdr && rt.sourceColor.isHDR ? rt.hdrFrames : rt.reverseFrames,
-                              let asset = project.asset(id) else { continue }
-                        let length = asset.duration
-                        var shown = clip
-                        shown.start -= plan.leadIn
-                        shown.sourceStart = clip.sourceTime(at: shown.start)
-                        hash(shown, media: media, exporting: exporting, into: &hasher)
-                        let limit = Int(max(canvas.width, canvas.height).rounded())
-                        let fills = !rt.hasAlpha && asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
-                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
-                                                  cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
-                                                  scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
-                                                  fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
-                    case .video where clip.assetID.flatMap { runtime($0) }.map { hdr ? !$0.sourceColor.isHDR : !$0.sourceColor.isStandard } == true:
-                        // Read from the file as it plays, so the compositor gets the file's own pixels; no composition
-                        // track needed. An SDR project: HDR and Log. An HDR project: SDR and Log.
-                        guard let id = clip.assetID, let rt = runtime(id), let frames = rt.reverseFrames else { continue }
-                        var shown = clip
-                        shown.start -= plan.leadIn
-                        if !clip.isFreeze { shown.sourceStart = clip.sourceTime(at: shown.start) }
-                        hash(shown, media: media, exporting: exporting, into: &hasher)
-                        let limit = Int(max(canvas.width, canvas.height).rounded())
-                        let asset = project.asset(id)
-                        let fills = !rt.hasAlpha && (asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false)
-                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
-                                                  cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
-                                                  scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
-                                                  fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
                     case .video:
-                        guard let id = clip.assetID, let rt = runtime(id), let src = rt.videoTrack else { continue }
-                        let lane = index % 2
-                        if compTracks[lane] == nil {
-                            compTracks[lane] = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
-                            if let ct = compTracks[lane] { requiredTracks.append(ct.trackID) }
+                        if let layer = Self.videoLayer(clip, index: index, plan: plan, ancestors: ancestors,
+                                                       asset: project.asset(clip.assetID), isMatte: matteIDs.contains(clip.id),
+                                                       in: video, window: nil, lanes: &lanes,
+                                                       requiredTracks: &requiredTracks, hasher: &hasher) {
+                            layers.append(layer)
                         }
-                        // The stretch of media actually shown, including any a transition borrows.
-                        var shown = clip
-                        shown.start -= plan.leadIn
-                        if !clip.isFreeze { shown.sourceStart = clip.sourceTime(at: shown.start) }
-                        shown.duration += plan.leadIn + plan.tailOut
-                        guard let ct = compTracks[lane], insert(shown, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
-                        hash(shown, media: media, exporting: exporting, into: &hasher)
-                        let asset = project.asset(id)
-                        let fills = !rt.hasAlpha && (asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false)
-                        layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
-                                                  scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
-                                                  fillsCanvas: fills, isMatte: matteIDs.contains(clip.id)))
                     case .image:
                         guard let cg = media.still(clip.assetID) else { continue }
                         let img = CIImage(cgImage: cg)
@@ -230,9 +178,9 @@ enum CompositionBuilder {
                         layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .model3D(url), cube: GradeBaker.cube(for: clip.grade), plan: plan, fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
                     case .solid:
                         if let pid = clip.precompID, let sub = project.composition(pid),
-                           let subInst = Self.buildPrecompInstruction(sub, parentClip: clip, rootProject: project, media: media,
+                           let subInst = Self.buildPrecompInstruction(sub, parentClip: clip, parentPlan: plan, rootProject: project, media: media,
                                                                       comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
-                                                                      requiredTracks: &requiredTracks, hasher: &hasher, depth: 1, preview: preview,
+                                                                      requiredTracks: &requiredTracks, hasher: &hasher, depth: 1, window: 0...total, preview: preview,
                                                                       exporting: exporting) {
                             layers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(subInst),
                                                       cube: GradeBaker.cube(for: clip.grade), plan: plan,
@@ -276,135 +224,182 @@ enum CompositionBuilder {
         // Audio
         var mixParams: [AVMutableAudioMixInputParameters] = []
         var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
+        // Sounds crossing under a transition overlap, so they take turns on two (or more) composition tracks.
+        var rolls: [UUID: [(track: AVMutableCompositionTrack, params: AVMutableAudioMixInputParameters, cursor: CMTime)]] = [:]
+        /// One audio track's sounds, played on `lane`'s composition tracks. `scope` is the composition the track is in.
+        func addSounds(_ track: Track, _ clips: [Clip], in scope: Project, lane: UUID, trackGain: Double,
+                       audible: Bool, crossfades: Bool, window: ClosedRange<Double>? = nil, through: [Clip] = []) {
+            // `window` and `through` are for a precomp's sounds: the stretch its layer shows, and the layers
+            // (with fades) they're heard through.
+            // Ducking under another track: the level follows that track's sound.
+            let duckSpans: [(start: Double, end: Double)]? = !audible ? nil : track.duckUnder.flatMap { voice in
+                guard let v = scope.audioTracks.first(where: { $0.id == voice }), scope.isAudible(v) else { return nil }
+                return AudioLevels.activity(on: voice, project: scope, media: media)
+            }
+            let duckLow = dbToLinear(track.duckDB)
+            for clip in clips {
+                guard clip.speedRange.hi <= 32, clip.speedRange.lo >= 1.0 / 32,
+                      let id = clip.assetID, let rt = runtime(id), var src = rt.audioTrack else { continue }
+                var clip = clip
+                var sourceRange = rt.audioRange
+                if clip.playsBackwards {
+                    // The reversed sound runs from the end of the file's sound; line it up with the
+                    // file's length, which a reversed clip's source time is measured from.
+                    guard let r = media.reversedAudio(id), let length = project.asset(id)?.duration else { hasher.combine(-1); continue }
+                    clip.sourceStart += r.range.duration.seconds - length
+                    clip.ramp = clip.ramp?.shifted(by: r.range.duration.seconds - length)
+                    src = r.track
+                    sourceRange = r.range
+                    hasher.combine(-2)
+                }
+                // Under a transition the sound plays on past its edges, as its picture does.
+                let x = crossfades ? scope.audioCrossfade(clip) : AudioCrossfade()
+                let edges = clip
+                if x.leadIn > 0 || x.tailOut > 0 {
+                    clip.start -= x.leadIn
+                    clip.sourceStart = edges.sourceTime(at: clip.start)
+                    clip.duration += x.leadIn + x.tailOut
+                }
+                // Cut to the window only now, so the crossfades and the clip's own fades stay where they are.
+                if let window {
+                    guard let cut = trimmed(clip, to: window) else { continue }
+                    clip = cut
+                }
+                // Voice Isolation: the file's two made-ahead sounds (the voice, everything else), each at its share,
+                // in place of the file's own sound. Until they're made it plays as it was (a rebuild follows).
+                var sources: [(track: AVAssetTrack, range: CMTimeRange, share: Double)] = [(src, sourceRange, 1)]
+                if let e = clip.voiceIsolation, e.on, !clip.playsBackwards {
+                    if let stems = media.enhancedAudio(id) {
+                        let mix = e.mix
+                        sources = zip(stems, [mix.voice, mix.rest]).filter { $0.1 > 0.001 }.map { ($0.0.track, $0.0.range, $0.1) }
+                        hasher.combine(e)
+                    } else {
+                        hasher.combine(-3)
+                    }
+                }
+                hash(clip, media: media, exporting: exporting, into: &hasher)
+                hasher.combine(x)
+                let gain = Float(trackGain * dbToLinear(clip.gainDB))
+                let spans = duckSpans ?? []
+                let retimed = abs(clip.speed - 1) > 1e-6 || clip.isRamped
+                for source in sources {
+                    let at = time(clip.start)
+                    if !(rolls[lane] ?? []).contains(where: { $0.cursor <= at }) {
+                        guard let ct = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+                        let p = AVMutableAudioMixInputParameters(track: ct)
+                        mixParams.append(p)
+                        audioTracks[lane, default: []].append(ct.trackID)
+                        rolls[lane, default: []].append((ct, p, .zero))
+                    }
+                    guard let r = rolls[lane]?.firstIndex(where: { $0.cursor <= at }),
+                          insert(clip, source: source.track, range: source.range, into: rolls[lane]![r].track, cursor: &rolls[lane]![r].cursor) else { continue }
+                    let p = rolls[lane]![r].params
+                    if retimed { p.audioTimePitchAlgorithm = .spectral }
+                    // Its volume is set up to its scheduled end (a crossfade's included) even where its media runs out
+                    // sooner, and two ramps may never overlap on one track (AVFoundation throws, issue #22): the next
+                    // sound starts on this track no earlier.
+                    rolls[lane]![r].cursor = CMTimeMaximum(rolls[lane]![r].cursor, time(clip.end))
+                    let gain = gain * Float(source.share)
+                    if !spans.isEmpty || !x.isNone || window != nil {
+                        // Breakpoint-based piecewise-linear ramps: fine steps only inside fades, crossfades and
+                        // duck attack/release transitions, with single flat ramps across steady stretches.
+                        var marks: [Double] = [clip.start, clip.end]
+                        func addSteps(from a: Double, to b: Double, step: Double) {
+                            let lo = max(clip.start, a), hi = min(clip.end, b)
+                            guard hi > lo + 1e-4 else { return }
+                            var t = lo
+                            while t < hi - 1e-4 { marks.append(t); t += step }
+                            marks.append(hi)
+                        }
+                        if edges.fadeIn > 0 { addSteps(from: edges.start, to: edges.start + edges.fadeIn, step: edges.inCurve == .linear ? edges.fadeIn : 0.05) }
+                        if edges.fadeOut > 0 { addSteps(from: edges.end - edges.fadeOut, to: edges.end, step: edges.outCurve == .linear ? edges.fadeOut : 0.05) }
+                        if let f = x.fadeIn { addSteps(from: f.start, to: f.end, step: 1.0 / 60) }
+                        if let f = x.fadeOut { addSteps(from: f.start, to: f.end, step: 1.0 / 60) }
+                        for layer in through {
+                            if layer.fadeIn > 0 { addSteps(from: layer.start, to: layer.start + layer.fadeIn, step: 0.05) }
+                            if layer.fadeOut > 0 { addSteps(from: layer.end - layer.fadeOut, to: layer.end, step: 0.05) }
+                        }
+                        // Only inspect duck spans that overlap this clip (binary/range filter on sorted spans).
+                        let relevant = spans.filter { $0.end + 0.5 > clip.start && $0.start - 0.15 < clip.end }
+                        for s in relevant {
+                            for pt in [s.start - 0.15, s.start, s.end, s.end + 0.5] where pt > clip.start && pt < clip.end {
+                                marks.append(pt)
+                            }
+                        }
+                        marks.sort()
+                        // Deduplicate points closer than 1e-4s so AVFoundation never gets a zero-length ramp.
+                        var pts: [Double] = []
+                        for m in marks where pts.last.map({ m - $0 >= 1e-4 }) ?? true { pts.append(m) }
+                        if let last = pts.last, clip.end - last < 1e-4 { pts[pts.count - 1] = clip.end } else if pts.last != clip.end { pts.append(clip.end) }
+                        func level(_ t: Double) -> Float {
+                            let own = edges.fadeGain(at: min(max(t, edges.start), edges.end))
+                            let duck = relevant.isEmpty ? 1 : AudioLevels.duckGain(at: t, spans: relevant, low: duckLow)
+                            let layered = Self.layerGain(through, at: t)
+                            return gain * Float(own * x.gain(at: t) * duck * layered)
+                        }
+                        for i in 0..<(pts.count - 1) {
+                            let t0 = pts[i], t1 = pts[i + 1]
+                            let r0 = time(t0), r1 = time(t1)
+                            guard r1 > r0 else { continue }
+                            p.setVolumeRamp(fromStartVolume: level(t0), toEndVolume: level(t1), timeRange: CMTimeRange(start: r0, end: r1))
+                        }
+                        continue
+                    }
+                    let start = time(clip.start), end = time(clip.end)
+                    let fi = min(time(clip.fadeIn), end - start)
+                    let fo = min(time(clip.fadeOut), end - start - fi)
+                    if fi > .zero {
+                        ramp(p, from: start, duration: fi, gain: gain, curve: clip.inCurve, rising: true)
+                    }
+                    // Held for exactly its own stretch. A plain setVolume isn't kept until the next one: AVFoundation
+                    // slides from each to the next, so a clip sharing a composition track with a louder one later
+                    // came out louder (the three sounds of an Voice Isolation made that common).
+                    if end - fo > start + fi {
+                        p.setVolumeRamp(fromStartVolume: gain, toEndVolume: gain, timeRange: CMTimeRange(start: start + fi, end: end - fo))
+                    }
+                    if fo > .zero {
+                        ramp(p, from: end - fo, duration: fo, gain: gain, curve: clip.outCurve, rising: false)
+                    }
+                }
+            }
+        }
+        /// A precomp's sounds (and its precomps'), moved to where the layer shows them and cut to it.
+        func addPrecompSounds(_ parent: Clip, lane: UUID, window: ClosedRange<Double>, gain: Double,
+                              through: [Clip], depth: Int) {
+            guard depth <= 4, let pid = parent.precompID, let sub = project.composition(pid) else { return }
+            let gain = gain * dbToLinear(parent.gainDB)
+            let through = parent.fadeIn > 0 || parent.fadeOut > 0 ? through + [parent] : through
+            hasher.combine(through)
+            let scope = precompProject(sub, parent: parent, root: project)
+            let crossfades = scope.clips.contains { $0.transitionIn != nil }
+            for track in scope.audioTracks where scope.isAudible(track) {
+                hasher.combine(track.id)
+                let clips = scope.clips.filter { $0.trackID == track.id && $0.kind == .audio }
+                    .sorted { $0.start < $1.start }
+                addSounds(track, clips, in: scope, lane: lane, trackGain: gain * dbToLinear(track.gainDB),
+                          audible: true, crossfades: crossfades, window: window, through: through)
+            }
+            for clip in scope.clips where clip.precompID != nil && clip.precompID != sub.id {
+                let lo = max(window.lowerBound, clip.start), hi = min(window.upperBound, clip.end)
+                if hi > lo { addPrecompSounds(clip, lane: lane, window: lo...hi, gain: gain, through: through, depth: depth + 1) }
+            }
+        }
         if includeAudio {
             for track in project.audioTracks where keepAllTracks || project.isAudible(track) {
                 hasher.combine(track.id)
                 let audible = keepAllTracks || project.isAudible(track)
-                let clips = (clipsByTrack[track.id] ?? []).filter { $0.kind == .audio }
-                // Sounds crossing under a transition overlap, so they take turns on two (or more) composition tracks.
-                var rolls: [(track: AVMutableCompositionTrack, params: AVMutableAudioMixInputParameters, cursor: CMTime)] = []
                 // Playback (`keepAllTracks`) applies per-track gain dynamically in `AudioStream`, so dragging track
                 // gain never rebuilds the composition or restarts audio readers.
                 let trackGain = keepAllTracks ? 1.0 : (audible ? dbToLinear(track.gainDB) : 0)
-                // Ducking under another track: the level follows that track's sound.
-                let duckSpans: [(start: Double, end: Double)]? = !audible ? nil : track.duckUnder.flatMap { voice in
-                    guard let v = project.audioTracks.first(where: { $0.id == voice }), project.isAudible(v) else { return nil }
-                    return AudioLevels.activity(on: voice, project: project, media: media)
-                }
-                let duckLow = dbToLinear(track.duckDB)
-                for clip in clips {
-                    guard clip.speedRange.hi <= 32, clip.speedRange.lo >= 1.0 / 32,
-                          let id = clip.assetID, let rt = runtime(id), var src = rt.audioTrack else { continue }
-                    var clip = clip
-                    var sourceRange = rt.audioRange
-                    if clip.playsBackwards {
-                        // The reversed sound runs from the end of the file's sound; line it up with the
-                        // file's length, which a reversed clip's source time is measured from.
-                        guard let r = media.reversedAudio(id), let length = project.asset(id)?.duration else { hasher.combine(-1); continue }
-                        clip.sourceStart += r.range.duration.seconds - length
-                        clip.ramp = clip.ramp?.shifted(by: r.range.duration.seconds - length)
-                        src = r.track
-                        sourceRange = r.range
-                        hasher.combine(-2)
-                    }
-                    // Under a transition the sound plays on past its edges, as its picture does.
-                    let x = hasTransitions ? project.audioCrossfade(clip) : AudioCrossfade()
-                    let edges = clip
-                    if x.leadIn > 0 || x.tailOut > 0 {
-                        clip.start -= x.leadIn
-                        clip.sourceStart = edges.sourceTime(at: clip.start)
-                        clip.duration += x.leadIn + x.tailOut
-                    }
-                    // Voice Isolation: the file's two made-ahead sounds (the voice, everything else), each at its share,
-                    // in place of the file's own sound. Until they're made it plays as it was (a rebuild follows).
-                    var sources: [(track: AVAssetTrack, range: CMTimeRange, share: Double)] = [(src, sourceRange, 1)]
-                    if let e = clip.voiceIsolation, e.on, !clip.playsBackwards {
-                        if let stems = media.enhancedAudio(id) {
-                            let mix = e.mix
-                            sources = zip(stems, [mix.voice, mix.rest]).filter { $0.1 > 0.001 }.map { ($0.0.track, $0.0.range, $0.1) }
-                            hasher.combine(e)
-                        } else {
-                            hasher.combine(-3)
-                        }
-                    }
-                    hash(clip, media: media, exporting: exporting, into: &hasher)
-                    hasher.combine(x)
-                    let gain = Float(trackGain * dbToLinear(clip.gainDB))
-                    let spans = duckSpans ?? []
-                    let retimed = abs(clip.speed - 1) > 1e-6 || clip.isRamped
-                    for source in sources {
-                        let at = time(clip.start)
-                        if !rolls.contains(where: { $0.cursor <= at }) {
-                            guard let ct = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
-                            let p = AVMutableAudioMixInputParameters(track: ct)
-                            mixParams.append(p)
-                            audioTracks[track.id, default: []].append(ct.trackID)
-                            rolls.append((ct, p, .zero))
-                        }
-                        guard let r = rolls.firstIndex(where: { $0.cursor <= at }),
-                              insert(clip, source: source.track, range: source.range, into: rolls[r].track, cursor: &rolls[r].cursor) else { continue }
-                        let p = rolls[r].params
-                        if retimed { p.audioTimePitchAlgorithm = .spectral }
-                        // Its volume is set up to its scheduled end (a crossfade's included) even where its media runs out
-                        // sooner, and two ramps may never overlap on one track (AVFoundation throws, issue #22): the next
-                        // sound starts on this track no earlier.
-                        rolls[r].cursor = CMTimeMaximum(rolls[r].cursor, time(clip.end))
-                        let gain = gain * Float(source.share)
-                        if !spans.isEmpty || !x.isNone {
-                            // Breakpoint-based piecewise-linear ramps: fine steps only inside fades, crossfades and
-                            // duck attack/release transitions, with single flat ramps across steady stretches.
-                            var marks: [Double] = [clip.start, clip.end]
-                            func addSteps(from a: Double, to b: Double, step: Double) {
-                                let lo = max(clip.start, a), hi = min(clip.end, b)
-                                guard hi > lo + 1e-4 else { return }
-                                var t = lo
-                                while t < hi - 1e-4 { marks.append(t); t += step }
-                                marks.append(hi)
-                            }
-                            if edges.fadeIn > 0 { addSteps(from: edges.start, to: edges.start + edges.fadeIn, step: edges.inCurve == .linear ? edges.fadeIn : 0.05) }
-                            if edges.fadeOut > 0 { addSteps(from: edges.end - edges.fadeOut, to: edges.end, step: edges.outCurve == .linear ? edges.fadeOut : 0.05) }
-                            if let f = x.fadeIn { addSteps(from: f.start, to: f.end, step: 1.0 / 60) }
-                            if let f = x.fadeOut { addSteps(from: f.start, to: f.end, step: 1.0 / 60) }
-                            // Only inspect duck spans that overlap this clip (binary/range filter on sorted spans).
-                            let relevant = spans.filter { $0.end + 0.5 > clip.start && $0.start - 0.15 < clip.end }
-                            for s in relevant {
-                                for pt in [s.start - 0.15, s.start, s.end, s.end + 0.5] where pt > clip.start && pt < clip.end {
-                                    marks.append(pt)
-                                }
-                            }
-                            marks.sort()
-                            // Deduplicate points closer than 1e-4s so AVFoundation never gets a zero-length ramp.
-                            var pts: [Double] = []
-                            for m in marks where pts.last.map({ m - $0 >= 1e-4 }) ?? true { pts.append(m) }
-                            if let last = pts.last, clip.end - last < 1e-4 { pts[pts.count - 1] = clip.end } else if pts.last != clip.end { pts.append(clip.end) }
-                            func level(_ t: Double) -> Float {
-                                let own = edges.fadeGain(at: min(max(t, edges.start), edges.end))
-                                let duck = relevant.isEmpty ? 1 : AudioLevels.duckGain(at: t, spans: relevant, low: duckLow)
-                                return gain * Float(own * x.gain(at: t) * duck)
-                            }
-                            for i in 0..<(pts.count - 1) {
-                                let t0 = pts[i], t1 = pts[i + 1]
-                                let r0 = time(t0), r1 = time(t1)
-                                guard r1 > r0 else { continue }
-                                p.setVolumeRamp(fromStartVolume: level(t0), toEndVolume: level(t1), timeRange: CMTimeRange(start: r0, end: r1))
-                            }
-                            continue
-                        }
-                        let start = time(clip.start), end = time(clip.end)
-                        let fi = min(time(clip.fadeIn), end - start)
-                        let fo = min(time(clip.fadeOut), end - start - fi)
-                        if fi > .zero {
-                            ramp(p, from: start, duration: fi, gain: gain, curve: clip.inCurve, rising: true)
-                        }
-                        // Held for exactly its own stretch. A plain setVolume isn't kept until the next one: AVFoundation
-                        // slides from each to the next, so a clip sharing a composition track with a louder one later
-                        // came out louder (the three sounds of an Voice Isolation made that common).
-                        if end - fo > start + fi {
-                            p.setVolumeRamp(fromStartVolume: gain, toEndVolume: gain, timeRange: CMTimeRange(start: start + fi, end: end - fo))
-                        }
-                        if fo > .zero {
-                            ramp(p, from: end - fo, duration: fo, gain: gain, curve: clip.outCurve, rising: false)
-                        }
+                addSounds(track, (clipsByTrack[track.id] ?? []).filter { $0.kind == .audio }, in: project,
+                          lane: track.id, trackGain: trackGain, audible: audible, crossfades: hasTransitions)
+            }
+            // A precomp layer's sound goes on a lane named after its video track; a soloed audio track silences it
+            // (the player does that itself, AudioStream).
+            if keepAllTracks || !project.audioTracks.contains(where: \.solo) {
+                for track in project.videoTracks {
+                    for clip in clipsByTrack[track.id] ?? [] where clip.precompID != nil && clip.end > clip.start {
+                        addPrecompSounds(clip, lane: track.id, window: clip.start...clip.end, gain: 1, through: [], depth: 1)
                     }
                 }
             }
@@ -518,13 +513,12 @@ enum CompositionBuilder {
         let start = range.start, end = range.end
         var cuts: [CMTime] = [start, end]
         cuts.reserveCapacity(layers.count * 2 + 2)
-        for layer in layers {
-            if case .track = layer.source {
-                let s = CMTimeClampToRange(time(layer.start), range: range)
-                let e = CMTimeClampToRange(time(layer.end), range: range)
-                if s > start && s < end { cuts.append(s) }
-                if e > start && e < end { cuts.append(e) }
-            }
+        let shown = trackSpans(layers)
+        for span in shown {
+            let s = CMTimeClampToRange(time(span.start), range: range)
+            let e = CMTimeClampToRange(time(span.end), range: range)
+            if s > start && s < end { cuts.append(s) }
+            if e > start && e < end { cuts.append(e) }
         }
         cuts.sort { CMTimeCompare($0, $1) < 0 }
         var unique: [CMTime] = []
@@ -538,8 +532,8 @@ enum CompositionBuilder {
             let aSec = a.seconds, bSec = b.seconds
             var ids: [CMPersistentTrackID] = []
             var seen = Set<CMPersistentTrackID>()
-            for layer in layers where layer.end > aSec - 1e-3 && layer.start < bSec + 1e-3 {
-                if case .track(let tid, _) = layer.source, seen.insert(tid).inserted { ids.append(tid) }
+            for span in shown where span.end > aSec - 1e-3 && span.start < bSec + 1e-3 {
+                if seen.insert(span.id).inserted { ids.append(span.id) }
             }
             if let last = spans.last, last.trackSet == seen {
                 spans[spans.count - 1].end = b
@@ -558,6 +552,181 @@ enum CompositionBuilder {
                                        light3D: light3D, cameraLayers: cameraLayers, lightLayers: lightLayers,
                                        transparentBackground: transparentBackground, motionBlur: motionBlur, frameCache: frameCache)
         }
+    }
+
+    /// Hashes what a precomp layer's sound depends on and returns the sound clips inside it (nested ones too).
+    @MainActor
+    static func precompSounds(_ parent: Clip, project: Project, media: MediaStore, into h: inout Hasher,
+                              depth: Int = 1) -> [Clip] {
+        guard depth <= 4, let pid = parent.precompID, let sub = project.composition(pid) else { return [] }
+        h.combine(parent)
+        h.combine(sub.audioTracks)
+        // Its transitions crossfade the linked sounds, so the pictures they sit on count too.
+        if sub.clips.contains(where: { $0.transitionIn != nil }) {
+            for c in sub.clips where c.kind == .video { h.combine(c) }
+        }
+        var found: [Clip] = []
+        for c in sub.clips {
+            if c.kind == .audio {
+                h.combine(c)
+                if let id = c.assetID, let rt = media.runtimes[id] {
+                    h.combine(ObjectIdentifier(rt))
+                    h.combine(rt.reversedAudio != nil)
+                    h.combine(rt.enhancedAudio != nil)
+                }
+                found.append(c)
+            } else if c.precompID != nil, c.precompID != sub.id {
+                found += precompSounds(c, project: project, media: media, into: &h, depth: depth + 1)
+            }
+        }
+        return found
+    }
+
+    /// The composition tracks the layers read, precomps' included, each held within its precomp layer's stretch.
+    private static func trackSpans(_ layers: [RenderLayer], from lo: Double = -.infinity,
+                                   to hi: Double = .infinity) -> [(id: CMPersistentTrackID, start: Double, end: Double)] {
+        layers.flatMap { layer -> [(id: CMPersistentTrackID, start: Double, end: Double)] in
+            let a = max(lo, layer.start), b = min(hi, layer.end)
+            guard b > a else { return [] }
+            switch layer.source {
+            case .track(let id, _): return [(id, a, b)]
+            case .precomp(let sub): return trackSpans(sub.layers, from: a, to: b)
+            default: return []
+            }
+        }
+    }
+
+    /// The fades of the precomp layers a sound plays through, at a time on the timeline.
+    private static func layerGain(_ layers: [Clip], at t: Double) -> Double {
+        layers.reduce(1.0) { g, l in g * l.fadeGain(at: min(max(t, l.start), l.end)) }
+    }
+
+    // MARK: - Video layers, the timeline's and a precomp's
+
+    /// What a video clip's layer is put together with.
+    private struct VideoBuild {
+        let comp: AVMutableComposition
+        let media: MediaStore
+        let canvas: CGSize
+        let hdr: Bool
+        let exporting: Bool
+
+        /// An export composes the original files; the editor reads the proxies while they're on.
+        @MainActor func runtime(_ id: UUID) -> MediaRuntime? { exporting ? media.exportRuntime(id) : media.runtimes[id] }
+
+        /// Whether the file's picture, fitted, covers the whole canvas with nothing showing through.
+        func fills(_ asset: MediaAsset?, hasAlpha: Bool) -> Bool {
+            guard !hasAlpha, let a = asset, a.height > 0, canvas.height > 0 else { return false }
+            let ratio = (Double(a.width) / Double(a.height)) / Double(canvas.width / canvas.height)
+            return abs(ratio - 1) < 0.005
+        }
+
+        var limit: Int { Int(max(canvas.width, canvas.height).rounded()) }
+    }
+
+    /// A track's clips take turns on two composition tracks, so neighbours can overlap in a transition.
+    private struct Lanes {
+        var tracks: [AVMutableCompositionTrack?] = [nil, nil]
+        var cursors: [CMTime] = [.zero, .zero]
+    }
+
+    /// How the transitions with its neighbours change the way the clip at `index` of a track is drawn.
+    private static func transitionPlan(at index: Int, of clips: [Clip], in project: Project) -> TransitionPlan {
+        let clip = clips[index]
+        guard clip.kind != .audio else { return TransitionPlan() }
+        let tol = 0.5 / project.fps
+        var previous: Clip?, next: Clip?
+        if index > 0, clips[index - 1].kind != .audio, abs(clips[index - 1].end - clip.start) <= tol { previous = clips[index - 1] }
+        if index + 1 < clips.count, clips[index + 1].kind != .audio, abs(clips[index + 1].start - clip.end) <= tol { next = clips[index + 1] }
+        return project.transitionPlan(clip, previous: previous, next: next)
+    }
+
+    /// The layer of a video clip: read from its file (backwards, HDR or Log) or from a composition track.
+    /// `window` is the stretch a precomp layer shows; nil on the timeline itself.
+    @MainActor
+    private static func videoLayer(_ clip: Clip, index: Int, plan: TransitionPlan, ancestors: [ParentChain.Node],
+                                   asset: MediaAsset?, isMatte: Bool, in build: VideoBuild, window: ClosedRange<Double>?,
+                                   lanes: inout Lanes, requiredTracks: inout [CMPersistentTrackID],
+                                   hasher: inout Hasher) -> RenderLayer? {
+        guard let id = clip.assetID, let rt = build.runtime(id) else { return nil }
+        // The stretch of media actually shown, including any a transition borrows.
+        var shown = clip
+        shown.start -= plan.leadIn
+        if clip.playsBackwards || !clip.isFreeze { shown.sourceStart = clip.sourceTime(at: shown.start) }
+        shown.duration += plan.leadIn + plan.tailOut
+        if let window, trimmed(shown, to: window) == nil { return nil }
+
+        let fromFile = build.hdr ? !rt.sourceColor.isHDR : !rt.sourceColor.isStandard
+        if clip.playsBackwards || fromFile {
+            // The clock runs from the clip's own length: only the start is moved back by a transition.
+            var clocked = shown
+            clocked.duration = clip.duration
+            // Read from the file as it plays, so the compositor gets the file's own pixels; no composition
+            // track needed. Backwards, or an SDR project's HDR and Log, or an HDR project's SDR and Log.
+            let source: RenderLayer.Source
+            let scrub: ScrubSource
+            if clip.playsBackwards {
+                guard let frames = build.hdr && rt.sourceColor.isHDR ? rt.hdrFrames : rt.reverseFrames,
+                      let length = asset?.duration else { return nil }
+                source = .reversed(frames, rt.orientation, limit: build.limit, clock: SourceClock(clocked), length: length)
+                scrub = ScrubSource(asset: id, clock: SourceClock(clocked), reversedLength: length)
+            } else {
+                guard let frames = rt.reverseFrames else { return nil }
+                source = .decoded(frames, rt.orientation, limit: build.limit, clock: SourceClock(clocked))
+                scrub = ScrubSource(asset: id, clock: SourceClock(clocked))
+            }
+            hash(clocked, media: build.media, exporting: build.exporting, into: &hasher)
+            return RenderLayer(clip: clip, ancestors: ancestors, source: source, cube: GradeBaker.cube(for: clip.grade),
+                               color: rt.sourceColor, plan: plan, scrub: rt.sourceColor.isStandard ? scrub : nil,
+                               fillsCanvas: build.fills(asset, hasAlpha: rt.hasAlpha), isMatte: isMatte)
+        }
+
+        guard let src = rt.videoTrack else { return nil }
+        let lane = index % 2
+        if lanes.tracks[lane] == nil {
+            lanes.tracks[lane] = build.comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+            if let ct = lanes.tracks[lane] { requiredTracks.append(ct.trackID) }
+        }
+        // Only what a precomp layer shows goes on the composition track.
+        if let window {
+            guard let cut = trimmed(shown, to: window) else { return nil }
+            shown = cut
+        }
+        guard let ct = lanes.tracks[lane], insert(shown, source: src, range: rt.videoRange, into: ct, cursor: &lanes.cursors[lane]) else { return nil }
+        hash(shown, media: build.media, exporting: build.exporting, into: &hasher)
+        return RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation),
+                           cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                           scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
+                           fillsCanvas: build.fills(asset, hasAlpha: rt.hasAlpha), isMatte: isMatte)
+    }
+
+    /// A precomposition as a project of its own, its clips at the time the parent layer shows them.
+    private static func precompProject(_ sub: Composition, parent: Clip, root: Project) -> Project {
+        var p = Project()
+        p.width = sub.width
+        p.height = sub.height
+        p.fps = sub.fps
+        p.videoTracks = sub.videoTracks
+        p.audioTracks = sub.audioTracks
+        p.assets = root.assets
+        p.compositions = root.compositions
+        p.camera3D = sub.camera3D
+        p.light3D = sub.light3D
+        p.clips = sub.clips.map { c in
+            var copy = c
+            copy.start += parent.start - parent.sourceStart
+            return copy
+        }
+        return p
+    }
+
+    /// `clip` cut to the stretch, or nil if none of it is inside.
+    private static func trimmed(_ clip: Clip, to window: ClosedRange<Double>) -> Clip? {
+        guard min(clip.end, window.upperBound) - max(clip.start, window.lowerBound) > 1e-6 else { return nil }
+        var c = clip
+        if c.start < window.lowerBound { c.trimHead(to: window.lowerBound) }
+        if c.end > window.upperBound { c.trimTail(to: window.upperBound) }
+        return c
     }
 
     /// Volume ramps are linear, so curved fades are approximated with short linear pieces.
@@ -579,57 +748,44 @@ enum CompositionBuilder {
     /// MOGA: construye recursivamente la `TimelineInstruction` de una Precomposición anidada (estilo After Effects).
     @MainActor
     private static func buildPrecompInstruction(
-        _ sub: Composition, parentClip: Clip, rootProject: Project, media: MediaStore,
+        _ sub: Composition, parentClip: Clip, parentPlan: TransitionPlan, rootProject: Project, media: MediaStore,
         comp: AVMutableComposition, canvas: CGSize, frame: CGRect, hdr: Bool, upscale: Bool,
-        requiredTracks: inout [CMPersistentTrackID], hasher: inout Hasher, depth: Int, preview: Bool,
+        requiredTracks: inout [CMPersistentTrackID], hasher: inout Hasher, depth: Int,
+        window: ClosedRange<Double>, preview: Bool,
         exporting: Bool
     ) -> TimelineInstruction? {
         guard depth <= 4 else { return nil }
         hasher.combine(sub.id)
-        var subProject = Project()
-        subProject.width = sub.width
-        subProject.height = sub.height
-        subProject.fps = sub.fps
-        subProject.videoTracks = sub.videoTracks
-        subProject.audioTracks = sub.audioTracks
-        subProject.assets = rootProject.assets
-        subProject.compositions = rootProject.compositions
-        subProject.camera3D = sub.camera3D
-        subProject.light3D = sub.light3D
-        subProject.clips = sub.clips.map { c in
-            var copy = c
-            copy.start += parentClip.start
-            return copy
-        }
+        let subProject = precompProject(sub, parent: parentClip, root: rootProject)
+        // What the parent layer shows: its own stretch (and what a transition borrows), within that of the
+        // precomps around it.
+        let lower = max(parentClip.start - parentPlan.leadIn, window.lowerBound)
+        let visible = lower...max(lower, min(parentClip.end + parentPlan.tailOut, window.upperBound))
 
         let unitScale = canvas.height / CGFloat(max(sub.height, 1))
         let clipsByTrack = Dictionary(grouping: subProject.clips, by: \.trackID)
             .mapValues { $0.sorted { $0.start < $1.start } }
         let matteIDs = Set(subProject.clips.compactMap { $0.matteClipID })
+        let video = VideoBuild(comp: comp, media: media, canvas: canvas, hdr: hdr, exporting: exporting)
+        let hasTransitions = subProject.clips.contains { $0.transitionIn != nil }
         var subLayers: [RenderLayer] = []
         var subCams: [Clip] = []
         var subLights: [Clip] = []
 
         for track in subProject.videoTracks where !track.hidden {
             let clips = clipsByTrack[track.id] ?? []
-            var compTracks: [AVMutableCompositionTrack?] = [nil, nil]
-            var cursors: [CMTime] = [.zero, .zero]
+            var lanes = Lanes()
             for (idx, clip) in clips.enumerated() {
                 let ancestors = ParentChain.of(clip, in: subProject, unitScale: unitScale).nodes
-                let plan = TransitionPlan()
+                let plan = hasTransitions ? transitionPlan(at: idx, of: clips, in: subProject) : TransitionPlan()
                 switch clip.kind {
                 case .video:
-                    guard let id = clip.assetID, let rt = exporting ? media.exportRuntime(id) : media.runtimes[id], let src = rt.videoTrack else { continue }
-                    let lane = idx % 2
-                    if compTracks[lane] == nil {
-                        compTracks[lane] = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
-                        if let ct = compTracks[lane] { requiredTracks.append(ct.trackID) }
+                    if let layer = videoLayer(clip, index: idx, plan: plan, ancestors: ancestors,
+                                              asset: rootProject.asset(clip.assetID), isMatte: matteIDs.contains(clip.id),
+                                              in: video, window: visible, lanes: &lanes,
+                                              requiredTracks: &requiredTracks, hasher: &hasher) {
+                        subLayers.append(layer)
                     }
-                    guard let ct = compTracks[lane], insert(clip, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
-                    hash(clip, media: media, exporting: exporting, into: &hasher)
-                    subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .track(ct.trackID, rt.orientation),
-                                                 cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
-                                                 scrub: nil, fillsCanvas: false, isMatte: matteIDs.contains(clip.id)))
                 case .image:
                     guard let cg = media.still(clip.assetID) else { continue }
                     let img = CIImage(cgImage: cg)
@@ -649,9 +805,9 @@ enum CompositionBuilder {
                 case .solid:
                     if let nestedID = clip.precompID, nestedID != sub.id,
                        let nested = rootProject.composition(nestedID),
-                       let nestedInst = buildPrecompInstruction(nested, parentClip: clip, rootProject: rootProject, media: media,
+                       let nestedInst = buildPrecompInstruction(nested, parentClip: clip, parentPlan: plan, rootProject: rootProject, media: media,
                                                                 comp: comp, canvas: canvas, frame: frame, hdr: hdr, upscale: upscale,
-                                                                requiredTracks: &requiredTracks, hasher: &hasher, depth: depth + 1, preview: preview,
+                                                                requiredTracks: &requiredTracks, hasher: &hasher, depth: depth + 1, window: visible, preview: preview,
                                                                 exporting: exporting) {
                         subLayers.append(RenderLayer(clip: clip, ancestors: ancestors, source: .precomp(nestedInst),
                                                      cube: GradeBaker.cube(for: clip.grade), plan: plan,
@@ -685,7 +841,7 @@ enum CompositionBuilder {
                 }
             }
         }
-        let range = CMTimeRange(start: time(parentClip.start), duration: time(max(0.01, parentClip.duration)))
+        let range = CMTimeRange(start: time(visible.lowerBound), duration: time(max(0.01, visible.upperBound - visible.lowerBound)))
         return TimelineInstruction(
             timeRange: range, layers: subLayers, trackIDs: requiredTracks, canvas: canvas, offset: .zero,
             captions: [], upscale: upscale && !hdr, hdr: hdr,

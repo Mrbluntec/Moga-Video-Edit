@@ -28,10 +28,13 @@ enum MCPBridge {
             if let from { req.setValue(from, forHTTPHeaderField: "X-MogaVideoEdit-From") }
             let done = DispatchSemaphore(value: 0)
             var body: Data?, status = 0
-            URLSession.shared.dataTask(with: req) { data, response, _ in
+            URLSession.shared.dataTask(with: req) { data, response, error in
                 if let http = response as? HTTPURLResponse {
                     status = http.statusCode
                     if let s = http.value(forHTTPHeaderField: "Mcp-Session-Id") { session = s }
+                } else if (error as? URLError)?.code != .cannotConnectToHost {
+                    // -1: it may have reached MogaVideoEdit (timeout, dropped), so it is never sent again.
+                    status = -1
                 }
                 body = data
                 done.signal()
@@ -69,7 +72,7 @@ enum MCPBridge {
                 let (body, status) = post(data)
                 if status == 200 || status == 202 {
                     reply = status == 200 ? body : nil
-                } else if status == 0 {
+                } else if status <= 0 {
                     if method == "initialize" { heldHello = data }
                     // A reply to something asked of the agent (no method) or a notification needs no answer.
                     if !method.isEmpty, id != nil {
@@ -87,6 +90,7 @@ enum MCPBridge {
                 continue
             }
             // Up to about 20 seconds for the app to start and begin listening.
+            var lost = false
             for attempt in 0..<80 {
                 // MogaVideoEdit opened for this: it hears the agent's hello first.
                 if let hello = heldHello {
@@ -99,6 +103,7 @@ enum MCPBridge {
                     heldHello = nil
                 }
                 let (body, status) = post(data)
+                lost = status == -1
                 if status == 200 || status == 202 { reply = status == 200 ? body : nil; launched = false; break }
                 if status == 0 {
                     launchApp()
@@ -112,7 +117,8 @@ enum MCPBridge {
             }
             if reply == nil, id != nil {
                 let err: [String: Any] = ["jsonrpc": "2.0", "id": id ?? NSNull(),
-                                          "error": ["code": -32000, "message": "MogaVideoEdit isn't answering. Open MogaVideoEdit and turn on AI Agents (MogaVideoEdit menu > AI Agents…)."]]
+                                          "error": ["code": -32000, "message": lost ? "The connection to MogaVideoEdit was lost or timed out; the action may still have run. Check get_project before repeating it."
+                                                                             : "MogaVideoEdit isn't answering. Open MogaVideoEdit and turn on AI Agents (MogaVideoEdit menu > AI Agents…)."]]
                 reply = try? JSONSerialization.data(withJSONObject: err)
             }
             if let reply, id != nil, var out = String(data: reply, encoding: .utf8) {

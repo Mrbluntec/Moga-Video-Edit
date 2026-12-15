@@ -268,15 +268,20 @@ final class Exporter: ObservableObject {
     func cancel() {
         job?.cancelled = true
         measuringCancelled = true
+        pngCancel?.set()
+        ffmpegTask?.cancel()
     }
 
     private var measuringCancelled = false
+    private var pngCancel: CancelFlag?
+    private var ffmpegTask: Task<(ok: Bool, error: String), Never>?
 
     func start(project whole: Project, media: MediaStore, settings: ExportSettings, url: URL) {
         guard state != .running else { return }
         let project = settings.output(whole)
         progress = 0
         reached = nil
+        measuringCancelled = false
         if settings.format == .fcpxml {
             state = .running
             do {
@@ -301,6 +306,11 @@ final class Exporter: ObservableObject {
             }
             return
         }
+        let missing = media.missingOriginals(project)
+        if !missing.isEmpty {
+            state = .failed("Original files are missing or unreadable: \(missing.joined(separator: ", ")).")
+            return
+        }
         if media.needsReversedAudio(project) || media.needsEnhancedAudio(project) {
             // Reversed or enhanced clips' sound is still being made: wait for it first.
             state = .running
@@ -309,6 +319,11 @@ final class Exporter: ObservableObject {
                 await media.prepareReversedAudio(for: project)
                 await media.prepareEnhancedAudio(for: project)
                 guard !measuringCancelled else { state = .idle; return }
+                let failed = media.failedSound(project)
+                guard failed.isEmpty else {
+                    state = .failed("Couldn't prepare the sound of \(failed.joined(separator: ", ")).")
+                    return
+                }
                 state = .idle
                 start(project: project, media: media, settings: settings, url: url)
             }
@@ -386,9 +401,11 @@ final class Exporter: ObservableObject {
         if settings.format == .pngSequence {
             state = .running
             let folder = url.pathExtension.lowercased() == "png" ? url.deletingPathExtension() : url
+            let flag = CancelFlag()
+            pngCancel = flag
             Task.detached(priority: .userInitiated) { [weak self] in
                 do {
-                    try ExportJob.exportPNGSequence(built: built, to: folder, alpha: alpha) { p in
+                    try ExportJob.exportPNGSequence(built: built, to: folder, alpha: alpha, cancelled: { flag.isSet }) { p in
                         Task { @MainActor [weak self] in
                             guard let self, self.state == .running else { return }
                             self.progress = max(self.progress, p)
@@ -402,7 +419,7 @@ final class Exporter: ObservableObject {
                 } catch {
                     await MainActor.run { [weak self] in
                         Upscaler.shared.purge()
-                        self?.state = .failed(error.localizedDescription)
+                        self?.state = error is ExportJob.Cancelled && flag.isSet ? .idle : .failed(error.localizedDescription)
                     }
                 }
             }
@@ -456,20 +473,48 @@ final class Exporter: ObservableObject {
                         return
                     }
                     if needsFFmpeg {
-                        let finalOutURL: URL
-                        if settings.format == .exrSequence {
-                            let folder = url.pathExtension.lowercased() == "exr" ? url.deletingPathExtension() : url
-                            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                            finalOutURL = folder
-                        } else {
-                            finalOutURL = url
-                        }
+                        defer { try? FileManager.default.removeItem(at: targetURL) }
+                        guard !self.measuringCancelled else { self.state = .idle; return }
+                        let fm = FileManager.default
+                        let sequence = settings.format == .exrSequence
+                        // A sequence goes into a folder; a file is written aside and takes its name once whole, so
+                        // cancelling never touches one that was already there.
+                        let finalOutURL = sequence && url.pathExtension.lowercased() == "exr" ? url.deletingPathExtension()
+                            : sequence ? url
+                            : url.deletingLastPathComponent()
+                                .appendingPathComponent(".part-\(UUID().uuidString.prefix(8))-\(url.lastPathComponent)")
+                        let madeFolder = sequence && !fm.fileExists(atPath: finalOutURL.path)
+                        if sequence { try? fm.createDirectory(at: finalOutURL, withIntermediateDirectories: true) }
+                        let before = sequence ? Set((try? fm.contentsOfDirectory(atPath: finalOutURL.path)) ?? []) : []
                         let args = ExportJob.ffmpegArgs(from: targetURL, to: finalOutURL, settings: settings, fps: project.fps)
-                        let (ok, errMsg) = await FFmpeg.runExternal(args)
-                        try? FileManager.default.removeItem(at: targetURL)
+                        let task = Task { await FFmpeg.runExternal(args) }
+                        self.ffmpegTask = task
+                        let (ok, errMsg) = await task.value
+                        self.ffmpegTask = nil
+                        if self.measuringCancelled {
+                            if sequence {
+                                let made = ((try? fm.contentsOfDirectory(atPath: finalOutURL.path)) ?? [])
+                                    .filter { !before.contains($0) && $0.hasSuffix(".exr") }
+                                ExportJob.discard(made.map { finalOutURL.appendingPathComponent($0) }, folder: madeFolder ? finalOutURL : nil)
+                            } else {
+                                try? fm.removeItem(at: finalOutURL)
+                            }
+                            self.state = .idle
+                            return
+                        }
                         if !ok {
+                            if !sequence { try? fm.removeItem(at: finalOutURL) }
                             self.state = .failed(errMsg.isEmpty ? "FFmpeg export failed." : errMsg)
                             return
+                        }
+                        if !sequence {
+                            do {
+                                if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+                                try fm.moveItem(at: finalOutURL, to: url)
+                            } catch {
+                                self.state = .failed(error.localizedDescription)
+                                return
+                            }
                         }
                     }
                     if measure {
@@ -626,6 +671,14 @@ final class ExportQueue: ObservableObject {
     var holdOpen = false {
         didSet { if !holdOpen, !isBusy { scheduleClear() } }
     }
+}
+
+/// Set from the main actor, read from the thread doing the export.
+private final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    func set() { lock.lock(); flag = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return flag }
 }
 
 /// Reads the composition through the custom compositor and audio mix, and encodes it.
@@ -945,9 +998,22 @@ final class ExportJob {
         }
     }
 
-    /// MOGA: exporta una secuencia de imágenes PNG (preservando canal alfa cuando `alpha == true`).
-    static func exportPNGSequence(built: BuiltTimeline, to folder: URL, alpha: Bool, progress: @escaping (Double) -> Void) throws {
+    /// Removes the files a cancelled export made, and its folder if it made that too and nothing else is in it.
+    static func discard(_ files: [URL], folder: URL?) {
         let fm = FileManager.default
+        for f in files { try? fm.removeItem(at: f) }
+        if let folder, (try? fm.contentsOfDirectory(atPath: folder.path))?.allSatisfy({ $0.hasPrefix("._") }) == true {
+            try? fm.removeItem(at: folder)
+        }
+    }
+
+    /// MOGA: exporta una secuencia de imágenes PNG (preservando canal alfa cuando `alpha == true`).
+    static func exportPNGSequence(built: BuiltTimeline, to folder: URL, alpha: Bool, cancelled: () -> Bool = { false },
+                                  progress: @escaping (Double) -> Void) throws {
+        let fm = FileManager.default
+        let madeFolder = !fm.fileExists(atPath: folder.path)
+        // The frames that weren't there before: what a cancelled export takes back.
+        var made: [URL] = []
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let reader = try AVAssetReader(asset: built.composition)
         let output = AVAssetReaderVideoCompositionOutput(
@@ -967,18 +1033,26 @@ final class ExportJob {
         let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
         let total = max(built.duration, 0.001)
         var index = 0
-        while let sample = output.copyNextSampleBuffer() {
+        while !cancelled(), let sample = output.copyNextSampleBuffer() {
             guard let pb = CMSampleBufferGetImageBuffer(sample) else { continue }
             index += 1
             let ci = CIImage(cvPixelBuffer: pb)
-            guard let cg = ctx.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: srgb) else { continue }
             let fileURL = folder.appendingPathComponent(String(format: "frame_%05d.png", index))
-            if let dest = CGImageDestinationCreateWithURL(fileURL as CFURL, UTType.png.identifier as CFString, 1, nil) {
-                CGImageDestinationAddImage(dest, cg, nil)
-                CGImageDestinationFinalize(dest)
-            }
+            let failed = NSError(domain: "MogaVideoEdit", code: 5,
+                                 userInfo: [NSLocalizedDescriptionKey: "Couldn't write \(fileURL.lastPathComponent)."])
+            guard let cg = ctx.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: srgb) else { throw failed }
+            let existed = fm.fileExists(atPath: fileURL.path)
+            guard let dest = CGImageDestinationCreateWithURL(fileURL as CFURL, UTType.png.identifier as CFString, 1, nil) else { throw failed }
+            CGImageDestinationAddImage(dest, cg, nil)
+            guard CGImageDestinationFinalize(dest) else { throw failed }
+            if !existed { made.append(fileURL) }
             let p = CMSampleBufferGetPresentationTimeStamp(sample).seconds / total
             progress(min(1, p))
+        }
+        if cancelled() {
+            reader.cancelReading()
+            discard(made, folder: madeFolder ? folder : nil)
+            throw Cancelled()
         }
         if reader.status == .failed {
             throw reader.error ?? Cancelled()

@@ -250,7 +250,11 @@ struct Clip: Identifiable, Codable, Hashable {
         let newSource = sourceTime(at: t)
         start = t
         duration -= d
-        if playsSource { sourceStart = max(0, newSource) }
+        if playsSource {
+            sourceStart = max(0, newSource)
+        } else if isPrecomp {
+            sourceStart = max(0, sourceStart + d)
+        }
         clampFades()
         // A zoom or X/Y move stays on the picture it was on.
         transform?.zoom?.shift(by: d, length: duration)
@@ -662,6 +666,24 @@ extension Project {
         return c.name
     }
 
+    /// Clips de todo el documento: los vivos, las demás composiciones y Main Comp si está apartada.
+    var allClips: [Clip] {
+        var all = clips
+        for comp in compositions ?? [] where comp.id != activeCompID { all.append(contentsOf: comp.clips) }
+        if activeCompID != nil, let main = mainCompSnapshot { all.append(contentsOf: main.clips) }
+        return all
+    }
+
+    var isEmptyDocument: Bool { allClips.isEmpty && assets.isEmpty }
+
+    /// Quita de todas las composiciones los clips que usan alguno de estos medios.
+    mutating func removeClips(usingAssets ids: Set<UUID>) {
+        let uses: (Clip) -> Bool = { $0.assetID.map(ids.contains) == true }
+        clips.removeAll(where: uses)
+        for i in (compositions ?? []).indices { compositions?[i].clips.removeAll(where: uses) }
+        mainCompSnapshot?.clips.removeAll(where: uses)
+    }
+
     /// MOGA: sincroniza el estado vivo del timeline en su composición almacenada (Main Comp o Pre-comp).
     mutating func syncActiveComposition() {
         let live = Composition(
@@ -715,10 +737,39 @@ extension Project {
         }
     }
 
-    /// MOGA: Precompone (After Effects ⌘⇧C) los clips seleccionados en una nueva composición anidada
+    /// El primer "Comp N" / "Pre-comp N" sin usar (tras borrar, contar composiciones repetiría nombres).
+    func freeCompositionName(_ prefix: String) -> String {
+        let taken = Set((compositions ?? []).map(\.name))
+        var n = (compositions?.count ?? 0) + 1
+        while taken.contains("\(prefix) \(n)") { n += 1 }
+        return "\(prefix) \(n)"
+    }
+
+    /// Cuántas capas, en todo el documento, son esta composición.
+    func compositionUses(_ id: UUID) -> Int { allClips.filter { $0.precompID == id }.count }
+
+    mutating func renameComposition(_ id: UUID, to name: String) {
+        guard let i = compositions?.firstIndex(where: { $0.id == id }) else { return }
+        compositions?[i].name = name
+    }
+
+    /// Quita la composición y sus capas precomp en la línea viva, en las demás composiciones y en Main.
+    mutating func deleteComposition(_ id: UUID) {
+        guard composition(id) != nil else { return }
+        if activeCompID == id { switchComposition(to: nil) }
+        compositions?.removeAll { $0.id == id }
+        if compositions?.isEmpty == true { compositions = nil }
+        let uses: (Clip) -> Bool = { $0.precompID == id }
+        clips.removeAll(where: uses)
+        for i in (compositions ?? []).indices { compositions?[i].clips.removeAll(where: uses) }
+        mainCompSnapshot?.clips.removeAll(where: uses)
+    }
+
+    /// MOGA: Precompone (After Effects ⌘⌥P) los clips seleccionados en una nueva composición anidada
     /// y los reemplaza por una sola capa de Precomposición en el timeline actual.
     @discardableResult
     mutating func precompose(clipIDs: Set<UUID>, name: String? = nil) -> (comp: Composition, clip: Clip)? {
+        let clipIDs = unlocked(clipIDs)
         let picked = clips.filter { clipIDs.contains($0.id) }
         guard !picked.isEmpty else { return nil }
         let minStart = picked.map(\.start).min() ?? 0
@@ -735,9 +786,8 @@ extension Project {
             return copy
         }
 
-        let existingCount = (compositions?.count ?? 0) + 1
         let compName = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "Pre-comp \(existingCount)"
+            ?? freeCompositionName("Pre-comp")
         let comp = Composition(
             name: compName,
             width: width, height: height, fps: fps,
@@ -750,13 +800,17 @@ extension Project {
         list.append(comp)
         compositions = list
 
-        // Determinar la pista de vídeo donde colocar la nueva capa Pre-comp (la más baja de las seleccionadas).
-        let targetTrackID: UUID = videoTracks.first(where: { usedVideoIDs.contains($0.id) })?.id
+        // Quitar los clips originales y colocar la nueva capa de Precomposición.
+        clips.removeAll { clipIDs.contains($0.id) }
+
+        // La pista de vídeo más baja de las seleccionadas, sólo si ha quedado libre en el intervalo.
+        let original = videoTracks.first { usedVideoIDs.contains($0.id) }?.id
+        let end = minStart + dur
+        let originalIsFree = !clips.contains { $0.trackID == original && $0.start < end - 1e-6 && $0.end > minStart + 1e-6 }
+        let targetTrackID: UUID = (originalIsFree ? original : nil)
             ?? freeTrack(.video, start: minStart, duration: dur)
             ?? addTrack(.video)
 
-        // Quitar los clips originales y colocar la nueva capa de Precomposición.
-        clips.removeAll { clipIDs.contains($0.id) }
         var precompClip = Clip(trackID: targetTrackID, kind: .solid, start: minStart, duration: dur)
         precompClip.color = RGBA(r: 0, g: 0, b: 0, a: 0)
         precompClip.precompID = comp.id
@@ -1420,7 +1474,7 @@ extension Project {
         }
         // The caption track goes with the last captioned clip (deleted, or its captions taken off): it could
         // never show anything again. Undo brings both back.
-        if captions != nil, !clips.contains(where: { $0.captioned == true }) {
+        if captions != nil, !allClips.contains(where: { $0.captioned == true }) {
             captions = nil
             captionFixes = nil
         }

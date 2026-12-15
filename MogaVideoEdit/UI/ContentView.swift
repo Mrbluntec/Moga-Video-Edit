@@ -338,6 +338,11 @@ enum KeyCommands {
         case .sticky: model.sticky.toggle()
         case .skimming: model.skimming.toggle()
         case .audioScrubbing: model.audioScrub.toggle()
+        case .revealKeyframed: model.toggleReveal(.keyframed)
+        case .revealPosition: model.toggleReveal(.position)
+        case .revealScale: model.toggleReveal(.scale)
+        case .revealRotation: model.toggleReveal(.rotation)
+        case .revealOpacity: model.toggleReveal(.opacity)
         }
     }
 }

@@ -95,7 +95,7 @@ struct Palette {
     static let moga = Palette(
         bg: 0x0C0A12, panel: 0x13101C, lane: 0x0F0C17, laneAlt: 0x0C0A12, raised: 0x1C1729, field: 0x171324,
         ink: 0xC4B5FD, strokeAlpha: 0.11, hoverAlpha: 0.08,
-        text: 0xF5F3FA, textDim: 0xADA5C0, textFaint: 0x7E7594, onText: 0x0C0A12, accent: 0xA3E635,
+        text: 0xF5F3FA, textDim: 0xADA5C0, textFaint: 0x8A81A0, onText: 0x0C0A12, accent: 0xA3E635,
         video: 0x4E2178, audio: 0x3E5510, textClip: 0x53337E, clipStroke: 0x7A4DB3, offline: 0x5A1F2A,
         hint: 0x827898, well: 0x241D35, control: 0x3A2F54, button: 0x241D35, buttonHover: 0x31264A,
         transport: 0x181324, outline: 0x2D2442, meterLow: 0xC8BEDA, chip: 0xC4B5FD,

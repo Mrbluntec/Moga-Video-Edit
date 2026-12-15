@@ -72,7 +72,11 @@ final class PlaybackEngine {
         let total = project.duration
 
         // 1. Always push instant mute/solo and per-track linear gains to `AudioStream` right away.
-        audio.setAudible(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, project.isAudible($0)) }))
+        var audible = Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, project.isAudible($0)) })
+        // Precomp layers' sound plays on a lane named after their video track; a solo silences it.
+        let soloed = project.audioTracks.contains(where: \.solo)
+        for t in project.videoTracks { audible[t.id] = !soloed }
+        audio.setAudible(audible)
         audio.setTrackGains(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, Float(dbToLinear($0.gainDB))) }))
 
         // 2. Audio: fingerprint BEFORE building `AVMutableComposition` so mute/solo/lock/gain/video-only edits
@@ -110,6 +114,19 @@ final class PlaybackEngine {
                 let laneSig = Self.trackAudioSignature(track: t, clips: tClips, project: project, media: media,
                                                        ducking: ducking, hasTransitions: hasTransitions)
                 lanes[t.id] = AudioStream.LaneConfig(tracks: compTracks, rate: rate, needsSpectral: needsSpectral, signature: laneSig)
+            }
+            for t in project.videoTracks {
+                var sig = Hasher()
+                var inner: [Clip] = []
+                for c in project.clips where c.trackID == t.id && c.precompID != nil {
+                    inner += CompositionBuilder.precompSounds(c, project: project, media: media, into: &sig)
+                }
+                guard !inner.isEmpty else { continue }
+                let rate = inner.compactMap { c in c.assetID.flatMap { media.runtimes[$0]?.audioRate } }
+                    .first { (8000...192_000).contains($0) } ?? 48000
+                lanes[t.id] = AudioStream.LaneConfig(tracks: sound?.audioTracks[t.id] ?? [], rate: rate,
+                                                     needsSpectral: inner.contains { abs($0.speed - 1) > 1e-6 || $0.isRamped },
+                                                     signature: sig.finalize())
             }
             audio.load(sound.flatMap { $0.hasAudio ? $0.composition : nil }, mix: sound?.audioMix, duration: total, tracks: lanes)
         } else if abs(audioDuration - total) > 1e-6 {
@@ -243,6 +260,10 @@ final class PlaybackEngine {
                 h.combine(wf.peaks.count)
             }
         }
+        for c in project.clips where c.precompID != nil {
+            h.combine(c.trackID)
+            _ = CompositionBuilder.precompSounds(c, project: project, media: media, into: &h)
+        }
         // Video transitions can crossfade linked audio clips; hash transition-bearing video clips when any exist.
         if project.clips.contains(where: { $0.transitionIn != nil }) {
             for c in project.clips where c.kind == .video {
@@ -311,6 +332,11 @@ final class PlaybackEngine {
                     h.combine(0)
                 }
             }
+        }
+        // Las precomps tambien se ven: un cambio dentro de ellas refresca el visor.
+        for comp in project.compositions ?? [] {
+            h.combine(comp.id)
+            for c in comp.clips where c.kind != .audio { h.combine(c) }
         }
         h.combine(project.motionBlur)
         h.combine(project.camera3D)
@@ -1000,6 +1026,9 @@ final class PlaybackEngine {
             case .track, .reversed, .decoded:
                 guard let s = layer.scrub, let img = cache.image(s.asset, at: s.time(at: at)) else { return false }
                 pictures[i] = img
+            case .precomp(let inner):
+                // Its video layers have no made-ahead picture here: the player's seek draws them.
+                if Self.readsFiles(inner, at: at) { return false }
             default: continue
             }
         }
@@ -1011,6 +1040,18 @@ final class PlaybackEngine {
         // when it lands, and its frame from the old place is kept off the viewer (see `take`).
         targetTime = clamp(t)
         return true
+    }
+
+    /// Whether a precomp (or one inside it) shows video from a file at `t`.
+    private static func readsFiles(_ instruction: TimelineInstruction, at t: Double) -> Bool {
+        instruction.layers.contains { layer in
+            guard t >= layer.start && t < layer.end else { return false }
+            switch layer.source {
+            case .track, .reversed, .decoded: return true
+            case .precomp(let inner): return readsFiles(inner, at: t)
+            default: return false
+            }
+        }
     }
 
     /// The exact frame takes over: nothing drawn from scrub frames lands after this.

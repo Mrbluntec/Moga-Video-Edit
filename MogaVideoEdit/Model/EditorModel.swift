@@ -48,7 +48,7 @@ final class TimelineViewState: ObservableObject {
     @Published var viewWidth: CGFloat = 900
     @Published var viewHeight: CGFloat = 300
     /// Pistas de vídeo con el árbol de Transformación/Keyframes desplegado (estilo After Effects).
-    @Published var expandedTracks: Set<UUID> = []
+    @Published var expandedTracks = TrackReveal()
     /// Set until the timeline has reported its real size and the tracks have been centred in it.
     var needsInitialCentering = true
 
@@ -292,7 +292,7 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    // MARK: - After Effects Compositions & Pre-compose (⌘⇧C)
+    // MARK: - After Effects Compositions & Pre-compose (⌘⌥P)
 
     /// Precompone los clips seleccionados (o `clipIDs`) en una nueva composición anidada y la coloca como una sola capa.
     @discardableResult
@@ -316,7 +316,7 @@ final class EditorModel: ObservableObject {
         pause()
         penToolActive = false
         selection = []
-        view.expandedTracks = []
+        view.expandedTracks = TrackReveal()
         mutate(action: id == nil ? "Main Comp" : "Open Pre-comp") { p in
             _ = p.switchComposition(to: id)
         }
@@ -328,9 +328,8 @@ final class EditorModel: ObservableObject {
     @discardableResult
     func createComposition(name: String? = nil) -> Composition {
         pause()
-        let count = (project.compositions?.count ?? 0) + 1
         let title = (name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "Comp \(count)"
+            ?? project.freeCompositionName("Comp")
         let comp = Composition(
             name: title,
             width: project.width, height: project.height, fps: project.fps,
@@ -346,11 +345,54 @@ final class EditorModel: ObservableObject {
             _ = p.switchComposition(to: comp.id)
         }
         selection = []
-        view.expandedTracks = []
+        view.expandedTracks = TrackReveal()
         seek(to: 0)
         fitRows()
         return comp
     }
+    /// Cambia el nombre de una composición (un paso de deshacer). Main Comp no tiene id: no se puede.
+    @discardableResult
+    func renameComposition(_ id: UUID, to name: String) -> Bool {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, project.composition(id) != nil else { return false }
+        mutate(action: "Rename Composition") { p in p.renameComposition(id, to: title) }
+        return true
+    }
+
+    /// Borra una composición y las capas que la usan, en un solo paso de deshacer. Si es la abierta, vuelve a Main.
+    @discardableResult
+    func deleteComposition(_ id: UUID) -> Bool {
+        guard project.composition(id) != nil else { return false }
+        let wasActive = project.activeCompID == id
+        let gone = Set(project.clips.filter { $0.precompID == id }.map(\.id))
+        pause()
+        if wasActive {
+            penToolActive = false
+            view.expandedTracks = TrackReveal()
+        }
+        selection = wasActive ? [] : selection.subtracting(gone)
+        mutate(action: "Delete Composition") { p in p.deleteComposition(id) }
+        if wasActive { seek(to: 0) }
+        fitRows()
+        return true
+    }
+
+    /// Borrar desde la interfaz: pregunta antes si tiene contenido o está puesta como capa.
+    func confirmDeleteComposition(_ id: UUID) {
+        guard let comp = project.composition(id) else { return }
+        let count = project.activeCompID == id ? project.clips.count : comp.clips.count
+        let uses = project.compositionUses(id)
+        if count > 0 || uses > 0 {
+            let alert = MogaVideoEditAlert()
+            alert.messageText = "Delete “\(comp.name)”?"
+            alert.informativeText = "It contains \(count) layer\(count == 1 ? "" : "s") and is used as a layer \(uses) time\(uses == 1 ? "" : "s"). Those layers are removed too. You can undo this."
+            alert.addButton(withTitle: "Delete")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        deleteComposition(id)
+    }
+
     /// Playback starts over from the beginning when it reaches the end.
     @Published var loop = UserDefaults.standard.bool(forKey: "loopPlayback") {
         didSet { UserDefaults.standard.set(loop, forKey: "loopPlayback") }
@@ -981,7 +1023,7 @@ final class EditorModel: ObservableObject {
                     }
                 }
             }
-        } else if project.clips.isEmpty && project.assets.isEmpty {
+        } else if project.isEmptyDocument {
             let recURL = recoveryURL
             autosaveQueue.async { try? FileManager.default.removeItem(at: recURL) }
             if lastSession == "untitled" { lastSession = nil }
@@ -1017,6 +1059,12 @@ final class EditorModel: ObservableObject {
         if let url = fileURL, Self.autosaves {
             guard isDirty else { return }
             write(to: url)
+            // The save failed: the changes wait in the recovery copy.
+            if isDirty, let data = try? JSONEncoder().encode(SavedDocument(project: project)),
+               (try? data.write(to: recoveryURL, options: .atomic)) != nil {
+                lastRecovered = project
+                recoveryFor = url.path
+            }
             lastSession = url.path
         } else if let url = fileURL {
             // Auto-save off: the file is left alone, and the changes wait in the recovery copy.
@@ -1027,7 +1075,7 @@ final class EditorModel: ObservableObject {
                 recoveryFor = url.path
                 lastSession = url.path
             }
-        } else if project.clips.isEmpty && project.assets.isEmpty {
+        } else if project.isEmptyDocument {
             try? FileManager.default.removeItem(at: recoveryURL)
             if lastSession == "untitled" { lastSession = nil }
         } else if isDirty, lastRecovered != project {
@@ -1077,6 +1125,12 @@ final class EditorModel: ObservableObject {
                 lastRecovered = doc.project
                 isDirty = true
             }
+        } else if recoveryFor == last, let data = try? Data(contentsOf: recoveryURL),
+                  let doc = try? JSONDecoder().decode(SavedDocument.self, from: data) {
+            // The file can't be reached (its drive is unplugged, say): the unsaved changes still come back.
+            load(doc.project, url: URL(fileURLWithPath: last), offerLocate: true)
+            lastRecovered = doc.project
+            isDirty = true
         }
     }
 
@@ -1109,7 +1163,7 @@ final class EditorModel: ObservableObject {
     }
     /// Nothing in it: opening something can use this tab rather than a new one.
     var isBlank: Bool {
-        !needsRestore && fileURL == nil && project.clips.isEmpty && project.assets.isEmpty && (project.folders ?? []).isEmpty
+        !needsRestore && fileURL == nil && project.isEmptyDocument && (project.folders ?? []).isEmpty
     }
 
     // MARK: Tabs in the background
@@ -1227,6 +1281,8 @@ final class EditorModel: ObservableObject {
         liveSnapshot = nil
         if snapshot != project {
             undoStack.append(snapshot)
+            undoLabels.append("")
+            if undoStack.count > 200 { undoStack.removeFirst(); if !undoLabels.isEmpty { undoLabels.removeFirst() } }
             redoStack.removeAll()
             redoLabels.removeAll()
         redoKnown.removeAll()
@@ -1678,12 +1734,49 @@ final class EditorModel: ObservableObject {
     }
 
     func toggleTrackExpanded(_ trackID: UUID) {
-        if view.expandedTracks.contains(trackID) {
-            view.expandedTracks.remove(trackID)
-        } else {
-            view.expandedTracks.insert(trackID)
-        }
+        view.expandedTracks.modes[trackID] = view.expandedTracks.contains(trackID) ? nil : .all
         clampView()
+    }
+
+    /// Pistas de vídeo con alguno de estos clips.
+    private func videoTrackIDs(of clipIDs: Set<UUID>) -> [UUID] {
+        let used = Set(project.clips.filter { clipIDs.contains($0.id) }.map(\.trackID))
+        return project.videoTracks.map(\.id).filter(used.contains)
+    }
+
+    /// Las pistas que tienen alguna fila que enseñar en este modo.
+    private func revealable(_ ids: [UUID], _ mode: TrackReveal.Mode) -> [UUID] {
+        project.videoTracks.filter { ids.contains($0.id) && !TimelineLayout.propSpecs(for: $0, in: project, mode: mode).isEmpty }.map(\.id)
+    }
+
+    /// MOGA: U, P, S, R, T de After Effects sobre las capas seleccionadas: enseña sólo eso; otra vez, repliega.
+    /// Sin selección, U actúa sobre todas las capas (como en AE) y las demás no hacen nada.
+    func toggleReveal(_ mode: TrackReveal.Mode) {
+        var ids = videoTrackIDs(of: selection)
+        if ids.isEmpty, mode == .keyframed, selection.isEmpty { ids = project.videoTracks.map(\.id) }
+        guard !ids.isEmpty else { return }
+        let shown = revealable(ids, mode)
+        if !shown.isEmpty, shown.allSatisfy({ view.expandedTracks.modes[$0] == mode }) {
+            setReveal(nil, tracks: ids)
+        } else {
+            setReveal(mode, tracks: ids)
+        }
+    }
+
+    /// Deja estas pistas en el modo pedido (nil las repliega). Las que no tienen nada que enseñar quedan replegadas.
+    @discardableResult
+    func setReveal(_ mode: TrackReveal.Mode?, tracks ids: [UUID]) -> [UUID] {
+        let shown = mode.map { revealable(ids, $0) } ?? []
+        var next = view.expandedTracks
+        for id in ids { next.modes[id] = shown.contains(id) ? mode : nil }
+        view.expandedTracks = next
+        clampView()
+        return shown
+    }
+
+    /// Lo mismo, a partir de clips (MCP).
+    func setReveal(_ mode: TrackReveal.Mode?, clips clipIDs: Set<UUID>) -> [UUID] {
+        setReveal(mode, tracks: videoTrackIDs(of: clipIDs))
     }
 
     /// The vertical bar is a window onto a taller "world" whose middle is the video/audio gap, so a
@@ -1988,7 +2081,8 @@ final class EditorModel: ObservableObject {
         // Deleted from a linked folder on disk (or put in the Trash) and not used on the timeline: gone from Media too,
         // as from the folder. Used ones stay, shown missing, so the edit doesn't lose a clip without a word. (The
         // folder itself has to be there: a whole linked folder gone is found again with Locate.)
-        let used = Set(project.clips.compactMap(\.assetID))
+        let everyClip = project.allClips
+        let used = Set(everyClip.compactMap(\.assetID) + everyClip.compactMap { $0.reversedFrom?.assetID })
         let gone = Set(project.assets.filter { a in
             !used.contains(a.id) && !FileManager.default.fileExists(atPath: a.path)
                 && project.linkedFolder(holding: a.path).map { MediaFolder.isFolder($0.path) } == true
@@ -2217,7 +2311,7 @@ final class EditorModel: ObservableObject {
             objectWillChange.send()
             return
         }
-        let used = project.clips.filter { $0.assetID.map(ids.contains) == true }
+        let used = project.allClips.filter { $0.assetID.map(ids.contains) == true }
         // A video and its linked sound count as one clip, as they look on the timeline.
         let clipCount = Set(used.map { $0.linkID ?? $0.id }).count
         if ask, !used.isEmpty {
@@ -2244,7 +2338,7 @@ final class EditorModel: ObservableObject {
             }
             hidden += p.assets.filter { loose.contains($0.id) && p.linkedFolder(holding: $0.path) != nil }.map(\.path)
             p.hiddenMedia = hidden.isEmpty ? nil : hidden
-            p.clips.removeAll { $0.assetID.map(ids.contains) == true }
+            p.removeClips(usingAssets: ids)
             p.assets.removeAll { ids.contains($0.id) }
             p.pruneFolders(keeping: importing)
         }
@@ -3043,9 +3137,17 @@ final class EditorModel: ObservableObject {
     /// between the copies. Copies whose track has gone or is locked land on an open track of their kind.
     func placed(_ clips: [Clip], at t: Double) -> [Clip] {
         var links: [UUID: UUID] = [:]
+        var ids: [UUID: UUID] = [:]
+        for c in clips { ids[c.id] = UUID() }
+        // References between copied clips follow the copies; those to other clips stay.
+        func copied(_ id: UUID?) -> UUID? { id.map { ids[$0] ?? $0 } }
         return clips.map { original in
             var c = original
-            c.id = UUID()
+            c.id = ids[original.id] ?? UUID()
+            c.matteClipID = copied(c.matteClipID)
+            if let p = c.layer3D?.parentID { c.layer3D?.parentID = copied(p) }
+            if let p = c.camera3D?.parentID { c.camera3D?.parentID = copied(p) }
+            if let p = c.light3D?.parentID { c.light3D?.parentID = copied(p) }
             if let l = c.linkID {
                 if links[l] == nil { links[l] = UUID() }
                 c.linkID = links[l]
@@ -3250,8 +3352,9 @@ final class EditorModel: ObservableObject {
     func confirmDiscard(quitting: Bool = false) -> Bool {
         if Self.autosaves {
             // Quitting keeps untitled work in the recovery copy, which reopens next time.
-            guard !quitting, isDirty, !project.clips.isEmpty else { return true }
-            if fileURL != nil { autosaveNow(); return true }
+            guard !quitting, isDirty, fileURL != nil || !project.isEmptyDocument else { return true }
+            // A save that fails keeps the tab open (and autosaveNow keeps a recovery copy).
+            if fileURL != nil { autosaveNow(); return !isDirty }
             let alert = MogaVideoEditAlert()
             alert.messageText = "Discard unsaved changes?"
             alert.informativeText = "Your changes to “\(title)” will be lost."
@@ -3262,7 +3365,7 @@ final class EditorModel: ObservableObject {
             return true
         }
         commitLive()
-        guard isDirty, !(project.clips.isEmpty && project.assets.isEmpty) else { return true }
+        guard isDirty, fileURL != nil || !project.isEmptyDocument else { return true }
         let alert = MogaVideoEditAlert()
         alert.messageText = "Save changes to “\(title)”?"
         alert.informativeText = "Your changes will be lost if you don't save them."
@@ -3418,8 +3521,9 @@ final class EditorModel: ObservableObject {
         try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
 
         // Recolectar únicamente los assets referenciados en la línea de tiempo.
-        var usedIDs = Set(project.clips.compactMap(\.assetID))
-        for clip in project.clips {
+        let everyClip = project.allClips
+        var usedIDs = Set(everyClip.compactMap(\.assetID))
+        for clip in everyClip {
             if let rev = clip.reversedFrom { usedIDs.insert(rev.assetID) }
         }
 

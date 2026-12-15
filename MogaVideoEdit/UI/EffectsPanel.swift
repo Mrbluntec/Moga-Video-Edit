@@ -3,8 +3,8 @@ import AppKit
 import CoreImage
 
 /// MOGA: el panel de herramientas de la columna izquierda, como el de Premiere pero con miniaturas: cada
-/// tarjeta muestra el efecto ya aplicado a una imagen de muestra. Filtros por categoría arriba, buscador, y
-/// doble clic (o el botón "+") para aplicarlo al clip elegido.
+/// tarjeta muestra el efecto ya aplicado a una imagen de muestra. Por defecto es un árbol por categoría, como
+/// en After Effects; con buscador, vista de miniaturas, doble clic (o "+") y arrastre hasta un clip.
 /// Va en tres pestañas (efectos, texto y formas, y color): cada una lleva sus grupos.
 /// Es una vista más del editor: llama a los mismos cambios que el inspector y lee el catálogo `FXLibrary`.
 struct EffectsPanel: View {
@@ -14,6 +14,10 @@ struct EffectsPanel: View {
     @State private var query = ""
     @State private var filter = "All"
     @State private var note: String?
+    /// MOGA: árbol (como el "Effects & Presets" de AE) o miniaturas; se recuerda entre sesiones.
+    @AppStorage("effectsPanel.layout") private var layoutRaw = PanelViewMode.tree.rawValue
+    /// Categorías desplegadas del árbol, separadas por "|".
+    @AppStorage("effectsPanel.openGroups") private var openRaw = ""
 
     fileprivate struct Item: Identifiable {
         let id: String
@@ -23,51 +27,19 @@ struct EffectsPanel: View {
         let blurb: String
         var thumb: (() async -> CIImage)?
         let run: () -> String?              // devuelve un aviso (éxito o motivo de no aplicar)
+        /// Sobre qué clip se puede soltar; `nil` = no se arrastra (añade un clip nuevo en el cabezal).
+        var accepts: ((Clip, Project) -> Bool)? = nil
     }
 
     private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
 
+    private var mode: PanelViewMode { PanelViewMode(rawValue: layoutRaw) ?? .tree }
+
     var body: some View {
-        let groups = tab.panelGroups
-        let shown = items.filter { item in
-            guard groups.contains(item.group) else { return false }
-            if !query.isEmpty { return item.name.localizedCaseInsensitiveContains(query) || item.blurb.localizedCaseInsensitiveContains(query) }
-            return filter == "All" || item.group == filter
-        }
         VStack(spacing: 0) {
-            search
-            chips
-            ScrollViewReader { proxy in
-            ScrollView {
-                Color.clear.frame(height: 0).id("fx-top")
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(groups, id: \.self) { group in
-                        let rows = shown.filter { $0.group == group }
-                        if !rows.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if filter == "All" || !query.isEmpty {
-                                    Text(group.uppercased()).font(Theme.label()).kerning(1.2).foregroundStyle(Theme.textDim)
-                                }
-                                LazyVGrid(columns: columns, spacing: 10) {
-                                    ForEach(rows) { EffectCard(item: $0, apply: apply) }
-                                }
-                            }
-                        }
-                    }
-                    if shown.isEmpty {
-                        Text("Nothing matches \"\(query)\".")
-                            .font(.system(size: 11.5)).foregroundStyle(Theme.textDim)
-                            .frame(maxWidth: .infinity).padding(.top, 30)
-                    }
-                }
-                .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
-            }
-            .onAppear { DispatchQueue.main.async { proxy.scrollTo("fx-top", anchor: .top) } }
-            .onChange(of: filter) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
-            .onChange(of: query) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
-            // MOGA: al cambiar de pestaña, la lista es otra: arriba del todo, no donde se quedó la anterior.
-            .onChange(of: tab) { _, _ in DispatchQueue.main.async { proxy.scrollTo("fx-top", anchor: .top) } }
-            }
+            header
+            if mode == .grid { chips }
+            list
             Hairline()
             footer
         }
@@ -76,7 +48,107 @@ struct EffectsPanel: View {
         .onChange(of: tab) { _, _ in filter = "All" }
     }
 
+    private var shown: [Item] {
+        let groups = tab.panelGroups
+        return items.filter { item in
+            guard groups.contains(item.group) else { return false }
+            if !query.isEmpty { return item.name.localizedCaseInsensitiveContains(query) || item.blurb.localizedCaseInsensitiveContains(query) }
+            return mode == .tree || filter == "All" || item.group == filter
+        }
+    }
+
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                Color.clear.frame(height: 0).id("fx-top")
+                rows(shown)
+                    .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
+            }
+            .onAppear { DispatchQueue.main.async { proxy.scrollTo("fx-top", anchor: .top) } }
+            .onChange(of: filter) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
+            .onChange(of: query) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
+            .onChange(of: layoutRaw) { _, _ in proxy.scrollTo("fx-top", anchor: .top) }
+            // MOGA: al cambiar de pestaña, la lista es otra: arriba del todo, no donde se quedó la anterior.
+            .onChange(of: tab) { _, _ in DispatchQueue.main.async { proxy.scrollTo("fx-top", anchor: .top) } }
+        }
+    }
+
+    private func rows(_ all: [Item]) -> some View {
+        LazyVStack(alignment: .leading, spacing: mode == .tree ? 1 : 14) {
+            ForEach(tab.panelGroups, id: \.self) { group in
+                section(group, all.filter { $0.group == group })
+            }
+            if all.isEmpty {
+                Text("Nothing matches \"\(query)\".")
+                    .font(.system(size: 11.5)).foregroundStyle(Theme.textDim)
+                    .frame(maxWidth: .infinity).padding(.top, 30)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func section(_ group: String, _ members: [Item]) -> some View {
+        if !members.isEmpty {
+            if mode == .tree { branch(group, members) } else { gallery(group, members) }
+        }
+    }
+
+    /// Una categoría del árbol. Con texto en el buscador, las que coinciden salen desplegadas.
+    @ViewBuilder
+    private func branch(_ group: String, _ members: [Item]) -> some View {
+        let open = !query.isEmpty || openGroups.contains(group)
+        TreeHeader(title: group, open: open) { toggle(group) }
+        if open {
+            ForEach(members) { EffectRow(item: $0, model: model, apply: apply) }
+        }
+    }
+
+    private func gallery(_ group: String, _ members: [Item]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if filter == "All" || !query.isEmpty {
+                Text(group.uppercased()).font(Theme.label()).kerning(1.2).foregroundStyle(Theme.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(members) { EffectCard(item: $0, model: model, apply: apply) }
+            }
+        }
+    }
+
+    private var openGroups: Set<String> { Set(openRaw.split(separator: "|").map(String.init)) }
+
+    private func toggle(_ group: String) {
+        guard query.isEmpty else { return }
+        var set = openGroups
+        if set.remove(group) == nil { set.insert(group) }
+        openRaw = set.sorted().joined(separator: "|")
+    }
+
     // MARK: - Piezas
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            search
+            modeButton(.tree, symbol: "list.bullet.indent", help: "Tree view")
+            modeButton(.grid, symbol: "square.grid.2x2", help: "Thumbnail view")
+        }
+        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 6)
+    }
+
+    private func modeButton(_ value: PanelViewMode, symbol: String, help: String) -> some View {
+        let on = mode == value
+        return Button { layoutRaw = value.rawValue } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(on ? Theme.onText : Theme.textDim)
+                .frame(width: 28, height: 28)
+                .background(on ? Theme.accent : Theme.field, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
 
     private var search: some View {
         HStack(spacing: 6) {
@@ -90,27 +162,28 @@ struct EffectsPanel: View {
         }
         .padding(.horizontal, 10).frame(height: 28)
         .background(Theme.field, in: RoundedRectangle(cornerRadius: 7))
-        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 6)
     }
 
+    /// MOGA: las categorías saltan de línea: ninguna queda cortada en el borde de la columna.
     private var chips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(["All"] + tab.panelGroups, id: \.self) { name in
-                    let on = filter == name && query.isEmpty
-                    Button { filter = name; query = "" } label: {
-                        Text(name)
-                            .font(.system(size: 10.5, weight: on ? .semibold : .regular))
-                            .foregroundStyle(on ? Theme.onText : Theme.textDim)
-                            .padding(.horizontal, 9).frame(height: 22)
-                            .background(on ? Theme.accent : Theme.field, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
+        WrapRow(spacing: 5) {
+            ForEach(["All"] + tab.panelGroups, id: \.self) { chip($0) }
         }
-        .frame(height: 30)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.bottom, 8)
+    }
+
+    private func chip(_ name: String) -> some View {
+        let on = filter == name && query.isEmpty
+        return Button { filter = name; query = "" } label: {
+            Text(name)
+                .font(.system(size: 10.5, weight: on ? .semibold : .regular))
+                .foregroundStyle(on ? Theme.onText : Theme.textDim)
+                .fixedSize()
+                .padding(.horizontal, 9).frame(height: 22)
+                .background(on ? Theme.accent : Theme.field, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var footer: some View {
@@ -119,7 +192,7 @@ struct EffectsPanel: View {
         if let note { text = note }
         else if count == 0 {
             text = model.selection.isEmpty
-                ? "Select a clip, then double-click an effect or press +."
+                ? "Drag an effect onto a clip, or select a clip and double-click it."
                 : "Select a video, photo or solid."
         }
         else if count == 1, let c = model.project.clip(picture.first!) { text = "Applies to \(model.project.name(of: c))." }
@@ -196,6 +269,9 @@ struct EffectsPanel: View {
 
     // MARK: - Catálogo del panel
 
+    private static let onPicture: (Clip, Project) -> Bool = { c, _ in c.isTransformable }
+    private static let onFootage: (Clip, Project) -> Bool = { c, _ in c.kind == .video || c.kind == .image }
+
     private var items: [Item] {
         var out: [Item] = []
 
@@ -221,7 +297,7 @@ struct EffectsPanel: View {
                                     }
                                 }
                                 return "\(preset.label) added to \(ids.count) title\(ids.count == 1 ? "" : "s")."
-                            }))
+                            }, accepts: { c, _ in c.kind == .text }))
         }
 
         for (name, blurb, spec) in ParticleSpec.presets {
@@ -233,7 +309,8 @@ struct EffectsPanel: View {
         for kind in TransitionKind.allCases {
             out.append(Item(id: "tr/\(kind.rawValue)", name: kind.label, group: "Transitions", symbol: "rectangle.on.rectangle",
                             blurb: "Goes at the start of a clip that follows another.",
-                            thumb: { Thumbs.transition(kind) }, run: transition(kind)))
+                            thumb: { Thumbs.transition(kind) }, run: transition(kind),
+                            accepts: { c, p in c.kind != .audio && p.previous(touching: c) != nil }))
         }
 
         let stylizeItems: [(String, String, String, Stylize)] = [
@@ -254,18 +331,18 @@ struct EffectsPanel: View {
                                 if sample.pixelate > 0 { s.pixelate = max(s.pixelate, sample.pixelate) }
                                 if sample.glitch > 0 { s.glitch = max(s.glitch, sample.glitch) }
                                 if sample.mirror != .none { s.mirror = sample.mirror }
-                            }))
+                            }, accepts: Self.onPicture))
         }
         for pr in Stylize.presets {
             out.append(Item(id: "sp/\(pr.name)", name: pr.name, group: "Stylize", symbol: "wand.and.stars", blurb: "Stylize preset: several settings at once.",
                             thumb: { StylizeEffects.apply(Thumbs.sample, pr.value, time: 1.3) },
-                            run: edit(pr.name) { $0.stylize = pr.value }))
+                            run: edit(pr.name) { $0.stylize = pr.value }, accepts: Self.onPicture))
         }
 
         for def in FXLibrary.all {
             out.append(Item(id: "fx/\(def.kind)", name: def.name, group: def.category.rawValue, symbol: def.symbol, blurb: def.blurb,
                             thumb: { FXLibrary.apply(FXLibrary.newInstance(def.kind)!, to: Thumbs.sample, time: 1.3) },
-                            run: fx(def)))
+                            run: fx(def), accepts: Self.onPicture))
         }
 
         for look in BuiltInLook.all {
@@ -275,7 +352,7 @@ struct EffectsPanel: View {
                                 var g = c.grade ?? ColorGrade()
                                 g.look = look.name
                                 c.grade = g
-                            }))
+                            }, accepts: Self.onFootage))
         }
 
         // El último booleano dice si el ajuste sólo admite material grabado: el compositor no gradúa un sólido
@@ -292,7 +369,8 @@ struct EffectsPanel: View {
             ("Blend", "circle.lefthalf.filled", "Mix the clip with what is under it.", false, { $0.blend = $0.blend ?? .normal }),
         ]
         for (name, sym, blurb, footageOnly, change) in adjust {
-            out.append(Item(id: "ad/\(name)", name: name, group: "Adjust", symbol: sym, blurb: blurb, thumb: nil, run: edit(name, onFootageOnly: footageOnly, change)))
+            out.append(Item(id: "ad/\(name)", name: name, group: "Adjust", symbol: sym, blurb: blurb, thumb: nil, run: edit(name, onFootageOnly: footageOnly, change),
+                            accepts: footageOnly ? Self.onFootage : Self.onPicture))
         }
         return out
     }
@@ -403,6 +481,7 @@ private final class ThumbCache: @unchecked Sendable {
 
 private struct EffectCard: View {
     let item: EffectsPanel.Item
+    let model: EditorModel
     let apply: (EffectsPanel.Item) -> Void
     @State private var hovered = false
     @State private var image: NSImage?
@@ -447,7 +526,8 @@ private struct EffectCard: View {
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .onTapGesture(count: 2) { trigger() }
-        .help("\(item.blurb)\nDouble-click or press + to apply to the selected clip.")
+        .modifier(EffectDraggable(item: item, model: model))
+        .help(item.helpText)
         .task(id: item.id) {
             if let make = item.thumb { image = await ThumbCache.shared.image(item.id, make: make) }
         }
@@ -462,6 +542,156 @@ private struct EffectCard: View {
         apply(item)
         flash = true
         Task { try? await Task.sleep(nanoseconds: 900_000_000); flash = false }
+    }
+}
+
+// MARK: - Árbol
+
+private enum PanelViewMode: String { case tree, grid }
+
+private struct TreeHeader: View {
+    let title: String
+    let open: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8.5, weight: .bold)).frame(width: 10)
+                Image(systemName: open ? "folder.fill" : "folder").font(.system(size: 10.5))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(open ? Theme.text : Theme.textDim)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct EffectRow: View {
+    let item: EffectsPanel.Item
+    let model: EditorModel
+    let apply: (EffectsPanel.Item) -> Void
+    @State private var hovered = false
+    @State private var flash = false
+    @State private var lastTrigger = Date.distantPast
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: item.symbol).font(.system(size: 10)).frame(width: 14)
+            Text(item.name).font(.system(size: 11.5)).lineLimit(1)
+            Spacer(minLength: 0)
+            addButton
+        }
+        .foregroundStyle(hovered ? Theme.text : Theme.textDim)
+        .padding(.leading, 22).padding(.trailing, 4).frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: 5).fill(hovered ? Theme.hover : .clear))
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(count: 2) { trigger() }
+        .modifier(EffectDraggable(item: item, model: model))
+        .help(item.helpText)
+    }
+
+    private var addButton: some View {
+        Button { trigger() } label: {
+            Image(systemName: flash ? "checkmark" : "plus")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(Theme.onText)
+                .frame(width: 16, height: 16)
+                .background(Theme.accent, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .opacity(hovered || flash ? 1 : 0)
+        .allowsHitTesting(hovered || flash)
+    }
+
+    private func trigger() {
+        // Misma guarda que la tarjeta: botón y doble clic no deben aplicar dos veces.
+        let now = Date()
+        guard now.timeIntervalSince(lastTrigger) > 0.35 else { return }
+        lastTrigger = now
+        apply(item)
+        flash = true
+        Task { try? await Task.sleep(nanoseconds: 900_000_000); flash = false }
+    }
+}
+
+private extension EffectsPanel.Item {
+    var helpText: String {
+        accepts == nil ? "\(blurb)\nDouble-click or press + to add it at the playhead."
+            : "\(blurb)\nDrag onto a clip, or double-click to apply to the selected clip."
+    }
+}
+
+// MARK: - Arrastre al timeline
+
+/// MOGA: el efecto que se está arrastrando. Al portapapeles sólo va su id; el timeline lee de aquí
+/// sobre qué clips vale y cómo se aplica (el mismo `run` del doble clic: un solo paso de deshacer).
+@MainActor
+struct EffectDrag {
+    static let prefix = "mogaeffect:"
+    static var current: EffectDrag?
+    let id: String
+    let accepts: (Clip, Project) -> Bool
+    let apply: () -> String?
+}
+
+private struct EffectDraggable: ViewModifier {
+    let item: EffectsPanel.Item
+    let model: EditorModel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let accepts = item.accepts {
+            content.onDrag {
+                // Un arrastre de Media anterior que no llegó a soltarse no debe confundirse con éste.
+                model.dragPayload = nil
+                EffectDrag.current = EffectDrag(id: item.id, accepts: accepts, apply: item.run)
+                return NSItemProvider(object: (EffectDrag.prefix + item.id) as NSString)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Fila que salta de línea cuando no cabe.
+private struct WrapRow: Layout {
+    var spacing: CGFloat
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (points: [CGPoint], size: CGSize) {
+        var points: [CGPoint] = []
+        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += line + spacing
+                line = 0
+            }
+            points.append(CGPoint(x: x, y: y))
+            widest = max(widest, x + size.width)
+            x += size.width + spacing
+            line = max(line, size.height)
+        }
+        return (points, CGSize(width: widest, height: y + line))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let points = arrange(subviews, width: bounds.width).points
+        for (view, p) in zip(subviews, points) {
+            view.place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), proposal: .unspecified)
+        }
     }
 }
 

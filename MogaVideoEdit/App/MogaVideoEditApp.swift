@@ -96,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { Workspace.shared.autosaveAll() }
+        MainActor.assumeIsolated { MagicAgent.terminateRunningProcesses() }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -281,7 +282,7 @@ struct MogaVideoEditApp: App {
             CommandMenu("Clip") {
                 Button("Split at Playhead") { model.splitAtPlayhead() }.keyboardShortcut(keys.menu(.split))
                 Button("Pre-compose Selected…") { _ = model.precomposeSelected() }
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .keyboardShortcut("p", modifiers: [.command, .option])
                     .disabled(model.selection.isEmpty)
                 Button("New Composition") { _ = model.createComposition() }
                 Button("Add Dissolve") { model.addTransitionAtPlayhead() }.keyboardShortcut(keys.menu(.addDissolve))
@@ -398,18 +399,18 @@ struct MogaVideoEditApp: App {
             CommandGroup(before: .windowArrangement) {
                 // MOGA: paneles a la vista, como el menú Window de Premiere.
                 Toggle("Media", isOn: Binding(
-                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .media },
-                    set: { on in PanelLayout.shared.leftTab = .media; PanelLayout.shared.showLibrary = on }))
+                    get: { PanelLayout.shared.showLibrary && WorkspaceLayout.shared.leftActive == .media },
+                    set: { on in if on { WorkspaceLayout.shared.addTab(.media, to: .left) } else { PanelLayout.shared.showLibrary = false } }))
                 Toggle("Effects", isOn: Binding(
-                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .effects },
-                    set: { on in PanelLayout.shared.leftTab = .effects; PanelLayout.shared.showLibrary = on }))
+                    get: { PanelLayout.shared.showLibrary && WorkspaceLayout.shared.leftActive == .effects },
+                    set: { on in if on { WorkspaceLayout.shared.addTab(.effects, to: .left) } else { PanelLayout.shared.showLibrary = false } }))
                 // MOGA: el panel de herramientas va en tres pestañas (efectos, texto y formas, y color).
                 Toggle("Text & Shapes", isOn: Binding(
-                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .textShape },
-                    set: { on in PanelLayout.shared.leftTab = .textShape; PanelLayout.shared.showLibrary = on }))
+                    get: { PanelLayout.shared.showLibrary && WorkspaceLayout.shared.leftActive == .textShape },
+                    set: { on in if on { WorkspaceLayout.shared.addTab(.textShape, to: .left) } else { PanelLayout.shared.showLibrary = false } }))
                 Toggle("Color", isOn: Binding(
-                    get: { PanelLayout.shared.showLibrary && PanelLayout.shared.leftTab == .color },
-                    set: { on in PanelLayout.shared.leftTab = .color; PanelLayout.shared.showLibrary = on }))
+                    get: { PanelLayout.shared.showLibrary && WorkspaceLayout.shared.leftActive == .color },
+                    set: { on in if on { WorkspaceLayout.shared.addTab(.color, to: .left) } else { PanelLayout.shared.showLibrary = false } }))
                 Toggle("Inspector", isOn: Binding(
                     get: { PanelLayout.shared.showInspector },
                     set: { PanelLayout.shared.showInspector = $0 }))

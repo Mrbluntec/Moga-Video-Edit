@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 /// MOGA: Sistema de interfaz modular estilo After Effects / Premiere Pro.
 /// Permite organizar pestañas en los 3 docks (Izquierda, Centro, Derecha), activar el modo Dual Monitor
@@ -90,8 +91,46 @@ final class WorkspaceLayout: ObservableObject {
     /// Asset actualmente cargado en el Source Monitor (estilo Premiere Pro).
     @Published var sourceAssetID: UUID?
 
+    /// Mantiene guardados los tamaños que se cambian arrastrando.
+    private var sizeSaves: Set<AnyCancellable> = []
+
     private init() {
         restore()
+        persistSizes()
+    }
+
+    /// Ancho de la biblioteca, del inspector y alto del timeline: cada preset los fija a la vista.
+    private static func sizes(for preset: WorkspacePreset) -> (library: CGFloat, inspector: CGFloat, timeline: CGFloat) {
+        switch preset {
+        case .editing: (270, 300, 430)
+        case .dualMonitor: (230, 270, 300)
+        case .motion3D: (270, 340, 500)
+        case .color: (310, 390, 260)
+        case .audio: (230, 290, 520)
+        }
+    }
+
+    private func applySizes(_ preset: WorkspacePreset) {
+        let s = Self.sizes(for: preset)
+        PanelLayout.shared.libraryWidth = s.library
+        inspectorWidth = s.inspector
+        PanelLayout.shared.timelineHeight = s.timeline
+    }
+
+    private func persistSizes() {
+        // `--library-width` (pruebas) no debe quedarse guardado.
+        if !CommandLine.arguments.contains("--library-width") {
+            keep(PanelLayout.shared.$libraryWidth, as: "ws.libraryWidth")
+        }
+        keep(PanelLayout.shared.$timelineHeight, as: "ws.timelineHeight")
+        keep($inspectorWidth, as: "ws.inspectorWidth")
+    }
+
+    private func keep(_ size: Published<CGFloat>.Publisher, as key: String) {
+        size.dropFirst()
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+            .sink { UserDefaults.standard.set(Double($0), forKey: key) }
+            .store(in: &sizeSaves)
     }
 
     func apply(preset: WorkspacePreset) {
@@ -147,8 +186,8 @@ final class WorkspaceLayout: ObservableObject {
             rightActive = .inspector
             PanelLayout.shared.showLibrary = true
             PanelLayout.shared.showInspector = true
-            PanelLayout.shared.timelineHeight = max(PanelLayout.shared.timelineHeight, 340)
         }
+        applySizes(preset)
         syncLegacyLeftTab()
         save()
     }
@@ -229,6 +268,7 @@ final class WorkspaceLayout: ObservableObject {
         d.set(rightTabs.map(\.rawValue), forKey: "ws.rightTabs")
         d.set(rightActive.rawValue, forKey: "ws.rightActive")
         d.set(Double(inspectorWidth), forKey: "ws.inspectorWidth")
+        d.set(activePreset.rawValue, forKey: "ws.preset")
     }
 
     private func restore() {
@@ -257,6 +297,11 @@ final class WorkspaceLayout: ObservableObject {
         }
         let iw = d.double(forKey: "ws.inspectorWidth")
         if iw >= 240 && iw <= 520 { inspectorWidth = CGFloat(iw) }
+        if let raw = d.string(forKey: "ws.preset"), let p = WorkspacePreset(rawValue: raw) { activePreset = p }
+        let lw = d.double(forKey: "ws.libraryWidth")
+        if lw >= 190 && lw <= 440 { PanelLayout.shared.libraryWidth = CGFloat(lw) }
+        let th = d.double(forKey: "ws.timelineHeight")
+        if th >= 170 && th <= 2000 { PanelLayout.shared.timelineHeight = CGFloat(th) }
     }
 }
 
@@ -271,64 +316,13 @@ struct DockTabBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(tabs) { tab in
-                        let selected = active == tab && !(showDualToggle && ws.dualMonitor)
-                        HStack(spacing: 4) {
-                            Image(systemName: tab.symbol)
-                                .font(.system(size: 10, weight: .medium))
-                            Text(tab.title)
-                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                                .lineLimit(1)
-                            if tabs.count > 1 {
-                                Button {
-                                    ws.closeTab(tab, in: slot)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 8, weight: .semibold))
-                                        .foregroundStyle(Theme.textFaint)
-                                }
-                                .buttonStyle(.plain)
-                                .opacity(selected ? 0.85 : 0.45)
-                            }
-                        }
-                        .foregroundStyle(selected ? Theme.text : Theme.textDim)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(selected ? Color(hex: 0xA78BFA).opacity(0.18) : Color.clear)
-                        )
-                        .overlay(alignment: .bottom) {
-                            if selected {
-                                Rectangle()
-                                    .fill(Color(hex: 0xB794F4))
-                                    .frame(height: 2)
-                                    .padding(.horizontal, 4)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if showDualToggle && ws.dualMonitor { ws.dualMonitor = false }
-                            active = tab
-                            ws.syncLegacyLeftTab()
-                        }
-                        .contextMenu {
-                            ForEach(DockSlot.allCases, id: \.self) { dest in
-                                if dest != slot {
-                                    Button("Move to \(dest.rawValue) Dock") { ws.moveTab(tab, from: slot, to: dest) }
-                                }
-                            }
-                            if tabs.count > 1 {
-                                Divider()
-                                Button("Close Tab", role: .destructive) { ws.closeTab(tab, in: slot) }
-                            }
-                        }
-                    }
-                }
+            // Con sitio, todas con nombre; si no, las inactivas sólo con icono; y sólo entonces, desplazar.
+            ViewThatFits(in: .horizontal) {
+                tabRow(compact: false)
+                tabRow(compact: true)
+                ScrollView(.horizontal, showsIndicators: false) { tabRow(compact: true) }
             }
-            Spacer(minLength: 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if showDualToggle {
                 Button {
                     ws.dualMonitor.toggle()
@@ -371,6 +365,97 @@ struct DockTabBar: View {
         .padding(.vertical, 4)
         .background(Theme.panel)
         .overlay(alignment: .bottom) { Hairline(solid: true) }
+    }
+
+    private func tabRow(compact: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(tabs) { tab in
+                let selected = active == tab && !(showDualToggle && ws.dualMonitor)
+                DockTabItem(tab: tab, selected: selected, iconOnly: compact && !selected, closable: tabs.count > 1,
+                            onSelect: { select(tab) },
+                            onClose: { ws.closeTab(tab, in: slot) })
+                    .contextMenu { tabMenu(tab) }
+            }
+        }
+    }
+
+    private func select(_ tab: WorkspacePanelKind) {
+        if showDualToggle && ws.dualMonitor { ws.dualMonitor = false }
+        active = tab
+        ws.syncLegacyLeftTab()
+    }
+
+    @ViewBuilder private func tabMenu(_ tab: WorkspacePanelKind) -> some View {
+        ForEach(DockSlot.allCases, id: \.self) { dest in
+            if dest != slot {
+                Button("Move to \(dest.rawValue) Dock") { ws.moveTab(tab, from: slot, to: dest) }
+            }
+        }
+        if tabs.count > 1 {
+            Divider()
+            Button("Close Tab", role: .destructive) { ws.closeTab(tab, in: slot) }
+        }
+    }
+}
+
+/// Una pestaña de dock. El hueco de la × se reserva siempre, para que nada se mueva al pasar el ratón.
+private struct DockTabItem: View {
+    let tab: WorkspacePanelKind
+    let selected: Bool
+    let iconOnly: Bool
+    let closable: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: iconOnly ? 1 : 4) {
+            Image(systemName: tab.symbol)
+                .font(.system(size: 10, weight: .medium))
+                .frame(minWidth: 14)
+            if !iconOnly {
+                Text(tab.title)
+                    .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            if closable { closeButton }
+        }
+        .foregroundStyle(selected ? Theme.text : Theme.textDim)
+        .padding(.leading, iconOnly ? 6 : 9)
+        .padding(.trailing, closable ? 3 : (iconOnly ? 6 : 9))
+        .frame(height: 26)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(selected ? Color(hex: 0xA78BFA).opacity(0.18) : (hovering ? Theme.hover : Color.clear))
+        )
+        .overlay(alignment: .bottom) {
+            if selected {
+                Rectangle()
+                    .fill(Color(hex: 0xB794F4))
+                    .frame(height: 2)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .onHover { hovering = $0 }
+        .help(tab.title)
+    }
+
+    private var closeButton: some View {
+        let visible = selected || hovering
+        return Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(Theme.textDim)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .help("Close \(tab.title)")
     }
 }
 

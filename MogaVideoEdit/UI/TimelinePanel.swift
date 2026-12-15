@@ -55,14 +55,7 @@ struct CompositionTabBar: View {
                     }
 
                     ForEach(comps) { comp in
-                        CompTabPill(
-                            title: comp.name,
-                            symbol: "square.stack.3d.up.fill",
-                            active: activeID == comp.id,
-                            accentColor: Color(hex: 0xF59E0B)
-                        ) {
-                            model.openComposition(comp.id)
-                        }
+                        CompositionTab(model: model, comp: comp, active: activeID == comp.id)
                     }
                 }
             }
@@ -93,7 +86,7 @@ struct CompositionTabBar: View {
                     }
                     .foregroundStyle(Theme.accent)
                     .padding(.horizontal, 8)
-                    .frame(height: 20)
+                    .frame(height: 22)
                     .background(Capsule().fill(Theme.accent.opacity(0.14)))
                 }
                 .buttonStyle(.plain)
@@ -101,13 +94,79 @@ struct CompositionTabBar: View {
             }
 
             Text("\(model.project.width)×\(model.project.height) · \(Int(model.project.fps.rounded())) fps")
-                .font(Theme.mono(9.5))
+                .font(Theme.mono(10))
                 .foregroundStyle(Theme.textFaint)
                 .padding(.trailing, 4)
         }
         .padding(.horizontal, 10)
         .frame(height: 28)
         .background(Theme.bg)
+    }
+}
+
+/// La pestaña de una composición: doble clic o menú contextual para renombrar, menú para borrar.
+private struct CompositionTab: View {
+    let model: EditorModel
+    let comp: Composition
+    let active: Bool
+    @State private var renaming = false
+
+    var body: some View {
+        if renaming {
+            CompositionNameField(name: comp.name) { newName in
+                renaming = false
+                if let newName { model.renameComposition(comp.id, to: newName) }
+            }
+        } else {
+            pill
+        }
+    }
+
+    private var pill: some View {
+        CompTabPill(title: comp.name, symbol: "square.stack.3d.up.fill", active: active, accentColor: Color(hex: 0xF59E0B)) {
+            model.openComposition(comp.id)
+        }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { renaming = true })
+        .contextMenu {
+            Button("Rename") { renaming = true }
+            Button("Delete", role: .destructive) { model.confirmDeleteComposition(comp.id) }
+        }
+    }
+}
+
+/// El campo de texto que sustituye a la pestaña: ↩ o perder el foco guarda, Esc cancela (entrega nil).
+private struct CompositionNameField: View {
+    let done: (String?) -> Void
+    @State private var text: String
+    @State private var finished = false
+    @FocusState private var focused: Bool
+
+    init(name: String, done: @escaping (String?) -> Void) {
+        self.done = done
+        _text = State(initialValue: name)
+    }
+
+    var body: some View {
+        TextField("Name", text: $text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(Theme.text)
+            .frame(width: 120, height: 22)
+            .padding(.horizontal, 10)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.field))
+            .focused($focused)
+            .onAppear { focused = true }
+            .onSubmit { finish(text) }
+            .onExitCommand { finish(nil) }
+            .onChange(of: focused) { _, now in
+                if !now { finish(text) }
+            }
+    }
+
+    private func finish(_ value: String?) {
+        guard !finished else { return }
+        finished = true
+        done(value)
     }
 }
 
@@ -177,7 +236,7 @@ struct TimelineToolbar: View {
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.ink.opacity(0.08), lineWidth: 1))
 
             TextAction(title: "Split", help: "Split at Playhead (⌘K)") { model.splitAtPlayhead() }
-            TextAction(title: "Pre-comp", help: "Pre-compose Selected Layers (⌘⇧C)") {
+            TextAction(title: "Pre-comp", help: "Pre-compose Selected Layers (⌘⌥P)") {
                 _ = model.precomposeSelected()
             }
             .disabled(model.selection.isEmpty)
@@ -210,8 +269,8 @@ struct TimelineToolbar: View {
             }
             Spacer()
             ToggleChip(title: "Strip", on: model.thumbnails, help: "Filmstrip: pictures in clips. Off shows clips as flat color by type") { model.thumbnails.toggle() }
-            ToggleChip(title: "Snap", on: model.snapping, help: "Snapping (S)") { model.snapping.toggle() }
-            ToggleChip(title: "Sticky", on: model.sticky, help: "Sticky Edges (R): clips touching a clip that changes length move with it") { model.sticky.toggle() }
+            ToggleChip(title: "Snap", on: model.snapping, help: "Snapping (N)") { model.snapping.toggle() }
+            ToggleChip(title: "Sticky", on: model.sticky, help: "Sticky Edges (⇧R): clips touching a clip that changes length move with it") { model.sticky.toggle() }
             ToggleChip(title: "Skim", on: model.skimming, help: "Skimming (K): hover the timeline to preview frames") { model.skimming.toggle() }
             ToggleChip(title: "Audio", on: model.audioScrub, help: "Audio Scrubbing (⇧S): hear sound while dragging the playhead or skimming") { model.audioScrub.toggle() }
             IconButton(symbol: "arrow.left.and.right", help: "Zoom to Fit (⇧Z)") { model.zoomToFit() }
@@ -273,7 +332,7 @@ struct RangeReadout: View {
             Button { model.clearRange() } label: {
                 Text("✕").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(hoveringClear ? Theme.text : Theme.textFaint)
-                    .frame(width: 16, height: 16)
+                    .frame(width: 18, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -339,14 +398,12 @@ struct ToggleChip: View {
 
     var body: some View {
         Button(action: action) {
-            // On is the same grey as the Split and Delete commands, off matches a disabled Delete: its
-            // own 0.4 with macOS halving a disabled button again, so 0.2. Neither has a key behind it,
-            // only a faint one on hover.
             Text(title).font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(on ? (hovering ? Theme.text : Theme.textDim) : Theme.textDim.opacity(hovering ? 0.6 : 0.2))
+            .foregroundStyle(on || hovering ? Theme.text : Theme.textDim.opacity(0.72))
             .padding(.horizontal, 10)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering ? Theme.hover : .clear))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(on ? Theme.accent.opacity(0.16) : (hovering ? Theme.hover : .clear)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -665,46 +722,62 @@ struct TrackHeaders: View {
                     .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
                     .offset(y: ruler + layout.audioZoneY - view.scrollY)
 
-                // MOGA: Cabecera de columnas estilo After Effects alineada con el ruler.
-                HStack(spacing: 0) {
-                    Text("LAYER")
-                        .frame(width: 66, alignment: .leading)
-                    Text("SW")
-                        .frame(width: 48, alignment: .center)
-                    Text("3D")
-                        .frame(width: 26, alignment: .center)
-                    // El maestro de la composición, como el botón del timeline de After Effects.
-                    Button {
-                        model.mutate { p in
-                            var m = p.motionBlur ?? MotionBlur(enabled: false)
-                            m.enabled.toggle()
-                            p.motionBlur = m
-                        }
-                    } label: {
-                        Text("MB")
-                            .foregroundStyle(model.project.motionBlur?.enabled == true ? Theme.accent : Theme.textFaint)
-                            .frame(width: 24, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Composition Motion Blur (master switch)")
-                    Text("MODE")
-                        .frame(width: 62, alignment: .leading)
-                    Text("PARENT")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(Theme.textFaint)
-                .padding(.leading, 12)
-                .padding(.trailing, 6)
-                .frame(width: TimelineLayout.headerWidth, height: ruler)
-                .background(Theme.panel)
-                .overlay(Hairline(), alignment: .bottom)
+                // MOGA: Cabecera de columnas estilo After Effects alineada con las filas.
+                TimelineColumnHeader(model: model)
+                    .frame(width: TimelineLayout.headerWidth, height: ruler)
+                    .background(Theme.panel)
+                    .overlay(Hairline(), alignment: .bottom)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
         }
         .background(Theme.bg)
+    }
+}
+
+/// Los títulos de columna, con los mismos anchos y separaciones que `TrackHeader`.
+private struct TimelineColumnHeader: View {
+    @ObservedObject var model: EditorModel
+
+    var body: some View {
+        HStack(spacing: TimelineLayout.columnSpacing) {
+            title("LAYER", width: TimelineLayout.layerColumn)
+            title("SW", width: TimelineLayout.switchColumn)
+            title("SOURCE NAME", width: TimelineLayout.sourceColumn)
+            title("3D", width: TimelineLayout.threeDColumn, alignment: .center)
+            blurMaster
+            title("MODE", width: TimelineLayout.modeColumn)
+            Text("PARENT")
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 10, weight: .bold, design: .monospaced))
+        .foregroundStyle(Theme.textFaint)
+        .padding(.horizontal, TimelineLayout.headerInset)
+    }
+
+    private func title(_ text: String, width: CGFloat, alignment: Alignment = .leading) -> some View {
+        Text(text)
+            .lineLimit(1)
+            .frame(width: width, alignment: alignment)
+    }
+
+    /// El maestro de la composición, como el botón del timeline de After Effects.
+    private var blurMaster: some View {
+        Button {
+            model.mutate { p in
+                var m = p.motionBlur ?? MotionBlur(enabled: false)
+                m.enabled.toggle()
+                p.motionBlur = m
+            }
+        } label: {
+            Text("MB")
+                .foregroundStyle(model.project.motionBlur?.enabled == true ? Theme.accent : Theme.textFaint)
+                .frame(width: TimelineLayout.blurColumn, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Composition Motion Blur (master switch)")
     }
 }
 
@@ -814,6 +887,23 @@ struct TrackHeader: View {
         return s.count > 7 ? String(s.prefix(7)) : s
     }
 
+    /// Ojo (o M/S en audio) y candado.
+    private var switches: some View {
+        HStack(spacing: TimelineLayout.columnSpacing) {
+            if track.kind == .audio {
+                LetterToggle(letter: "M", on: track.muted, color: Color(hex: 0xF87171), help: "Mute") { update { $0.muted.toggle() } }
+                LetterToggle(letter: "S", on: track.solo, color: Theme.accent, help: "Solo") { update { $0.solo.toggle() } }
+            } else {
+                MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "Show Layer" : "Hide Layer") {
+                    update { $0.hidden.toggle() }
+                }
+            }
+            MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "Unlock Layer" : "Lock Layer") {
+                update { $0.locked.toggle() }
+            }
+        }
+    }
+
     var body: some View {
         let off = track.locked || (track.kind == .video ? track.hidden : !model.project.isAudible(track))
         let rep = representativeClip
@@ -822,7 +912,7 @@ struct TrackHeader: View {
         let expanded = view.expandedTracks.contains(track.id)
         let hasAnyKeys = trackClips.contains { $0.anim?.isEmpty == false }
 
-        HStack(spacing: 4) {
+        HStack(spacing: TimelineLayout.columnSpacing) {
             // AE Disclosure Chevron (despliega Transformación + Keyframes)
             if track.kind == .video {
                 Button {
@@ -832,19 +922,19 @@ struct TrackHeader: View {
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(expanded ? Theme.accent : (hasAnyKeys ? Theme.text : Theme.textDim))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .frame(width: 14, height: 20)
+                        .frame(width: 20, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(expanded ? "Collapse Transform & Keyframes" : "Expand Transform & Keyframes (After Effects)")
+                .help(expanded ? "Collapse Transform & Keyframes" : "Expand Transform & Keyframes (U: keyframed · P S R T: one property)")
             } else {
-                Spacer().frame(width: 14)
+                Spacer().frame(width: 20)
             }
 
             // AE Layer Label color swatch
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(off ? labelSwatchColor.opacity(0.28) : labelSwatchColor)
-                .frame(width: 3.5)
+                .frame(width: 4)
                 .padding(.vertical, 6)
 
             // Track badge (V1, V2, A1…) — clic selecciona los clips de la pista
@@ -863,24 +953,16 @@ struct TrackHeader: View {
                             .help("Ducks under another track")
                     }
                 }
-                .frame(width: 26, alignment: .leading)
+                .frame(width: 26, height: 22, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Click to select all clips on \(label)")
 
-            // Switches (Eye/Mute/Solo + Lock)
-            if track.kind == .audio {
-                LetterToggle(letter: "M", on: track.muted, color: Color(hex: 0xF87171), help: "Mute") { update { $0.muted.toggle() } }
-                LetterToggle(letter: "S", on: track.solo, color: Theme.accent, help: "Solo") { update { $0.solo.toggle() } }
-            } else {
-                MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "Show Layer" : "Hide Layer") {
-                    update { $0.hidden.toggle() }
-                }
-            }
-            MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "Unlock Layer" : "Lock Layer") {
-                update { $0.locked.toggle() }
-            }
+            switches
+                .frame(width: TimelineLayout.switchColumn, alignment: .leading)
+
+            SourceNameCell(name: rep.map { model.project.name(of: $0) }, dimmed: off)
 
             if track.kind == .video {
                 // AE 3D Layer Switch (Cubo 3D)
@@ -900,7 +982,7 @@ struct TrackHeader: View {
                     Image(systemName: is3D ? "cube.fill" : "cube")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(is3D ? Color(hex: 0x22D3EE) : (rep == nil ? Theme.textFaint.opacity(0.35) : Theme.textDim))
-                        .frame(width: 22, height: 20)
+                        .frame(width: TimelineLayout.threeDColumn, height: 22)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(is3D ? Color(hex: 0x22D3EE).opacity(0.16) : Theme.field))
                         .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -921,7 +1003,7 @@ struct TrackHeader: View {
                     Image(systemName: "wind")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(blurred ? Theme.accent : (rep?.canMotionBlur == true ? Theme.textDim : Theme.textFaint.opacity(0.35)))
-                        .frame(width: 20, height: 20)
+                        .frame(width: TimelineLayout.blurColumn, height: 22)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(blurred ? Theme.accent.opacity(0.16) : Theme.field))
                 }
@@ -941,22 +1023,22 @@ struct TrackHeader: View {
                         }
                     } label: {
                         Text(shortBlend(c.blend))
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundStyle((c.blend ?? .normal) == .normal ? Theme.textDim : Theme.accent)
                             .lineLimit(1)
-                            .frame(width: 54, height: 20, alignment: .leading)
+                            .frame(width: 50, height: 22, alignment: .leading)
                             .padding(.horizontal, 5)
                             .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
-                    .frame(width: 60)
+                    .frame(width: TimelineLayout.modeColumn, height: 22)
                     .help("Blend Mode")
                 } else {
                     Text(rep?.kind == .camera ? "Camera" : rep?.kind == .light ? "Light" : "—")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(Theme.textFaint.opacity(0.65))
-                        .frame(width: 60, alignment: .leading)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(Theme.textFaint)
+                        .frame(width: TimelineLayout.modeColumn, alignment: .leading)
                 }
 
                 // AE Parent & Link column (Pick-Whip)
@@ -997,12 +1079,12 @@ struct TrackHeader: View {
                             Image(systemName: "link")
                                 .font(.system(size: 8.5, weight: .semibold))
                             Text(parentName ?? "None")
-                                .font(.system(size: 9.5, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(parentID != nil ? Theme.accent : Theme.textFaint)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(height: 20)
+                        .frame(height: 22)
                         .padding(.horizontal, 5)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
                     }
@@ -1025,8 +1107,7 @@ struct TrackHeader: View {
                     .padding(.leading, 3)
             }
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 6)
+        .padding(.horizontal, TimelineLayout.headerInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.panel)
         .overlay(Hairline(), alignment: .bottom)
@@ -1058,6 +1139,22 @@ struct TrackHeader: View {
     }
 }
 
+/// La columna "Source Name": el clip representativo de la pista.
+private struct SourceNameCell: View {
+    let name: String?
+    let dimmed: Bool
+
+    var body: some View {
+        Text(name ?? "—")
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(name == nil || dimmed ? Theme.textFaint : Theme.text)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(width: TimelineLayout.sourceColumn, alignment: .leading)
+            .help(name ?? "Empty track")
+    }
+}
+
 /// A small square key with an icon, for hide and lock: white when on.
 struct MiniKey: View {
     let symbol: String
@@ -1070,7 +1167,7 @@ struct MiniKey: View {
         Button(action: action) {
             Glyph(symbol: symbol, size: 9.5, weight: .semibold)
                 .foregroundStyle(on ? Theme.onText.opacity(0.85) : (hovering ? Theme.text : Theme.textDim))
-                .frame(width: 20, height: 20)
+                .frame(width: 20, height: 22)
                 .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? Theme.text : (hovering ? Theme.hover : Theme.field)))
                 .contentShape(Rectangle())
         }
@@ -1095,7 +1192,7 @@ struct LetterToggle: View {
             Text(letter)
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(on ? Color.black.opacity(0.85) : (hovering ? Theme.text : Theme.textDim))
-                .frame(width: 20, height: 20)
+                .frame(width: 20, height: 22)
                 .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(on ? color : (hovering ? Theme.hover : Theme.field)))
                 .contentShape(Rectangle())
@@ -1367,14 +1464,14 @@ private struct TrackPropRowHeader: View {
                 .padding(.trailing, 4)
 
             // Keyframe navigator < ◆ >
-            HStack(spacing: 1) {
+            HStack(spacing: 0) {
                 Button {
                     if let prevT { model.seek(to: prevT) }
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 7.5, weight: .bold))
                         .foregroundStyle(prevT != nil ? Theme.textDim : Theme.textFaint.opacity(0.28))
-                        .frame(width: 11, height: 16)
+                        .frame(width: 18, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1391,7 +1488,7 @@ private struct TrackPropRowHeader: View {
                     Image(systemName: onKey ? "diamond.fill" : "diamond")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(onKey ? Theme.accent : (hasTrack ? Color(hex: 0x22D3EE) : Theme.textFaint))
-                        .frame(width: 14, height: 16)
+                        .frame(width: 18, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1404,7 +1501,7 @@ private struct TrackPropRowHeader: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 7.5, weight: .bold))
                         .foregroundStyle(nextT != nil ? Theme.textDim : Theme.textFaint.opacity(0.28))
-                        .frame(width: 11, height: 16)
+                        .frame(width: 18, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1427,7 +1524,7 @@ private struct TrackPropRowHeader: View {
                 Image(systemName: hasTrack ? "stopwatch.fill" : "stopwatch")
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(hasTrack ? Color(hex: 0x22D3EE) : Theme.textFaint)
-                    .frame(width: 16, height: 16)
+                    .frame(width: 18, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1453,7 +1550,7 @@ private struct TrackPropRowHeader: View {
                 )
             } else {
                 Text("—")
-                    .font(Theme.mono(9.5))
+                    .font(Theme.mono(10))
                     .foregroundStyle(Theme.textFaint.opacity(0.4))
                     .frame(width: 58, alignment: .trailing)
             }
@@ -1501,9 +1598,9 @@ private struct PropValueScrubber: View {
                 Text(formatted)
             }
         }
-        .font(Theme.mono(9.5, .medium))
+        .font(Theme.mono(10, .medium))
         .foregroundStyle(editing ? Theme.text : (accented ? Color(hex: 0x22D3EE) : Theme.accent))
-        .frame(width: 60, height: 17, alignment: .trailing)
+        .frame(width: 60, height: 22, alignment: .trailing)
         .padding(.horizontal, 5)
         .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
             .fill(hovering || dragStartValue != nil || editing ? Theme.hover : Theme.field.opacity(0.65)))

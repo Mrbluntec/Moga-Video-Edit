@@ -419,9 +419,9 @@ enum ReverseAudio {
             chunk.withUnsafeMutableBytes { raw in
                 _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: raw.baseAddress! + base)
             }
-            if chunk.count > 4 << 20 { sink.write(chunk); chunk.removeAll(keepingCapacity: true) }
+            if chunk.count > 4 << 20 { try sink.write(contentsOf: chunk); chunk.removeAll(keepingCapacity: true) }
         }
-        sink.write(chunk)
+        try sink.write(contentsOf: chunk)
         try sink.close()
         guard reader.status == .completed else { throw Failure(message: "Couldn't read the sound.") }
 
@@ -429,19 +429,21 @@ enum ReverseAudio {
         let frames = decoded.count / 4
         let partial = out.appendingPathExtension("part")
         FileManager.default.createFile(atPath: partial.path, contents: nil)
+        // Gone once moved into place; a failed write (a full disk) leaves nothing behind.
+        defer { try? FileManager.default.removeItem(at: partial) }
         let file = try FileHandle(forWritingTo: partial)
-        file.write(wavHeader(frames: frames, rate: rate))
+        try file.write(contentsOf: wavHeader(frames: frames, rate: rate))
         // Backwards, a block at a time: each frame is 4 bytes (left and right).
         let block = 1 << 18
         var end = frames
         var buffer = [UInt32](repeating: 0, count: block)
-        decoded.withUnsafeBytes { raw in
+        try decoded.withUnsafeBytes { raw in
             let src = raw.bindMemory(to: UInt32.self)
             while end > 0 {
                 let start = max(0, end - block)
                 let n = end - start
                 for i in 0..<n { buffer[i] = src[end - 1 - i] }
-                buffer.withUnsafeBytes { file.write(Data(bytes: $0.baseAddress!, count: n * 4)) }
+                try buffer.withUnsafeBytes { try file.write(contentsOf: Data(bytes: $0.baseAddress!, count: n * 4)) }
                 end = start
             }
         }

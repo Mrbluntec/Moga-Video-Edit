@@ -594,7 +594,7 @@ struct InspectorView: View {
         if !movable.isEmpty {
             if showMotion {
                 transformSection(movable)
-                if movable.count == 1 { keyframeSection(movable[0]) }
+                if movable.count == 1 { keyframeSection(movable[0], excluding: Self.transformKeyProps) }
                 if movable.count == 1, movable[0].kind == .video { trackSection(movable[0]) }
                 layer3DSection(movable)
                 motionBlurSection(movable)
@@ -1925,18 +1925,24 @@ struct InspectorView: View {
 
     /// MOGA: Keyframes. Posición, escala, giro y opacidad animables: cada fila tiene su rombo (clave en el cabezal),
     /// flechas a la clave anterior y siguiente, y un menú (clic derecho) con la curva del tramo y quitar la animación.
-    @ViewBuilder private func keyframeSection(_ c: Clip) -> some View {
+    /// Propiedades que ya tienen su rombo (con flechas y curva) en las filas de Transform.
+    private static let transformKeyProps: Set<AnimProp> = [.x, .y, .scale, .rotation, .opacity]
+
+    @ViewBuilder private func keyframeSection(_ c: Clip, excluding hidden: Set<AnimProp> = []) -> some View {
         let id = c.id
+        let props = AnimProp.allCases.filter { !hidden.contains($0) }
         InspectorSection("Keyframes", menu: SectionMenu(reset: c.anim == nil ? nil : {
             model.mutate { p in if let i = p.index(of: id) { p.clips[i].anim = nil } }
         }, resettable: true), collapsedByDefault: c.anim == nil, marked: c.anim != nil) {
             Group {
-                ForEach(AnimProp.allCases, id: \.self) { p in
+                ForEach(props, id: \.self) { p in
                     AnimatedParamRow(model: model, clipID: id, key: p.rawValue, icon: p.symbol, label: p.label,
                                      k: p.shown.k, suffix: p.shown.suffix, range: p.range, labelWidth: 66,
                                      base: { clip in clip.baseValue(p, at: model.playhead) }, staticChange: nil)
                 }
-                Text("Move a value or press the diamond to set a keyframe at the playhead. Position and Scale keys take over from Transform and Zoom.")
+                Text(hidden.isEmpty
+                     ? "Move a value or press the diamond to set a keyframe at the playhead. Position and Scale keys take over from Transform and Zoom."
+                     : "Position, scale, rotation and opacity are keyframed with the diamonds in Transform.")
                     .font(.system(size: 10))
                     .foregroundStyle(Theme.textDim)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3779,6 +3785,7 @@ private struct ParamRow: View {
                     // The whole number part is the click target, not just the digits.
                     .contentShape(Rectangle())
                     .simultaneousGesture(TapGesture().onEnded { focused = true })
+                    .overlay { if !focused { scrubArea } }
                 if let inside { inside.padding(.trailing, 4) }
             }
             .frame(width: 68, height: 26)
@@ -3787,6 +3794,15 @@ private struct ParamRow: View {
             if let trailing { trailing }
         }
         .frame(height: 28)
+    }
+
+    /// Arrastrar sobre el valor lo ajusta; un clic sin arrastre abre el campo para escribir.
+    private var scrubArea: some View {
+        let base = step ?? (format(value).contains(".") ? 0.1 : 1)
+        // Rangos pequeños (0.1...5 s) van más finos para que un arrastre corto no los agote.
+        let perPoint = min(base, (range.upperBound - range.lowerBound) / 200)
+        return ValueScrubArea(value: value, range: range, perPoint: perPoint,
+                              onEditing: onEditing, onChange: onChange) { focused = true }
     }
 
     /// ↑/↓ while typing: the value up or down a step, by what the field shows (1 for whole numbers,
@@ -3815,6 +3831,63 @@ private struct ParamRow: View {
             onEditing(true)
             onChange(min(max(v, range.lowerBound), range.upperBound))
             onEditing(false)
+        }
+    }
+}
+
+/// Capa sobre un campo numérico: arrastrar en horizontal ajusta el valor (⇧ ×10, ⌥ ÷10) como un
+/// solo paso de deshacer; un clic sin movimiento avisa para escribir.
+private struct ValueScrubArea: View {
+    let value: Double
+    let range: ClosedRange<Double>
+    let perPoint: Double
+    let onEditing: (Bool) -> Void
+    let onChange: (Double) -> Void
+    let onClick: () -> Void
+
+    /// Valor sin redondear que lleva el arrastre, y el último desplazamiento ya aplicado.
+    @State private var running: Double?
+    @State private var lastX: CGFloat = 0
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                if case .active = phase { NSCursor.resizeLeftRight.set() } else if running == nil { NSCursor.arrow.set() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .onChanged { drag($0.translation.width) }
+                    .onEnded { _ in finish() }
+            )
+            .help("Drag sideways to scrub (⇧ ×10, ⌥ ÷10), or click to type")
+    }
+
+    private func drag(_ x: CGFloat) {
+        if running == nil {
+            guard abs(x) >= 2 else { return }
+            running = min(max(value, range.lowerBound), range.upperBound)
+            lastX = 0
+            onEditing(true)
+        }
+        NSCursor.resizeLeftRight.set()
+        let flags = NSEvent.modifierFlags
+        let factor = flags.contains(.shift) ? 10.0 : (flags.contains(.option) ? 0.1 : 1.0)
+        let moved = Double(x - lastX) * perPoint * factor
+        lastX = x
+        let next = min(max((running ?? value) + moved, range.lowerBound), range.upperBound)
+        running = next
+        onChange(next)
+    }
+
+    private func finish() {
+        if running != nil {
+            running = nil
+            lastX = 0
+            onEditing(false)
+            NSCursor.arrow.set()
+        } else {
+            onClick()
         }
     }
 }

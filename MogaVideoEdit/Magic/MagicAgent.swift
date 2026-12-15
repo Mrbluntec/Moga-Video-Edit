@@ -68,6 +68,18 @@ final class MagicAgent: ObservableObject {
     private var lastSeconds = 0.0
 
     private var process: Process?
+    /// CLI children started here, so quitting the app doesn't leave them running.
+    private static var children: [Process] = []
+
+    private static func track(_ p: Process) {
+        children.removeAll { !$0.isRunning }
+        children.append(p)
+    }
+
+    static func terminateRunningProcesses() {
+        for p in children where p.isRunning { p.terminate() }
+        children.removeAll()
+    }
     private var stopped = false
     private var pending = Data()
     private var errorText = Data()
@@ -554,6 +566,7 @@ final class MagicAgent: ObservableObject {
         p.standardOutput = pipe
         p.standardError = pipe
         do { try p.run() } catch { return error.localizedDescription }
+        Self.track(p)
         process = p
         let data = await Task.detached { () -> Data in
             let d = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -657,6 +670,7 @@ final class MagicAgent: ObservableObject {
         }
         do {
             try p.run()
+            Self.track(p)
         } catch {
             alert("Couldn't start \(kind.name)", error.localizedDescription)
             return done()

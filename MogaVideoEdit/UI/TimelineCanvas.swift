@@ -142,6 +142,10 @@ final class TimelineCanvas: NSView {
     private var bubble: (text: String, point: CGPoint)?
     private var moveTrackDelta = 0
     private var dropInfo: (video: UUID, audio: UUID, start: Double)?
+    /// MOGA: clip bajo un efecto arrastrado desde el panel: se resalta y lo recibe al soltar.
+    private var effectTarget: UUID? {
+        didSet { if effectTarget != oldValue { needsDisplay = true } }
+    }
     private var cursor = NSCursor.arrow
     private var lastDragPoint = CGPoint.zero
     private var autoscrollTimer: Timer?
@@ -1482,7 +1486,27 @@ final class TimelineCanvas: NSView {
         (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
+    /// The effect being dragged from the Effects panel, if that's what this drag is.
+    private func effectDrag(from sender: NSDraggingInfo) -> EffectDrag? {
+        guard let s = sender.draggingPasteboard.string(forType: .string), s.hasPrefix(EffectDrag.prefix),
+              let drag = EffectDrag.current, s == EffectDrag.prefix + drag.id else { return nil }
+        return drag
+    }
+
+    /// The clip under the pointer that takes this effect: none on a locked track, on audio, or of the wrong kind.
+    private func effectClip(at p: CGPoint, for drag: EffectDrag) -> UUID? {
+        guard p.x >= 0, p.y >= TimelineLayout.ruler else { return nil }
+        let project = model.project
+        guard let c = project.clips.last(where: { rect(for: $0)?.contains(p) == true }),
+              !project.isLocked(c.trackID), c.kind != .audio, drag.accepts(c, project) else { return nil }
+        return c.id
+    }
+
     private func updateDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let drag = effectDrag(from: sender) {
+            effectTarget = effectClip(at: convert(sender.draggingLocation, from: nil), for: drag)
+            return effectTarget == nil ? [] : .copy
+        }
         let p = convert(sender.draggingLocation, from: nil)
         let hasFiles = sender.draggingPasteboard.types?.contains(.fileURL) ?? false
         let payloads = hasFiles ? [] : self.payloads(from: sender)
@@ -1556,6 +1580,7 @@ final class TimelineCanvas: NSView {
         fileGhostLabel = nil
         dropInfo = nil
         snapLine = nil
+        effectTarget = nil
         needsDisplay = true
     }
 
@@ -1566,6 +1591,7 @@ final class TimelineCanvas: NSView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         _ = updateDrop(sender)
+        if let drag = effectDrag(from: sender) { return dropEffect(drag) }
         guard let info = dropInfo else { return false }
         let urls = fileURLs(from: sender)
         let pending = ghosts
@@ -1593,6 +1619,34 @@ final class TimelineCanvas: NSView {
         model.clearMediaPicks()
         window?.makeFirstResponder(self)
         return true
+    }
+
+    /// Picks the clip and applies the effect the way a double-click does: one undo step.
+    private func dropEffect(_ drag: EffectDrag) -> Bool {
+        let target = effectTarget
+        clearDrop()
+        EffectDrag.current = nil
+        guard let target else { return false }
+        model.selection = [target]
+        _ = drag.apply()
+        window?.makeFirstResponder(self)
+        return true
+    }
+
+    /// The clip an effect is about to land on.
+    private func drawEffectTarget(_ ctx: CGContext) {
+        guard let id = effectTarget, let c = model.project.clip(id), let r = rect(for: c) else { return }
+        let path = CGPath(roundedRect: r.insetBy(dx: 1, dy: 1), cornerWidth: 4, cornerHeight: 4, transform: nil)
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: 0, y: TimelineLayout.ruler, width: bounds.width, height: bounds.height))
+        ctx.addPath(path)
+        ctx.setFillColor(Theme.NS.accent.withAlphaComponent(0.28).cgColor)
+        ctx.fillPath()
+        ctx.addPath(path)
+        ctx.setStrokeColor(Theme.NS.accent.cgColor)
+        ctx.setLineWidth(2)
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
     // MARK: Drawing
@@ -1788,6 +1842,8 @@ final class TimelineCanvas: NSView {
                 ctx.fill(CGRect(x: cx - 0.75, y: r.minY, width: 1.5, height: r.height))
             }
         }
+
+        drawEffectTarget(ctx)
 
         // Snap guide
         if let s = snapLine {

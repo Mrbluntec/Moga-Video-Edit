@@ -108,7 +108,7 @@ struct HomeView: View {
                         .foregroundStyle(Theme.text)
                     HStack(spacing: 5) {
                         Text("STUDIO")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundStyle(Theme.accent)
                         Text("· .mogaproj")
                             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
@@ -205,7 +205,7 @@ struct HomeView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Theme.textDim)
                 }
-                Text("Unified AE 3D · 58 GPU FX\n81 MCP Tools · ProRes / DNxHR / EXR")
+                Text("Unified AE 3D · 58 GPU FX\n\(MCPTools.definitions.count) MCP Tools · ProRes / DNxHR / EXR")
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(Theme.textFaint)
                     .lineSpacing(2)
@@ -554,7 +554,9 @@ private struct RecentProjectCard: View {
                     Text(url.deletingPathExtension().lastPathComponent)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                        .lineLimit(1)
+                        .lineLimit(2, reservesSpace: true)
+                        .truncationMode(.middle)
+                        .help(url.lastPathComponent)
                     Text(metaText)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(exists ? Theme.textDim : Theme.alert)

@@ -201,5 +201,5 @@ final class PanelLayout: ObservableObject {
     @Published var showInspector = UserDefaults.standard.object(forKey: "moga.showInspector") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showInspector, forKey: "moga.showInspector") }
     }
-    @Published var timelineHeight: CGFloat = 360
+    @Published var timelineHeight: CGFloat = 430
 }

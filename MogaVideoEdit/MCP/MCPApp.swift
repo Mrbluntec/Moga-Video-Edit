@@ -48,7 +48,7 @@ enum MCPApp {
             "show_layer_controls": model.showLayerControls,
             "show_transparency_grid": model.showTransparencyGrid,
             "show_home": Workspace.shared.showHome,
-            "expanded_tracks": model.view.expandedTracks.compactMap { id -> String? in
+            "expanded_tracks": model.view.expandedTracks.modes.keys.compactMap { id -> String? in
                 guard let idx = p.videoTracks.firstIndex(where: { $0.id == id }) else { return nil }
                 return "V\(idx + 1)"
             }.sorted(),
@@ -84,6 +84,7 @@ enum MCPApp {
             guard let tab = PanelLayout.LeftTab(rawValue: t) else {
                 throw MCPToolError("tab is one of: media, effects, textShape, color.")
             }
+            if let kind = WorkspacePanelKind(rawValue: t) { WorkspaceLayout.shared.addTab(kind, to: .left) }
             layout.leftTab = tab
         }
         if let b = args["show_library"] as? Bool { layout.showLibrary = b }
@@ -119,13 +120,13 @@ enum MCPApp {
         if let b = args["show_transparency_grid"] as? Bool { model.showTransparencyGrid = b }
         if let b = args["show_home"] as? Bool { Workspace.shared.showHome = b }
         if let list = args["expanded_tracks"] as? [String] {
-            var next: Set<UUID> = []
+            var next = TrackReveal()
             for label in list {
                 let s = label.trimmingCharacters(in: .whitespaces).uppercased()
                 if s.hasPrefix("V"), let n = Int(s.dropFirst()), n >= 1, n <= model.project.videoTracks.count {
-                    next.insert(model.project.videoTracks[n - 1].id)
+                    next.modes[model.project.videoTracks[n - 1].id] = .all
                 } else if let id = UUID(uuidString: label), model.project.videoTracks.contains(where: { $0.id == id }) {
-                    next.insert(id)
+                    next.modes[id] = .all
                 } else {
                     throw MCPToolError("Unknown video track '\(label)'. Use V1, V2, …")
                 }
@@ -204,12 +205,41 @@ enum MCPApp {
         return ["title": active.title, "path": standard]
     }
 
-    /// Saves the project to a path, overwriting what's there.
+    /// Where an agent may write: nothing hidden and nothing in ~/Library, symlinks followed.
+    private static func checkWritable(_ url: URL) throws {
+        var base = url.standardizedFileURL, rest: [String] = []
+        while !FileManager.default.fileExists(atPath: base.path), base.path != "/" {
+            rest.insert(base.lastPathComponent, at: 0)
+            base.deleteLastPathComponent()
+        }
+        let real = rest.reduce(base.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
+        let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").resolvingSymlinksInPath().path.lowercased()
+        for u in [url.standardizedFileURL, real] {
+            if u.pathComponents.contains(where: { $0.hasPrefix(".") }) || (u.path.lowercased() + "/").hasPrefix(library + "/") {
+                throw MCPToolError("Agents can't write to hidden files or folders, or inside ~/Library.")
+            }
+        }
+    }
+
+    /// An existing file is only replaced when it already is a project.
+    private static func checkReplaceable(_ url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard (try? JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: url))) != nil else {
+            throw MCPToolError("\(url.lastPathComponent) already exists and isn't a project; it won't be overwritten.")
+        }
+    }
+
+    /// Saves the project to a path, overwriting a project that's there.
     static func saveProjectAs(_ args: [String: Any], _ model: EditorModel) throws -> [String: Any] {
         guard let path = args["path"] as? String, !path.trimmingCharacters(in: .whitespaces).isEmpty else {
             throw MCPToolError("path is needed: where to save the project.")
         }
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        guard ["mogaproj", "room"].contains(url.pathExtension.lowercased()) else {
+            throw MCPToolError("path must end in .mogaproj (or .room).")
+        }
+        try checkWritable(url)
+        try checkReplaceable(url)
         model.saveAs(to: url)
         guard model.fileURL == url else {
             throw MCPToolError("Couldn't save to \(url.lastPathComponent).")
@@ -245,6 +275,10 @@ enum MCPApp {
         }
         let expanded = (raw as NSString).expandingTildeInPath
         let folder = URL(fileURLWithPath: expanded, isDirectory: true)
+        let projectFile = folder.appendingPathComponent(folder.lastPathComponent + "." + EditorModel.projectExtension)
+        try checkWritable(projectFile)
+        try checkWritable(folder.appendingPathComponent("Assets", isDirectory: true))
+        try checkReplaceable(projectFile)
         let res = try model.packageProject(to: folder)
         return [
             "folder": folder.path,

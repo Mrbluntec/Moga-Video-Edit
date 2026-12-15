@@ -12,6 +12,19 @@ struct LibraryView: View {
     @State private var panelWidth: CGFloat = 252
     /// How tall the panel is, so a click anywhere below the items (not just between them) clears what's picked.
     @State private var panelHeight: CGFloat = 400
+    /// Orden de la vista de lista ("" = el del proyecto) y su sentido.
+    @AppStorage("mediaSortKey") private var sortKey = ""
+    @AppStorage("mediaSortAscending") private var sortAscending = true
+
+    /// Las columnas de la lista que caben a este ancho.
+    private var columns: MediaColumns { MediaColumns(panelWidth: panelWidth) }
+
+    /// Los archivos en el orden pedido en la cabecera de la lista (las miniaturas no se reordenan).
+    private func arranged(_ assets: [MediaAsset]) -> [MediaAsset] {
+        guard layout == .list, let key = MediaSortKey(rawValue: sortKey) else { return assets }
+        let up = assets.sorted(by: key.precedes)
+        return sortAscending ? up : Array(up.reversed())
+    }
 
     /// 64 points wide at the usual width, up to 104 as the panel is widened.
     private var thumbWidth: CGFloat { min(104, max(64, 64 + (panelWidth - 252) * 0.21)) }
@@ -68,8 +81,8 @@ struct LibraryView: View {
         let tree = MediaTree(model.project)
         let folder = model.mediaFolder.flatMap { tree.exists($0) ? $0 : nil }
         let searching = !search.trimmingCharacters(in: .whitespaces).isEmpty
-        let shown = shown(searching ? (folder.map { tree.assets(under: $0, of: model.project.assets) } ?? model.project.assets)
-                                    : tree.assets(in: folder, of: model.project.assets))
+        let shown = arranged(shown(searching ? (folder.map { tree.assets(under: $0, of: model.project.assets) } ?? model.project.assets)
+                                             : tree.assets(in: folder, of: model.project.assets)))
         let folders = searching ? [] : tree.folders(in: folder)
         let missingRoot = folder.flatMap { tree.root(of: $0) }.flatMap { MediaFolder.isFolder($0.path) ? nil : $0 }
         /// Where an item found by searching is, when that's not the folder open.
@@ -78,7 +91,7 @@ struct LibraryView: View {
             return tree.label(at)
         }
         return VStack(spacing: 0) {
-            HStack(spacing: 6) {
+            HStack(spacing: panelWidth < 230 ? 3 : 6) {
                 // In a folder: back, and the way down to it, in place of the title.
                 if let folder {
                     MediaTitle(model: model, tree: tree, folder: folder)
@@ -91,13 +104,17 @@ struct LibraryView: View {
                 if model.importCount > 0 {
                     ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                layoutButton
                 AddButton(model: model, symbol: "textformat", payload: .text, help: "Text: click to add at the playhead, or drag to the timeline")
                 AddButton(model: model, symbol: "solid", payload: .solid, help: "Solid: click to add at the playhead, or drag to the timeline")
                 IconButton(symbol: "square.and.arrow.down", size: 26, help: "Import Media (⌘I)") { model.showImportPanel() }
                 // MOGA: los proxies: una copia mas pequena del material para editar sin que el disco sufra.
-                IconButton(symbol: "arrow.down.right.and.arrow.up.left", size: 26, help: "Make Proxies") {
-                    Task { await model.makeProxies() }
+                // En el panel estrecho se queda en el menú contextual.
+                if panelWidth >= 230 {
+                    IconButton(symbol: "arrow.down.right.and.arrow.up.left", size: 26, help: "Make Proxies") {
+                        Task { await model.makeProxies() }
+                    }
                 }
             }
             .padding(.leading, 16)
@@ -179,6 +196,7 @@ struct LibraryView: View {
                             }
                         } else {
                             VStack(spacing: 3) {
+                                MediaListHeader(columns: columns, sortKey: $sortKey, ascending: $sortAscending)
                                 ForEach(folders, id: \.self) { f in
                                     FolderRow(model: model, tree: tree, folder: f, thumbWidth: thumbWidth, picked: model.folderSelection.contains(f), pickedCount: pickedCount, clearSearch: { search = "" })
                                         .id(MediaPick.folder(f))
@@ -187,7 +205,7 @@ struct LibraryView: View {
                                 ForEach(shown) { asset in
                                     AssetRow(model: model, media: media, asset: asset, snippet: snippet(asset), place: place(asset), thumbWidth: thumbWidth, offline: media.looksOffline(asset), selected: false,
                                              picked: model.mediaSelection.contains(asset.id), pickedCount: pickedCount,
-                                             matchesSequence: model.sequenceMatches(asset))
+                                             matchesSequence: model.sequenceMatches(asset), columns: columns)
                                         // A click picks it (⇧ for a range, ⌘ to add or take away); a double-click adds it.
                                         .id(MediaPick.asset(asset.id))
                                         .simultaneousGesture(TapGesture().onEnded { model.clickMedia(.asset(asset.id), in: order) })
@@ -270,12 +288,22 @@ struct LibraryView: View {
 }
 
 extension LibraryView {
+    /// Cambia entre lista y miniaturas; el icono muestra a cuál se va.
+    var layoutButton: some View {
+        let list = layout == .list
+        return IconButton(symbol: list ? "square.grid.2x2" : "list.bullet", size: 26,
+                          help: list ? "View as Thumbnails" : "View as List") {
+            layout = list ? .thumbnails : .list
+        }
+    }
+
     /// The Media panel's own menu: add a text or solid at the playhead, import, and List or Thumbnails.
     @ViewBuilder var panelMenu: some View {
         Button("Add Text") { model.addAtPlayhead(.text) }
         Button("Add Solid") { model.addAtPlayhead(.solid) }
         Button("Import Media…") { model.showImportPanel() }
             .keyboardShortcut("i", modifiers: .command)
+        Button("Make Proxies") { Task { await model.makeProxies() } }
         Divider()
         Picker("View as", selection: $layout) {
             ForEach(MediaLayout.allCases) { Text($0.name).tag($0) }
@@ -499,10 +527,25 @@ private struct AssetRow: View {
     /// The sequence already has this video's size and rate. Passed in (rather than read from the
     /// model in the menu) so the row, and its menu, update when the sequence changes.
     let matchesSequence: Bool
+    var columns = MediaColumns()
     @State private var hovering = false
 
-    /// Under the name: just how long it is (the frame size is on hover).
+    /// Under the name: just how long it is (the frame size is on hover). With a Duration column, only the kind.
     private var detail: String {
+        if columns.duration { return kindName }
+        return shortDetail
+    }
+
+    private var kindName: String {
+        switch asset.kind {
+        case .video: "Video"
+        case .audio: "Audio"
+        case .image: "Photo"
+        case .model3D: "3D Model"
+        }
+    }
+
+    private var shortDetail: String {
         switch asset.kind {
         case .video: Timecode.short(asset.duration)
         case .audio: Timecode.short(asset.duration) + "  ·  Audio"
@@ -541,7 +584,8 @@ private struct AssetRow: View {
                 if let place { PlaceLine(place: place) }
                 if let snippet { SaidLine(snippet: snippet) }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            MediaColumnValues(columns: columns, asset: asset)
         }
         .padding(4)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(picked ? Theme.ink.opacity(0.12) : hovering ? Theme.hover : .clear))
@@ -553,6 +597,112 @@ private struct AssetRow: View {
         .help(details)
         .modifier(AssetActions(model: model, asset: asset, offline: offline, picked: picked, pickedCount: pickedCount,
                                matchesSequence: matchesSequence))
+    }
+}
+
+/// Las columnas de datos de la lista, según lo ancho que esté el panel.
+private struct MediaColumns {
+    static let spacing: CGFloat = 9
+    static let durationWidth: CGFloat = 50
+    static let dimensionsWidth: CGFloat = 70
+    static let fpsWidth: CGFloat = 34
+
+    var duration = false
+    var dimensions = false
+    var fps = false
+
+    init() {}
+
+    init(panelWidth: CGFloat) {
+        duration = panelWidth >= 240
+        dimensions = panelWidth >= 330
+        fps = panelWidth >= 385
+    }
+}
+
+private enum MediaSortKey: String {
+    case name, duration, dimensions, fps
+
+    func precedes(_ a: MediaAsset, _ b: MediaAsset) -> Bool {
+        switch self {
+        case .name: a.name.localizedStandardCompare(b.name) == .orderedAscending
+        case .duration: a.duration < b.duration
+        case .dimensions: a.width * a.height < b.width * b.height
+        case .fps: a.fps < b.fps
+        }
+    }
+}
+
+/// Cabecera de la lista: pulsar ordena, otra vez invierte y una tercera vuelve al orden del proyecto.
+private struct MediaListHeader: View {
+    let columns: MediaColumns
+    @Binding var sortKey: String
+    @Binding var ascending: Bool
+
+    var body: some View {
+        HStack(spacing: MediaColumns.spacing) {
+            cell("Name", .name)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if columns.duration { cell("Duration", .duration).frame(width: MediaColumns.durationWidth, alignment: .trailing) }
+            if columns.dimensions { cell("Size", .dimensions).frame(width: MediaColumns.dimensionsWidth, alignment: .trailing) }
+            if columns.fps { cell("FPS", .fps).frame(width: MediaColumns.fpsWidth, alignment: .trailing) }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 22)
+        .overlay(Hairline(), alignment: .bottom)
+    }
+
+    private func cell(_ title: String, _ key: MediaSortKey) -> some View {
+        let active = sortKey == key.rawValue
+        return Button { pick(key) } label: {
+            HStack(spacing: 2) {
+                Text(title).lineLimit(1).fixedSize()
+                if active { Image(systemName: ascending ? "chevron.up" : "chevron.down").font(.system(size: 7, weight: .bold)) }
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(active ? Theme.text : Theme.textFaint)
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Sort by \(title)")
+    }
+
+    private func pick(_ key: MediaSortKey) {
+        if sortKey != key.rawValue {
+            sortKey = key.rawValue
+            ascending = true
+        } else if ascending {
+            ascending = false
+        } else {
+            sortKey = ""
+            ascending = true
+        }
+    }
+}
+
+/// Los datos de un archivo bajo las columnas de la lista.
+private struct MediaColumnValues: View {
+    let columns: MediaColumns
+    let asset: MediaAsset
+
+    private var timed: Bool { asset.kind == .video || asset.kind == .audio }
+
+    var body: some View {
+        if columns.duration { value(timed ? Timecode.short(asset.duration) : "—", MediaColumns.durationWidth) }
+        if columns.dimensions { value(asset.width > 0 ? "\(asset.width)×\(asset.height)" : "—", MediaColumns.dimensionsWidth) }
+        if columns.fps {
+            value(asset.kind == .video && asset.fps > 0 ? String(format: "%g", (asset.fps * 100).rounded() / 100) : "—",
+                  MediaColumns.fpsWidth)
+        }
+    }
+
+    private func value(_ text: String, _ width: CGFloat) -> some View {
+        Text(text)
+            .font(Theme.mono(10))
+            .foregroundStyle(Theme.textFaint)
+            .lineLimit(1)
+            .frame(width: width, alignment: .trailing)
     }
 }
 

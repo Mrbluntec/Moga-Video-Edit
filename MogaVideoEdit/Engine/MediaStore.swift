@@ -96,6 +96,9 @@ final class MediaStore: ObservableObject {
     private var reversedWaveforms: [UUID: Waveform] = [:]
     private var reverseJobs: [UUID: Task<Void, Never>] = [:]
     private var enhanceJobs: [UUID: Task<Void, Never>] = [:]
+    /// Files whose reversed or enhanced sound couldn't be made (so an export stops waiting for it).
+    private var reverseFailed = Set<UUID>()
+    private var enhanceFailed = Set<UUID>()
     /// Files whose sound is being split for Voice Isolation, and how far along (0...1).
     @Published private(set) var enhanceProgress: [UUID: Double] = [:]
     /// Called when a file's enhanced sound is ready, so the timeline can be rebuilt with it.
@@ -214,7 +217,27 @@ final class MediaStore: ObservableObject {
         project.assets.contains {
             $0.kind == .video && useProxies && $0.proxyPath != nil
                 && originals[$0.id] == nil && !originalsTried.contains($0.id)
+                && FileManager.default.fileExists(atPath: $0.url.path)
         }
+    }
+
+    /// The timeline's clips and those inside its precomp layers (nested ones too).
+    func timelineClips(_ project: Project) -> [Clip] {
+        func inside(_ clips: [Clip], _ depth: Int) -> [Clip] {
+            guard depth < 4 else { return clips }
+            return clips + clips.flatMap { c in c.precompID.flatMap { project.composition($0) }.map { inside($0.clips, depth + 1) } ?? [] }
+        }
+        return inside(project.clips, 0)
+    }
+
+    /// Files on the timeline whose original can't be read though they have a proxy, which mustn't be exported instead.
+    func missingOriginals(_ project: Project) -> [String] {
+        guard useProxies else { return [] }
+        let used = Set(timelineClips(project).compactMap(\.assetID))
+        return project.assets.filter {
+            used.contains($0.id) && $0.kind == .video && $0.proxyPath != nil
+                && (originals[$0.id] == nil || !FileManager.default.fileExists(atPath: $0.url.path))
+        }.map(\.name)
     }
 
     /// Reads the original files' tracks (not their proxies) before an export composes them.
@@ -225,7 +248,6 @@ final class MediaStore: ObservableObject {
                 && FileManager.default.fileExists(atPath: $0.url.path)
         }
         guard !wanted.isEmpty else { return }
-        for a in wanted { originalsTried.insert(a.id) }
         log.notice("Export reads \(wanted.count, privacy: .public) original file(s) instead of their proxies")
         let concurrency = 3
         await withTaskGroup(of: (UUID, MediaRuntime?).self) { group in
@@ -238,7 +260,7 @@ final class MediaStore: ObservableObject {
             }
             while next < min(concurrency, wanted.count) { enqueue(wanted[next]); next += 1 }
             for await (id, rt) in group {
-                if let rt { originals[id] = rt }
+                if let rt { originals[id] = rt } else { originalsTried.insert(id) }
                 if next < wanted.count { enqueue(wanted[next]); next += 1 }
             }
         }
@@ -418,6 +440,13 @@ final class MediaStore: ObservableObject {
         waveforms[id] = nil
         reversedWaveforms[id] = nil
         stills[id] = nil
+        originals[id] = nil
+        originalsTried.remove(id)
+        reverseJobs.removeValue(forKey: id)?.cancel()
+        enhanceJobs.removeValue(forKey: id)?.cancel()
+        enhanceProgress[id] = nil
+        reverseFailed.remove(id)
+        enhanceFailed.remove(id)
         thumbs = thumbs.filter { $0.key.asset != id }
         pendingThumbs = pendingThumbs.filter { $0.asset != id }
         scrubFrames = scrubFrames.filter { $0.key.asset != id }
@@ -690,11 +719,16 @@ final class MediaStore: ObservableObject {
             let file = AVURLAsset(url: out, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             var loaded: (AVAssetTrack, CMTimeRange)?
             if ready, let t = try? await file.loadTracks(withMediaType: .audio).first, let r = try? await t.load(.timeRange) { loaded = (t, r) }
-            guard let self else { return }
+            // (Not from a file that has since been opened again.)
+            guard let self, self.runtimes[id] === rt else { return }
             self.reverseJobs[id] = nil
-            if let (t, r) = loaded, let rt = self.runtimes[id] {
+            if let (t, r) = loaded {
+                self.reverseFailed.remove(id)
                 rt.reversedAudio = (file, t, r)
                 self.onReverseReady?()
+            } else {
+                self.reverseFailed.insert(id)
+                log.error("Couldn't make the reversed sound of \(asset.url.lastPathComponent, privacy: .public)")
             }
         }
         reverseJobs[id] = job
@@ -739,12 +773,16 @@ final class MediaStore: ObservableObject {
                     if let t = try? await file.loadTracks(withMediaType: .audio).first, let r = try? await t.load(.timeRange) { loaded.append((file, t, r)) }
                 }
             }
-            guard let self else { return }
+            guard let self, self.runtimes[id] === rt else { return }
             self.enhanceJobs[id] = nil
             self.enhanceProgress[id] = nil
-            if loaded.count == 2, let rt = self.runtimes[id] {
+            if loaded.count == 2 {
+                self.enhanceFailed.remove(id)
                 rt.enhancedAudio = loaded.map { (asset: $0.0, track: $0.1, range: $0.2) }
                 self.onEnhanceReady?()
+            } else {
+                self.enhanceFailed.insert(id)
+                log.error("Couldn't make the enhanced sound of \(asset.url.lastPathComponent, privacy: .public)")
             }
         }
         enhanceJobs[id] = job
@@ -753,12 +791,12 @@ final class MediaStore: ObservableObject {
 
     /// Waits until every enhanced clip's sound is ready (before exporting).
     func prepareEnhancedAudio(for project: Project) async {
-        let ids = Set(project.clips.filter { $0.kind == .audio && $0.voiceIsolation?.on == true }.compactMap(\.assetID))
+        let ids = Set(timelineClips(project).filter { $0.kind == .audio && $0.voiceIsolation?.on == true }.compactMap(\.assetID))
         for id in ids { await prepareEnhancedAudio(id)?.value }
     }
 
     func needsEnhancedAudio(_ project: Project) -> Bool {
-        project.clips.contains { c in
+        timelineClips(project).contains { c in
             guard c.kind == .audio, c.voiceIsolation?.on == true, let id = c.assetID, let rt = runtimes[id] else { return false }
             return rt.audioTrack != nil && rt.enhancedAudio == nil
         }
@@ -766,15 +804,26 @@ final class MediaStore: ObservableObject {
 
     /// Waits until every reversed clip's sound is ready (before exporting).
     func prepareReversedAudio(for project: Project) async {
-        let ids = Set(project.clips.filter { $0.kind == .audio && $0.playsBackwards }.compactMap(\.assetID))
+        let ids = Set(timelineClips(project).filter { $0.kind == .audio && $0.playsBackwards }.compactMap(\.assetID))
         for id in ids { await prepareReversedAudio(id)?.value }
     }
 
     func needsReversedAudio(_ project: Project) -> Bool {
-        project.clips.contains { c in
+        timelineClips(project).contains { c in
             guard c.kind == .audio, c.playsBackwards, let id = c.assetID, let rt = runtimes[id] else { return false }
             return rt.audioTrack != nil && rt.reversedAudio == nil
         }
+    }
+
+    /// Names of the timeline's files whose reversed or enhanced sound failed to be made.
+    func failedSound(_ project: Project) -> [String] {
+        let ids = Set(timelineClips(project).compactMap { c -> UUID? in
+            guard c.kind == .audio, let id = c.assetID, let rt = runtimes[id], rt.audioTrack != nil else { return nil }
+            if c.playsBackwards, rt.reversedAudio == nil, reverseFailed.contains(id) { return id }
+            if c.voiceIsolation?.on == true, rt.enhancedAudio == nil, enhanceFailed.contains(id) { return id }
+            return nil
+        })
+        return project.assets.filter { ids.contains($0.id) }.map(\.name)
     }
 
     // MARK: Waveforms
@@ -1054,21 +1103,27 @@ enum FFmpeg {
         let base = url.deletingPathExtension().lastPathComponent + "-" + String(hash, radix: 36)
         let out = proxyDir.appendingPathComponent(base + ".mov")
         if FileManager.default.fileExists(atPath: out.path) { return out }
+        // Written aside and renamed once whole, so a half-made proxy is never taken for one.
+        let part = proxyDir.appendingPathComponent(base + ".part-\(UUID().uuidString).mov")
         let args: [String]
         if info.hasAlpha {
             args = ["-y", "-i", url.path, "-map", "0:v:0", "-map", "0:a:0?",
                     "-vf", "scale=\(maxWidth):-2:flags=bicubic",
                     "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-vendor", "apl0",
-                    "-c:a", "aac", "-b:a", "96k", out.path]
+                    "-c:a", "aac", "-b:a", "96k", part.path]
         } else {
             args = ["-y", "-i", url.path, "-map", "0:v:0", "-map", "0:a:0?",
                     "-vf", "scale=\(maxWidth):-2:flags=bicubic",
                     "-c:v", "h264_videotoolbox", "-q:v", "60", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-b:a", "96k", out.path]
+                    "-c:a", "aac", "-b:a", "96k", part.path]
         }
-        guard await run(bin, args), await MediaStore.probe(out) != nil else {
-            try? FileManager.default.removeItem(at: out)
+        guard await run(bin, args), await MediaStore.probe(part) != nil else {
+            try? FileManager.default.removeItem(at: part)
             return nil
+        }
+        do { try FileManager.default.moveItem(at: part, to: out) } catch {
+            try? FileManager.default.removeItem(at: part)
+            return FileManager.default.fileExists(atPath: out.path) ? out : nil
         }
         return out
     }
@@ -1175,19 +1230,55 @@ enum FFmpeg {
         }
     }
 
+    /// What a running ffmpeg has written to stderr, read as it goes (a full pipe would stall it).
+    private final class PipeText: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        /// The last 64 KB are plenty to say what went wrong.
+        func read(_ next: () -> Data) {
+            lock.lock(); defer { lock.unlock() }
+            data.append(next())
+            if data.count > 1 << 16 { data = Data(data.suffix(1 << 16)) }
+        }
+        var text: String {
+            lock.lock(); defer { lock.unlock() }
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    /// Cancelling the task ends the process.
     private static func runCaptureStderr(_ bin: String, _ args: [String]) async -> (Bool, String) {
-        await withCheckedContinuation { cont in
-            let p = Process()
-            let pipe = Pipe()
-            p.executableURL = URL(fileURLWithPath: bin)
-            p.arguments = ["-hide_banner", "-loglevel", "error", "-nostdin"] + args
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = pipe
-            p.terminationHandler = { proc in
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                cont.resume(returning: (proc.terminationStatus == 0, String(data: data, encoding: .utf8) ?? ""))
+        let p = Process()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let pipe = Pipe()
+                let out = PipeText()
+                p.executableURL = URL(fileURLWithPath: bin)
+                p.arguments = ["-hide_banner", "-loglevel", "error", "-nostdin"] + args
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = pipe
+                pipe.fileHandleForReading.readabilityHandler = { h in
+                    out.read {
+                        let d = h.availableData
+                        if d.isEmpty { h.readabilityHandler = nil }
+                        return d
+                    }
+                }
+                p.terminationHandler = { proc in
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    out.read { pipe.fileHandleForReading.readDataToEndOfFile() }
+                    cont.resume(returning: (proc.terminationStatus == 0, out.text))
+                }
+                do {
+                    try p.run()
+                    if Task.isCancelled { p.terminate() }
+                } catch {
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    cont.resume(returning: (false, error.localizedDescription))
+                }
             }
-            do { try p.run() } catch { cont.resume(returning: (false, error.localizedDescription)) }
+        } onCancel: {
+            if p.isRunning { p.terminate() }
         }
     }
 

@@ -112,6 +112,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case split, addDissolve, detachAudio, duplicate, freezeFrame, reverse, copyProperties, pasteProperties, copyGrade, pasteGrade, delete, rippleDelete, rippleTrimStart, rippleTrimEnd, addText, revealInMedia
     case addMarker, setIn, setOut, clearInOut
     case zoomIn, zoomOut, zoomToFit, snapping, sticky, skimming, audioScrubbing
+    case revealKeyframed, revealPosition, revealScale, revealRotation, revealOpacity
 
     var id: String { rawValue }
 
@@ -166,6 +167,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .sticky: "Sticky Edges"
         case .skimming: "Skimming"
         case .audioScrubbing: "Audio Scrubbing"
+        case .revealKeyframed: "Reveal Keyframed Properties"
+        case .revealPosition: "Reveal Position"
+        case .revealScale: "Reveal Scale"
+        case .revealRotation: "Reveal Rotation"
+        case .revealOpacity: "Reveal Opacity"
         }
     }
 
@@ -182,7 +188,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .selectTool, .cutTool: .tools
         case .split, .addDissolve, .detachAudio, .duplicate, .freezeFrame, .reverse, .copyProperties, .pasteProperties, .copyGrade, .pasteGrade, .delete, .rippleDelete, .rippleTrimStart, .rippleTrimEnd, .addText, .revealInMedia: .clip
         case .addMarker, .setIn, .setOut, .clearInOut: .mark
-        case .zoomIn, .zoomOut, .zoomToFit, .snapping, .sticky, .skimming, .audioScrubbing: .view
+        case .zoomIn, .zoomOut, .zoomToFit, .snapping, .sticky, .skimming, .audioScrubbing,
+             .revealKeyframed, .revealPosition, .revealScale, .revealRotation, .revealOpacity: .view
         }
     }
 
@@ -190,7 +197,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     var inMenu: Bool {
         switch self {
         case .playPause, .stepBack, .stepForward, .previousEdit, .nextEdit, .goToStart, .goToEnd, .loop, .fullScreenViewer,
-             .selectTool, .cutTool: false
+             .selectTool, .cutTool,
+             .revealKeyframed, .revealPosition, .revealScale, .revealRotation, .revealOpacity: false
         default: true
         }
     }
@@ -246,10 +254,16 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .zoomIn: [.cmd("="), KeyCombo("="), KeyCombo("+", shift: true)]
         case .zoomOut: [.cmd("-"), KeyCombo("-")]
         case .zoomToFit: [.cmd("0"), KeyCombo("z", shift: true), KeyCombo("\\")]
-        case .snapping: [KeyCombo("s")]
-        case .sticky: [KeyCombo("r")]
+        // S y R son de revelar Scale y Rotation, como en After Effects.
+        case .snapping: [KeyCombo("n")]
+        case .sticky: [KeyCombo("r", shift: true)]
         case .skimming: [KeyCombo("k")]
         case .audioScrubbing: [KeyCombo("s", shift: true)]
+        case .revealKeyframed: [KeyCombo("u")]
+        case .revealPosition: [KeyCombo("p")]
+        case .revealScale: [KeyCombo("s")]
+        case .revealRotation: [KeyCombo("r")]
+        case .revealOpacity: [KeyCombo("t")]
         }
     }
 }
@@ -271,7 +285,10 @@ final class ShortcutStore: ObservableObject {
         }
     }
 
-    func combos(_ a: ShortcutAction) -> [KeyCombo] { changed[a] ?? a.defaults }
+    /// A default the person gave to another action is that action's now (their choice survives new defaults).
+    func combos(_ a: ShortcutAction) -> [KeyCombo] {
+        changed[a] ?? a.defaults.filter { d in !changed.values.contains { $0.contains(d) } }
+    }
     func isChanged(_ a: ShortcutAction) -> Bool { changed[a] != nil }
 
     /// For the action's menu item: its first shortcut.
@@ -291,8 +308,12 @@ final class ShortcutStore: ObservableObject {
 
     /// Menu shortcuts a text field would lose to the menu (plain keys like S): these are typed instead.
     func isTypedMenuKey(_ combo: KeyCombo) -> Bool {
-        combo.typesText && ShortcutAction.allCases.contains { $0.inMenu && combos($0).first == combo }
+        combo.typesText && (Self.fixedMenuKeys.contains(combo)
+            || ShortcutAction.allCases.contains { $0.inMenu && combos($0).first == combo })
     }
+
+    /// Plain keys set straight on menu items (Pen Tool, Safe Margins), with no ShortcutAction.
+    private static let fixedMenuKeys: [KeyCombo] = [KeyCombo("g"), KeyCombo("'")]
 
     /// Gives an action one shortcut. Another action using it loses it; returns that action.
     @discardableResult
@@ -314,6 +335,8 @@ final class ShortcutStore: ObservableObject {
 
     func reset(_ a: ShortcutAction) {
         changed[a] = nil
+        // Its default keys come back to it from whoever had taken them.
+        for (other, combos) in changed { changed[other] = combos.filter { !a.defaults.contains($0) } }
         save()
     }
 

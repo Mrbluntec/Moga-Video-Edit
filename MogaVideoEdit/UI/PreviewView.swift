@@ -1656,17 +1656,17 @@ private struct SafeMarginsOverlay: View {
             }
             if safeMargins {
                 Text("ACTION 90%")
-                    .font(Theme.mono(8.5, .medium))
+                    .font(Theme.mono(10, .medium))
                     .foregroundStyle(Color(hex: 0xC4B5FD).opacity(0.7))
                     .offset(x: w * 0.05 + 5, y: h * 0.05 + 3)
                 Text("TITLE 80%")
-                    .font(Theme.mono(8.5, .medium))
+                    .font(Theme.mono(10, .medium))
                     .foregroundStyle(Color.white.opacity(0.78))
                     .offset(x: w * 0.10 + 5, y: h * 0.10 + 3)
             }
             if socialSafe {
                 Text("SOCIAL UI ZONE")
-                    .font(Theme.mono(8.5, .semibold))
+                    .font(Theme.mono(10, .semibold))
                     .foregroundStyle(Color(hex: 0xFF7A93).opacity(0.85))
                     .offset(x: 8, y: 6)
             }

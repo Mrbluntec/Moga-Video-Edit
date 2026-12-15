@@ -51,8 +51,23 @@ enum MCPTools {
     private static func num(_ d: String) -> [String: Any] { ["type": "number", "description": d] }
     private static func str(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
 
+    /// Tools that delete or overwrite.
+    private static let destructive: Set<String> = [
+        "delete_clips", "delete_markers", "auto_edit", "save_project", "save_project_as", "package_project",
+        "close_project", "close_tab", "clear_recents", "remove_track", "remove_media", "remove_camera_track",
+        "ripple_trim", "set_captions", "relink_media", "set_shortcut", "copy_properties", "delete_composition",
+    ]
+
+    /// Tools that act on the app, the real project, settings or disk, not on a Magic draft.
+    private static let notForDrafts: Set<String> = [
+        "add_camera_layer", "add_light_layer", "add_null_3d", "align_clips", "distribute_clips",
+        "set_track_target", "track_point", "make_proxies", "set_ui", "new_project", "open_project",
+        "save_project_as", "package_project", "close_project", "close_tab", "clear_recents", "set_settings",
+        "rename_composition", "delete_composition", "reveal_properties",
+    ]
+
     static var definitions: [[String: Any]] {
-        [
+        let all: [[String: Any]] = [
             tool("get_project", "Get project", "The sequence (size, frame rate, length), tracks, and every clip with its id, track, times, source, grade, sound and transition.", readOnly: true),
             tool("list_media", "List media", "Everything in the library: id, name, kind (video, audio, image), the folder it's in, length, size, frame rate, what it shows, whether people talk in it, and notes saved from looking at it before.", readOnly: true),
             tool("import_media", "Import media", "Adds files to the library. A folder brings in everything in it (and in folders inside it) and stays linked: files added to it later come in too, and list_media gives each item's folder.", ["paths": ["type": "array", "items": ["type": "string"], "description": "Absolute paths of files or folders."]], required: ["paths"]),
@@ -133,6 +148,14 @@ enum MCPTools {
             tool("auto_edit", "Auto edit", "Builds a whole cut from the library on its own: best moments, cut to the beat of a song if there is one, titled. Replaces what's on the timeline (one undo brings it back)."),
             tool("save_project", "Save project", "Saves the project to its file. A project that's never been saved has to be saved by the person."),
         ] + moreDefinitions + extraDefinitions
+        return all.map { def -> [String: Any] in
+            guard destructive.contains(def["name"] as? String ?? ""),
+                  var notes = def["annotations"] as? [String: Any] else { return def }
+            notes["destructiveHint"] = true
+            var marked = def
+            marked["annotations"] = notes
+            return marked
+        }
     }
 
     // MARK: Calls
@@ -152,6 +175,9 @@ enum MCPTools {
         if let key = hugeNumber(in: args) { throw MCPToolError("\(key) is out of range.") }
         let who = client?.name ?? "Agent"
         draft?.called(name)
+        if draft != nil, notForDrafts.contains(name) || (name == "magic" && args["action"] as? String == "stop") {
+            throw MCPToolError("\(name) isn't available while making a Magic edit.")
+        }
         /// The project as it is now: the Magic draft's while there is one.
         func now() -> Project { draft?.project ?? model.project }
         func notInMagic() throws {
@@ -1369,7 +1395,7 @@ extension MCPTools {
                   "fps": ["type": "number", "description": "Optional frame rate (e.g. 24, 30, 60)."]]),
             tool("open_project", "Open project", "Opens a project file (.mogaproj or legacy .room): in front if it's already open, else in the tab in front when that one is empty, else in a new tab.",
                  ["path": str("The full path of the project file to open.")], required: ["path"]),
-            tool("save_project_as", "Save project as", "Saves the project to the given path (recommended extension: .mogaproj), overwriting the file if one is already there. The project then opens from that file.",
+            tool("save_project_as", "Save project as", "Saves the project to the given path (must end in .mogaproj or .room), overwriting a project that is already there. The project then opens from that file.",
                  ["path": str("The full path to save it to.")], required: ["path"]),
             tool("package_project", "Package project", "Collects the project file (.mogaproj) and only the media assets used on the timeline into a portable folder (Assets/ with relative paths).",
                  ["folder": str("The destination folder path where the packaged project and Assets/ will be saved.")], required: ["folder"]),
@@ -1394,7 +1420,7 @@ extension MCPTools {
                   "agents_enabled": ["type": "boolean", "description": "Whether the agents' connection is on; false ends this very connection."]]),
             tool("magic", "Magic", "What Magic is doing: status says whether it's running, its stage and what it's up to; stop stops it (whatever it has done so far is put back). For a local automatic edit use auto_edit; Magic with AI asks the person in its window what to do.",
                  ["action": ["type": "string", "enum": ["status", "stop"]]], required: ["action"]),
-            tool("precompose", "Pre-compose layers", "After Effects Pre-compose (⌘⇧C): moves the given clip_ids (or current selection) into a nested composition and replaces them with a single Pre-comp layer on the timeline.",
+            tool("precompose", "Pre-compose layers", "After Effects Pre-compose (⌘⌥P): moves the given clip_ids (or current selection) into a nested composition and replaces them with a single Pre-comp layer on the timeline.",
                  ["clip_ids": ["type": "array", "items": ["type": "string"], "description": "Optional clip UUIDs to pre-compose; omits to use the current timeline selection."],
                   "name": str("Optional name for the new pre-composition (e.g. 'Intro Badge').")]),
             tool("list_compositions", "List compositions", "Lists Main Comp and all nested compositions (Pre-comps) in the project, with id, name, clips count, duration and active flag.", readOnly: true),
@@ -1402,6 +1428,13 @@ extension MCPTools {
                  ["target": str("Composition id, name, or 'main' for Main Comp."),
                   "create": ["type": "boolean", "description": "If true, creates a new empty composition with `name` and opens it."],
                   "name": str("Name when creating a new composition.")]),
+            tool("rename_composition", "Rename composition", "Renames a nested composition (Pre-comp). Main Comp can't be renamed. One undo step.",
+                 ["target": str("Composition id or name."), "name": str("The new name.")], required: ["target", "name"]),
+            tool("delete_composition", "Delete composition", "Deletes a nested composition and every Pre-comp layer that uses it, in all compositions. Main Comp can't be deleted; deleting the open one goes back to Main Comp. One undo step.",
+                 ["target": str("Composition id or name.")], required: ["target"]),
+            tool("reveal_properties", "Reveal layer properties", "Shows property rows under layers in the timeline, like After Effects' U, P, S, R and T keys. Changes only the view. Returns the tracks left showing rows.",
+                 ["mode": ["type": "string", "enum": TrackReveal.Mode.allCases.map(\.rawValue) + ["none"], "description": "all, keyframed (U: only properties with keyframes), position, scale, rotation, opacity, or none to collapse."],
+                  "clip_ids": ["type": "array", "items": ["type": "string"], "description": "Layers (clips) to act on; omit for the current selection, or every video track when nothing is selected."]], required: ["mode"]),
         ]
     }
 
@@ -2847,8 +2880,53 @@ extension MCPTools {
             model.openComposition(found.id)
             return json(["active": found.id.uuidString, "name": found.name])
 
+        case "rename_composition":
+            if draft != nil { throw MCPToolError("rename_composition isn't available while making a Magic edit.") }
+            let comp = try namedComposition(args, model.project)
+            guard let newName = args["name"] as? String, model.renameComposition(comp.id, to: newName) else {
+                throw MCPToolError("Pass a non-empty name.")
+            }
+            return json(["id": comp.id.uuidString, "name": model.project.composition(comp.id)?.name ?? newName])
+
+        case "delete_composition":
+            if draft != nil { throw MCPToolError("delete_composition isn't available while making a Magic edit.") }
+            let comp = try namedComposition(args, model.project)
+            let uses = model.project.compositionUses(comp.id)
+            guard model.deleteComposition(comp.id) else { throw MCPToolError("Could not delete the composition.") }
+            return json(["deleted": comp.id.uuidString, "name": comp.name, "layers_removed": uses,
+                         "active": model.project.activeCompID?.uuidString ?? "main"])
+
+        case "reveal_properties":
+            if draft != nil { throw MCPToolError("reveal_properties isn't available while making a Magic edit.") }
+            return json(["tracks": try reveal(args, model).map(\.uuidString)])
+
         default:
             return nil
         }
+    }
+
+    /// La composición anidada que pide `target` (id o nombre); Main Comp no vale.
+    private static func namedComposition(_ args: [String: Any], _ p: Project) throws -> Composition {
+        let target = (args["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["main", "main comp"].contains(target.lowercased()) { throw MCPToolError("Main Comp can't be renamed or deleted.") }
+        let comps = p.compositions ?? []
+        let match = comps.first { $0.id.uuidString.caseInsensitiveCompare(target) == .orderedSame }
+            ?? comps.first { $0.name.caseInsensitiveCompare(target) == .orderedSame }
+        guard let found = match else { throw MCPToolError("Composition '\(target)' not found. Use list_compositions.") }
+        return found
+    }
+
+    private static func reveal(_ args: [String: Any], _ model: EditorModel) throws -> [UUID] {
+        let raw = args["mode"] as? String ?? ""
+        let mode = TrackReveal.Mode(rawValue: raw)
+        guard mode != nil || raw == "none" else { throw MCPToolError("Unknown mode '\(raw)'.") }
+        var ids: Set<UUID> = []
+        for s in args["clip_ids"] as? [String] ?? [] {
+            guard let u = UUID(uuidString: s), model.project.clip(u) != nil else { throw MCPToolError("No clip with id \(s).") }
+            ids.insert(u)
+        }
+        if ids.isEmpty { ids = model.selection }
+        if ids.isEmpty { return model.setReveal(mode, tracks: model.project.videoTracks.map(\.id)) }
+        return model.setReveal(mode, clips: ids)
     }
 }
