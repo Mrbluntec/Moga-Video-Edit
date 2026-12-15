@@ -204,6 +204,22 @@ public:
     bool moveKeyframe(const QString &clipId, const QString &track, double fromTime, double toTime);
     bool setKeyframeEase(const QString &clipId, const QString &track, double atTime, const QString &ease);
 
+    // --- Tracking (Model/Track.swift TrackData, stored in the clip's "track" object) ---------------
+    // The target of the point tracker on the clip's picture: x, y (0..1, y down) and size (0.03..0.5,
+    // a fraction of the picture's height). Changing it forgets what was measured. One undo step.
+    bool setTrackTarget(const QString &clipId, double x, double y, double size = 0.12);
+    // What a measurement left on the clip (empty when none): x, y, size, anchor, samples [{t,dx,dy,rot,scl}],
+    // planar, cuts, lostAt. Offsets are fractions of the frame, rotation in degrees.
+    QJsonObject trackData(const QString &clipId) const;
+    // Stores a measurement (an object like trackData's). One undo step.
+    bool setTrackData(const QString &clipId, const QJsonObject &track);
+    // Throws away the clip's measurement and target (the keys already written stay). One undo step.
+    bool removeTrackData(const QString &clipId);
+    // Writes x/y (and, for a planar measurement, rotation and scale) keyframes as ONE undo step: with
+    // `stabilize` the motion of `sourceId` is cancelled on itself; otherwise it is copied onto `targets`.
+    // Returns how many clips got keys.
+    int applyTrack(const QString &sourceId, const QStringList &targets, bool stabilize);
+
     // --- Title style ----------------------------------------------------------------------------
     // Keys: fontName, bold, size, color {r,g,b,a}, outlineOn, outlineColor, outlineWidth, shadowOn,
     // shadowColor, shadowOpacity, shadowBlur, shadowDistance.

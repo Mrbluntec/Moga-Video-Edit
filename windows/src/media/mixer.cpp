@@ -1,6 +1,7 @@
 #include "mixer.h"
 
 #include "audiosource.h"
+#include "pitchshift.h"
 #include "timeline.h"
 
 #include <QHash>
@@ -28,7 +29,11 @@ struct AudioMixer::Impl {
         std::shared_ptr<AudioSource> audio; // null when the file has no readable sound
         quint64 used = 0;
         QHash<qint64, float> peaks;
+        // Pitch correction of a clip played at another speed (state follows the clip across blocks).
+        GranularPitch pitch[2] = {GranularPitch(AudioMixer::kSampleRate), GranularPitch(AudioMixer::kSampleRate)};
+        qint64 pitchNext = -1; // the absolute sample the next block must start at to continue
     };
+    Source *lastSource = nullptr;
     QHash<QString, Source> sources;
     quint64 block = 0;
 
@@ -51,6 +56,7 @@ struct AudioMixer::Impl {
             it = sources.insert(key, {std::move(audio), 0, {}});
         }
         it->used = block;
+        lastSource = &it.value();
         return it->audio.get();
     }
 
@@ -95,6 +101,17 @@ struct AudioMixer::Impl {
         std::vector<float> input(size_t(count) * 2);
         audio->read(first, count, input.data());
 
+        // A clip at another speed keeps its pitch: the retimed sound goes through the granular shifter
+        // (rate = 1/speed, within one octave either way; further than that, pitch follows speed).
+        const int span = n1 - n0;
+        const double speed = span >= 2 ? std::fabs(positions[size_t(span - 1)] - positions[0]) / (span - 1) : 1.0;
+        const bool shift = span >= 2 && std::fabs(speed - 1.0) > 0.002 && speed > 0;
+        Source *entry = lastSource;
+        std::vector<float> mixed;
+        float *target = out + size_t(n0) * 2;
+        if (shift)
+            mixed.assign(size_t(span) * 2, 0.f), target = mixed.data();
+
         for (int n = n0; n < n1; ++n) {
             const double t = start + n / kRate;
             const double p = positions[size_t(n - n0)];
@@ -104,8 +121,19 @@ struct AudioMixer::Impl {
             const double held = std::clamp(t, clip.start, clip.end());
             const float level = float(gain * timeline::fadeGain(clip, held) * cross.gain(t));
             for (size_t c = 0; c < 2; ++c)
-                out[size_t(n) * 2 + c] += level * (input[a + c] + (input[a + 2 + c] - input[a + c]) * k);
+                target[size_t(n - n0) * 2 + c] += level * (input[a + c] + (input[a + 2 + c] - input[a + c]) * k);
         }
+        if (!shift)
+            return;
+        const qint64 abs = qint64(std::llround(start * kRate)) + n0;
+        if (entry->pitchNext != abs)
+            for (GranularPitch &g : entry->pitch)
+                g.reset();
+        entry->pitchNext = abs + span;
+        const double rate = 1.0 / speed;
+        for (int n = 0; n < span; ++n)
+            for (size_t c = 0; c < 2; ++c)
+                out[size_t(n0 + n) * 2 + c] += entry->pitch[c].process(mixed[size_t(n) * 2 + c], rate);
     }
 
     // Detector reads a separate decoder so lookahead never seeks the live playback stream.

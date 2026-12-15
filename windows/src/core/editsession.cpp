@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 namespace moga {
 namespace {
@@ -3496,5 +3497,187 @@ bool EditSession::setGains(const QHash<QString, double> &gains)
     });
 }
 
+// --- Tracking ---------------------------------------------------------------------------------------
+
+namespace {
+
+struct TrackSampleView {
+    double t = 0, dx = 0, dy = 0, rot = 0, scl = 1;
+};
+
+std::vector<TrackSampleView> trackSamples(const QJsonObject &track)
+{
+    std::vector<TrackSampleView> out;
+    for (const QJsonValue &v : track.value("samples").toArray()) {
+        const QJsonObject o = v.toObject();
+        out.push_back({o.value("t").toDouble(), o.value("dx").toDouble(), o.value("dy").toDouble(),
+                       o.value("rot").toDouble(), o.value("scl").toDouble(1)});
+    }
+    return out;
+}
+
+// Moving average of `radius` samples each side (TrackData.smoothed).
+std::vector<TrackSampleView> smoothedSamples(const std::vector<TrackSampleView> &s, int radius)
+{
+    if (radius <= 0 || s.size() <= 2)
+        return s;
+    std::vector<TrackSampleView> out = s;
+    const int n = int(s.size());
+    for (int i = 0; i < n; ++i) {
+        const int r = std::min({radius, i, n - 1 - i});
+        TrackSampleView m;
+        m.t = s[size_t(i)].t;
+        m.scl = 0;
+        for (int j = i - r; j <= i + r; ++j) {
+            m.dx += s[size_t(j)].dx;
+            m.dy += s[size_t(j)].dy;
+            m.rot += s[size_t(j)].rot;
+            m.scl += s[size_t(j)].scl;
+        }
+        const double c = 2 * r + 1;
+        m.dx /= c, m.dy /= c, m.rot /= c, m.scl /= c;
+        out[size_t(i)] = m;
+    }
+    return out;
+}
+
+TrackSampleView sampleAtTime(const std::vector<TrackSampleView> &s, double u)
+{
+    if (u <= s.front().t)
+        return s.front();
+    if (u >= s.back().t)
+        return s.back();
+    size_t lo = 0, hi = s.size() - 1;
+    while (hi - lo > 1) {
+        const size_t m = (lo + hi) / 2;
+        (s[m].t <= u ? lo : hi) = m;
+    }
+    const double f = (u - s[lo].t) / std::max(s[hi].t - s[lo].t, 1e-9);
+    return {u, s[lo].dx + (s[hi].dx - s[lo].dx) * f, s[lo].dy + (s[hi].dy - s[lo].dy) * f,
+            s[lo].rot + (s[hi].rot - s[lo].rot) * f, s[lo].scl + (s[hi].scl - s[lo].scl) * f};
+}
+
+} // namespace
+
+bool EditSession::setTrackTarget(const QString &clipId, double x, double y, double size)
+{
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(size))
+        return false;
+    return edit(QStringLiteral("Track Target"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId) || p.clips[i].kind != QLatin1String("video"))
+            return false;
+        QJsonObject track = p.clips[i].raw.value("track").toObject();
+        track.insert("x", std::clamp(x, 0.0, 1.0));
+        track.insert("y", std::clamp(y, 0.0, 1.0));
+        track.insert("size", std::clamp(size, 0.03, 0.5));
+        track.insert("anchor", 0.0);
+        track.insert("samples", QJsonArray());
+        track.insert("planar", false);
+        track.remove("lostAt");
+        track.remove("cuts");
+        p.clips[i].raw.insert("track", track);
+        return true;
+    });
+}
+
+QJsonObject EditSession::trackData(const QString &clipId) const
+{
+    const Clip *c = findClip(project(), clipId);
+    return c ? c->raw.value("track").toObject() : QJsonObject();
+}
+
+bool EditSession::setTrackData(const QString &clipId, const QJsonObject &track)
+{
+    return edit(QStringLiteral("Track"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId) || p.clips[i].kind != QLatin1String("video"))
+            return false;
+        QJsonObject merged = p.clips[i].raw.value("track").toObject();
+        for (auto it = track.begin(); it != track.end(); ++it)
+            merged.insert(it.key(), it.value());
+        if (!merged.contains("x")) merged.insert("x", 0.5);
+        if (!merged.contains("y")) merged.insert("y", 0.5);
+        if (!merged.contains("size")) merged.insert("size", 0.12);
+        if (!merged.contains("anchor")) merged.insert("anchor", 0.0);
+        p.clips[i].raw.insert("track", merged);
+        return true;
+    });
+}
+
+bool EditSession::removeTrackData(const QString &clipId)
+{
+    return edit(QStringLiteral("Remove Track"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId) || !p.clips[i].raw.contains("track"))
+            return false;
+        p.clips[i].raw.remove("track");
+        return true;
+    });
+}
+
+int EditSession::applyTrack(const QString &sourceId, const QStringList &targets, bool stabilize)
+{
+    const Clip *srcPtr = findClip(project(), sourceId);
+    if (!srcPtr)
+        return 0;
+    const QJsonObject track = srcPtr->raw.value("track").toObject();
+    const std::vector<TrackSampleView> raw = trackSamples(track);
+    if (raw.size() < 2)
+        return 0;
+    const bool planar = track.value("planar").toBool();
+    const std::vector<TrackSampleView> smooth = smoothedSamples(raw, 1);
+    const double sourceStart = srcPtr->start;
+    const double sign = stabilize ? -1 : 1;
+    QStringList ids;
+    if (stabilize)
+        ids << sourceId;
+    else
+        for (const QString &t : targets)
+            if (t != sourceId && !ids.contains(t))
+                ids << t;
+    int done = 0;
+    const bool changed = edit(stabilize ? QStringLiteral("Stabilize") : QStringLiteral("Attach Track"), false, [&](Project &p) {
+        for (const QString &id : ids) {
+            const qsizetype i = indexOfClip(p, id);
+            if (i < 0 || isLocked(p, p.clips[i].trackId) || p.clips[i].kind == kAudio
+                || p.clips[i].kind == QLatin1String("camera") || p.clips[i].kind == QLatin1String("light"))
+                continue;
+            Clip &c = p.clips[i];
+            const double lo = std::max(0.0, sourceStart + raw.front().t - c.start);
+            const double hi = std::min(c.duration, sourceStart + raw.back().t - c.start);
+            if (!(hi > lo))
+                continue;
+            std::vector<double> times;
+            for (double t = lo; t < hi - 1e-6; t += 0.1)
+                times.push_back(t);
+            times.push_back(hi);
+            const bool isText = c.kind == QLatin1String("text");
+            const double baseX = isText ? 0 : staticValue(c, ClipProperty::X);
+            const double baseY = isText ? 0 : staticValue(c, ClipProperty::Y);
+            const double baseScale = staticValue(c, ClipProperty::Scale);
+            QJsonArray kx, ky, kr, ks;
+            for (double l : times) {
+                const TrackSampleView s = sampleAtTime(smooth, c.start + l - sourceStart);
+                const auto key = [&](double v) { return keyframe(l, v, QStringLiteral("linear")); };
+                kx.append(key(baseX + sign * s.dx));
+                ky.append(key(baseY + sign * s.dy));
+                if (planar) {
+                    kr.append(key(sign * s.rot));
+                    ks.append(key(baseScale * (stabilize ? 1 / std::max(s.scl, 0.01) : s.scl)));
+                }
+            }
+            setAnimKeys(c, "x", kx);
+            setAnimKeys(c, "y", ky);
+            if (planar) {
+                setAnimKeys(c, "rotation", kr);
+                setAnimKeys(c, "scale", ks);
+            }
+            ++done;
+        }
+        return done > 0;
+    });
+    return changed ? done : 0;
+}
 
 } // namespace moga

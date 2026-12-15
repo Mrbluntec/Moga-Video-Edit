@@ -1,7 +1,7 @@
 # Moga Video Edit para Windows
 
 App nueva en C++20 y Qt 6 (Qt Quick). La referencia de formato es la app Swift de este repositorio
-(`MogaVideoEdit/Model/Project.swift`); no incluye código de otros proyectos. Qt se enlaza de forma
+(`MogaVideoEdit/Model/Project.swift`); Qt se enlaza de forma
 dinámica (LGPL v3).
 
 ## Compilar
@@ -67,3 +67,10 @@ Un clic en un medio abre Source. Cada pestaña guarda su historial, selección y
 Guarde las pestañas antes de cambiar de proyecto si necesita recuperación ante cierres inesperados.
 Para ejecutar --selftest con QT_QPA_PLATFORM=offscreen en la distribución portátil, incluya
 plugins/platforms/qoffscreen.dll de Qt en platforms/ junto a qwindows.dll.
+
+## Licencia
+
+Esta carpeta (`windows/`) se distribuye bajo **AGPL-3.0** (ver `LICENSE`), porque incorpora código derivado de
+Deathcore Studio (AGPL-3.0), con permiso de su titular: Portions derived from Deathcore Studio (AGPL-3.0).
+Los archivos copiados (`src/media/tracking/`, el pitch granular de `src/media/mixer.cpp`) lo indican en su cabecera.
+La `LICENSE` MIT de la raíz del repositorio no cambia.

@@ -4,6 +4,7 @@
 #include "editsession.h"
 #include "fxcatalog.h"
 #include "looks.h"
+#include "trackrun.h"
 #include "particles.h"
 #include "levels.h"
 
@@ -710,6 +711,73 @@ void registerEdit(Registry &r, Context &ctx)
         return ok({{"started", x->c.proxiesBusy()}, {"videos_without_proxy", wanted},
                    {"note", QStringLiteral("Made in the background at 640 px (width is fixed on Windows); read the proxies from the progress in the app.")},
                    {"status", x->c.status()}});
+    });
+
+    // --- Tracking (point target, camera analysis, stabilize / attach) -----------------------------------
+    const auto videoClip = [](Context &c, const QJsonObject &a, const QString &what) {
+        const QString id = requireClips(c, {requiredString(a, "clip_id")}, "clip_id").first();
+        const Clip *clip = findClip(c.view(), id);
+        if (!clip || clip->kind != QLatin1String("video"))
+            throw ToolError{what};
+        return id;
+    };
+    r.sync.insert("set_track_target", [x, videoClip](const QJsonObject &a) -> QJsonValue {
+        const QString id = videoClip(*x, a, QStringLiteral("Only a video clip can be tracked."));
+        if (!a.contains("x") || !a.contains("y"))
+            throw ToolError{QStringLiteral("x and y are needed.")};
+        const double tx = number(a, "x", 0.5), ty = number(a, "y", 0.5), size = number(a, "size", 0.12);
+        mut(*x).setTrackTarget(id, tx, ty, size);
+        refresh(*x);
+        const QJsonObject t = x->s().trackData(id);
+        if (t.isEmpty())
+            throw ToolError{QStringLiteral("The target could not be set: the clip's track is locked.")};
+        const auto r3 = [](double v) { return std::round(v * 1000) / 1000; };
+        return QJsonObject{{"target", QJsonObject{{"x", r3(t.value("x").toDouble())}, {"y", r3(t.value("y").toDouble())},
+                                                  {"size", r3(t.value("size").toDouble())}}}};
+    });
+    r.sync.insert("track_point", [x, videoClip](const QJsonObject &a) -> QJsonValue {
+        const QString id = videoClip(*x, a, QStringLiteral("Only a video clip can be tracked."));
+        QString error;
+        const QString note = tracking::trackPoint(mut(*x), id, std::nullopt, 0, -1, &error);
+        refresh(*x);
+        if (note.isEmpty())
+            throw ToolError{error};
+        return note;
+    });
+    r.sync.insert("analyze_camera", [x, videoClip](const QJsonObject &a) -> QJsonValue {
+        const QString id = videoClip(*x, a, QStringLiteral("Only a video clip has a camera to measure."));
+        QString error;
+        const QString note = tracking::trackPlanar(mut(*x), id, 0, -1, &error);
+        refresh(*x);
+        if (note.isEmpty())
+            throw ToolError{error};
+        return note;
+    });
+    r.sync.insert("apply_camera_track", [x](const QJsonObject &a) -> QJsonValue {
+        const QString id = requireClips(*x, {requiredString(a, "clip_id")}, "clip_id").first();
+        const QJsonObject t = x->s().trackData(id);
+        if (t.value("samples").toArray().size() < 2)
+            throw ToolError{QStringLiteral("That clip isn't analysed yet: run analyze_camera on it first.")};
+        const bool stabilize = optBool(a, "stabilize").value_or(true);
+        const QStringList targets = stringList(a, "clip_ids");
+        if (!stabilize && targets.isEmpty())
+            throw ToolError{QStringLiteral("Give the clips to attach the movement to, or stabilize the analysed clip.")};
+        for (const QString &c : targets)
+            requireClips(*x, {c}, "clip_ids");
+        const int done = mut(*x).applyTrack(id, targets, stabilize);
+        refresh(*x);
+        if (done == 0)
+            throw ToolError{QStringLiteral("Nothing to key: the clips don't overlap the tracked stretch, or they are locked.")};
+        const bool planar = t.value("planar").toBool();
+        const QString what = planar ? QStringLiteral("Position, rotation and scale keys") : QStringLiteral("Position keys");
+        return stabilize ? QStringLiteral("Stabilized: %1 cancel the motion.").arg(what)
+                         : QStringLiteral("Attached to %1 clip%2: %3 follow the target.").arg(done).arg(done == 1 ? "" : "s").arg(what);
+    });
+    r.sync.insert("remove_camera_track", [x](const QJsonObject &a) -> QJsonValue {
+        const QString id = requireClips(*x, {requiredString(a, "clip_id")}, "clip_id").first();
+        mut(*x).removeTrackData(id);
+        refresh(*x);
+        return ok({{"removed", true}});
     });
 
     r.sync.insert("reload_media", [x](const QJsonObject &a) -> QJsonValue {
