@@ -1,6 +1,8 @@
 #include "selftest.h"
 
 #include "probe.h"
+#include "proxy.h"
+#include "thumbnail.h"
 #include "projectcontroller.h"
 
 #include <QDeadlineTimer>
@@ -158,6 +160,19 @@ void fitTimeline(QQuickWindow *window)
 double timelinePps(QQuickWindow *window)
 {
     return find(window->contentItem(), QStringLiteral("timeline"))->property("pps").toDouble();
+}
+
+bool exportWithAndWait(ProjectController &c, const QVariantMap &settings)
+{
+    bool finished = false, ok = false;
+    const auto connection = QObject::connect(&c, &ProjectController::exportFinished, [&](bool result) {
+        finished = true;
+        ok = result;
+    });
+    if (c.exportWith(settings))
+        waitFor([&] { return finished; }, 120'000);
+    QObject::disconnect(connection);
+    return finished && ok;
 }
 
 bool exportAndWait(ProjectController &c, const QString &path, bool prores, int resolution, bool cancel)
@@ -439,6 +454,44 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
           "cancel leaves no file");
     check(!c.exportTo(QUrl::fromLocalFile(media.filePath("a_clip.mp4")), false, 0), "never export over source media");
 
+    // The export sheet's own route: file name and folder, formats, sound only, overwrite.
+    QVariantMap sheet{{"folder", QUrl::fromLocalFile(out.absolutePath())}, {"name", "sheet"}, {"format", "wav"},
+                      {"resolution", 0}, {"audio", true}, {"overwrite", false}};
+    check(c.exportPath(sheet) == out.filePath("sheet.wav") && c.exportPath({{"folder", sheet.value("folder")},
+              {"name", "a/b"}, {"format", "wav"}}).isEmpty(), "export path from name, folder and format");
+    QFile::remove(out.filePath("sheet.wav"));
+    check(exportWithAndWait(c, sheet) && QFileInfo(out.filePath("sheet.wav")).size() > 0, "export sound only (WAV)");
+    const auto wav = probeMedia(out.filePath("sheet.wav"), &error);
+    check(wav && wav->kind == "audio" && near(wav->duration, c.composition().value("duration").toDouble(), 0.2),
+          "WAV has the length of the composition");
+    check(!c.exportWith(sheet), "export refuses to overwrite unless told");
+    sheet.insert("overwrite", true);
+    check(exportWithAndWait(c, sheet), "export overwrites when told");
+    sheet.insert("format", "mkv");
+    sheet.insert("resolution", 360);
+    sheet.insert("quality", "web");
+    sheet.insert("audio", false);
+    QFile::remove(out.filePath("sheet.mkv"));
+    check(exportWithAndWait(c, sheet), "export MKV without sound");
+    const auto mkv = probeMedia(out.filePath("sheet.mkv"), &error);
+    check(mkv && mkv->kind == "video" && mkv->height == 360 && !mkv->hasAudio, "MKV has the picture only");
+
+    // Source Monitor insert of a range, and media removal that asks when clips use it.
+    c.setPlayhead(0);
+    const qsizetype beforeRange = clips(c).size();
+    check(c.insertAssetRange(assetA, 1.0, 2.0) && clips(c).size() > beforeRange, "insert a range from the Source Monitor");
+    std::optional<Clip> ranged;
+    for (const Clip &clip : clips(c))
+        if (clip.assetId == assetA && near(clip.sourceStart, 1.0, 0.04) && near(clip.duration, 1.0, 0.04))
+            ranged = clip;
+    check(ranged.has_value(), "the inserted clip is the marked second");
+    check(c.clipsUsing({assetA}) > 0, "media in use is counted");
+    c.undo();
+    c.removeAssets({assetA, assetC});
+    check(c.media().isEmpty() && c.clipsUsing({assetA}) == 0, "delete several media in one step");
+    c.undo();
+    check(c.media().size() == 2, "undo brings the media back");
+
     // A shape draws its figure with the solid's colour: fill pixels exist and the figure does
     // not cover the frame (the corners stay empty).
     c.newProject(640, 360, 30);
@@ -644,6 +697,197 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
               && window->property("mediaShown").toBool() == (preset != "inspect")
               && window->property("inspectorShown").toBool() == (preset != "review"), "workspace layout");
         check(window->grabWindow().save(out.filePath(preset + ".png")), "workspace screenshot");
+    }
+
+    // ---- Shell: preferences, tabs, ranges, proxies, settings and workspaces ----
+    {
+        const int revision = c.prefsRevision();
+        c.setPref("selftest", 7);
+        check(c.pref("selftest").toInt() == 7 && c.prefsRevision() > revision, "preference stored");
+        c.setPref("snapping", false);
+        check(!c.snapping(), "snapping preference applies");
+        c.setPref("snapping", true);
+        check(c.snapping(), "snapping preference applies back");
+
+        c.newProject(1920, 1080, 30);
+        c.importUrls({QUrl::fromLocalFile(media.filePath("a_clip.mp4"))});
+        const QString shellAsset = c.media().value(0).toMap().value("id").toString();
+        check(c.addAssetToTimeline(shellAsset, 0), "shell: clip on the timeline");
+        c.setPreviewDivisor(3);
+        c.setPlayhead(1.0);
+        check(c.previewDivisor() == 3 && waitFor([&] { return c.frame().size() == QSize(640, 360); }, 10'000),
+              "third resolution preview");
+        c.setPreviewDivisor(2);
+
+        // Ripple trim: Q drops what is before the playhead, W what is after.
+        const auto videoClip = [&]() -> std::optional<Clip> {
+            for (const Clip &clip : clips(c))
+                if (clip.kind == "video")
+                    return clip;
+            return std::nullopt;
+        };
+        c.clearSelection();
+        c.setPlayhead(2.0);
+        c.rippleTrim(false);
+        auto trimmed = videoClip();
+        check(trimmed && near(trimmed->start, 0, 0.05) && near(trimmed->duration, 3, 0.1) && clips(c).size() == 2,
+              "ripple trim previous (Q) closes the gap");
+        for (int i = 0; i < 3 && videoClip() && !near(videoClip()->duration, 5, 0.05); ++i)
+            c.undo();
+        check(videoClip() && near(videoClip()->duration, 5, 0.05), "ripple trim undoes");
+        c.setPlayhead(2.0);
+        input.key(Qt::Key_W);
+        trimmed = videoClip();
+        check(trimmed && near(trimmed->start, 0, 0.05) && near(trimmed->duration, 2, 0.1),
+              "W key trims the next edit to the playhead");
+
+        // In and Out: I, O, then Alt+I clears only the In.
+        c.setPlayhead(0.5);
+        input.key(Qt::Key_I);
+        c.setPlayhead(1.5);
+        input.key(Qt::Key_O);
+        check(c.composition().value("hasIn").toBool() && c.composition().value("hasOut").toBool(), "I and O mark a range");
+        input.key(Qt::Key_I, Qt::AltModifier);
+        check(!c.composition().value("hasIn").toBool() && c.composition().value("hasOut").toBool(),
+              "Alt+I clears the In alone");
+        input.key(Qt::Key_X, Qt::ShiftModifier);
+        check(!c.composition().value("hasOut").toBool(), "Shift+X clears the range");
+        if (QQuickItem *markIn = find(window->contentItem(), QStringLiteral("markIn"))) {
+            c.setPlayhead(1.0);
+            QMetaObject::invokeMethod(markIn, "clicked");
+            check(c.composition().value("hasIn").toBool(), "transport In button");
+            c.clearRange();
+        } else {
+            check(false, "transport In button exists");
+        }
+
+        // Tabs: the dot, Ctrl+Tab, Close Other Projects, Ctrl+Shift+H.
+        c.newProject(1280, 720, 30);
+        c.addSolid();
+        spin(150);
+        const auto flags = c.tabDirty();
+        check(flags.size() == c.tabs().size() && flags.value(c.activeTab()).toBool(), "unsaved tab is flagged");
+        QQuickItem *dot = find(window->contentItem(), "tabDot_" + QString::number(c.activeTab()));
+        check(dot && dot->isVisible(), "unsaved dot is drawn on the tab");
+        const int thisTab = c.activeTab();
+        input.key(Qt::Key_Tab, Qt::ControlModifier);
+        check(c.activeTab() != thisTab, "Ctrl+Tab switches project");
+        input.key(Qt::Key_Backtab, Qt::ControlModifier | Qt::ShiftModifier);
+        check(c.activeTab() == thisTab, "Ctrl+Shift+Tab goes back");
+        c.closeOtherTabs();
+        check(c.tabs().size() == 1 && c.activeTab() == 0 && c.dirty(), "Close Other Projects keeps the active one");
+        input.key(Qt::Key_H, Qt::ControlModifier | Qt::ShiftModifier);
+        check(window->property("showHome").toBool(), "Ctrl+Shift+H opens Home");
+        window->setProperty("showHome", false);
+        spin(150);
+
+        // Hover scrubbing and reload.
+        const QImage early = moga::mediaFrameAt(media.filePath("a_clip.mp4"), 0.2, QSize(320, 180));
+        const QImage late = moga::mediaFrameAt(media.filePath("a_clip.mp4"), 4.0, QSize(320, 180));
+        check(!early.isNull() && !late.isNull() && early != late, "hover scrub decodes different frames");
+        c.importUrls({QUrl::fromLocalFile(media.filePath("e_clip.mp4"))});
+        const QString reloadId = c.media().value(0).toMap().value("id").toString();
+        c.reloadAsset(reloadId);
+        check(c.status().startsWith("Reloaded") && !c.statusIsError(), "reload from disk");
+
+        // Proxies. A 1280x720 video is made from the test clip, then proxied.
+        const QString big = out.filePath("big.mp4");
+        {
+            EditSession scratch;
+            scratch.newProject(1280, 720, 30);
+            MediaAsset source;
+            QString error;
+            if (const auto info = probeMedia(media.filePath("a_clip.mp4"), &error)) {
+                source.path = source.resolvedPath = media.filePath("a_clip.mp4");
+                source.name = "a_clip";
+                source.kind = info->kind;
+                source.duration = info->duration;
+                source.width = info->width;
+                source.height = info->height;
+                source.fps = info->fps;
+                source.hasAudio = info->hasAudio;
+            }
+            const QString id = scratch.addAsset(source);
+            scratch.addClip(id, {}, 0);
+            ExportOptions options;
+            options.path = big;
+            QFile::remove(big);
+            check(exportMovie(scratch.project(), QString(), options, [](double) { return true; }, &error),
+                  "make a 1280x720 test video");
+        }
+        moga::setProxyFolder(out.filePath("proxies"));
+        QDir(out.filePath("proxies")).removeRecursively();
+        c.newProject(1280, 720, 30);
+        c.importUrls({QUrl::fromLocalFile(big)});
+        const QString bigId = c.media().value(0).toMap().value("id").toString();
+        c.addAssetToTimeline(bigId, 0);
+        c.setPlayhead(1.0);
+        waitFor([&] { return near(c.frameTime(), 1.0, 0.02) && brightness(c.frame()) > 5; }, 10'000);
+        const double original = brightness(c.frame());
+        c.makeProxies({});
+        check(c.proxiesBusy(), "making proxies runs in the background");
+        check(waitFor([&] { return !c.proxiesBusy() && c.proxied().contains(bigId); }, 90'000), "proxy is made and attached");
+        spin(1200);
+        waitFor([&] { return near(c.frameTime(), 1.0, 0.02); }, 10'000);
+        check(std::abs(brightness(c.frame()) - original) < 8 && !c.frame().isNull(), "preview through the proxy matches the original");
+        check(QFileInfo::exists(moga::existingProxy(big)), "proxy file is found again by fingerprint");
+        c.makeProxies({});
+        check(c.status().startsWith("Nothing needs a proxy"), "a second request finds nothing to do");
+
+        // The disk warning: a slow volume (faked) with the original and no proxy.
+        const QString big2 = out.filePath("big2.mp4");
+        QFile::remove(big2);
+        QFile::copy(big, big2);
+        qputenv("MOGA_FAKE_DISK_MBPS", "0.001");
+        c.forgetDiskSpeeds();
+        c.newProject(1280, 720, 30);
+        c.importUrls({QUrl::fromLocalFile(big2)});
+        c.addAssetToTimeline(c.media().value(0).toMap().value("id").toString(), 0);
+        check(waitFor([&] { return c.shortfall().value("slow").toBool(); }, 15'000), "slow disk is detected");
+        check(!c.shortfall().value("volume").toString().isEmpty(), "the warning names the volume");
+        spin(300);
+        window->grabWindow().save(out.filePath("shortfall.png"));
+        c.makeProxies({});
+        check(waitFor([&] { return !c.proxiesBusy() && c.shortfall().isEmpty(); }, 90'000), "proxies clear the warning");
+        qunsetenv("MOGA_FAKE_DISK_MBPS");
+        c.forgetDiskSpeeds();
+
+        // Settings, About and Keyboard Shortcuts open; a setting changed in the window reaches the controller.
+        for (const char *name : {"settingsDialog", "shortcutsDialog", "aboutDialog", "closeOthersDialog"}) {
+            QObject *dialog = window->findChild<QObject *>(QLatin1String(name));
+            if (!check(dialog, name))
+                continue;
+            QMetaObject::invokeMethod(dialog, "open");
+            spin(250);
+            check(dialog->property("visible").toBool(), "dialog opens");
+            if (qstrcmp(name, "settingsDialog") == 0) {
+                if (QQuickItem *combo = find(window->contentItem(), QStringLiteral("prefMediaView"))) {
+                    QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 1));
+                    check(c.pref("mediaView").toString() == "list", "media view setting reaches the controller");
+                    QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 0));
+                } else {
+                    check(false, "media view setting exists");
+                }
+            }
+            window->grabWindow().save(out.filePath(QString::fromLatin1(name) + ".png"));
+            QMetaObject::invokeMethod(dialog, "close");
+            spin(250);
+        }
+
+        // The extra workspaces, and that the last one is remembered.
+        QObject *shell = window->findChild<QObject *>("editingWorkspace");
+        for (const QString &preset : {QStringLiteral("premiere"), QStringLiteral("motion"), QStringLiteral("color"),
+                                       QStringLiteral("audio")}) {
+            const bool applied = shell && QMetaObject::invokeMethod(shell, "applyPreset", Q_ARG(QVariant, QVariant(preset)));
+            spin(200);
+            check(applied && shell->property("current").toString() == preset
+                      && c.pref("workspace").toString().contains("\"key\":\"" + preset + "\""),
+                  "workspace preset applies and is saved");
+            window->grabWindow().save(out.filePath(preset + ".png"));
+        }
+        if (shell)
+            QMetaObject::invokeMethod(shell, "applyPreset", Q_ARG(QVariant, QVariant(QStringLiteral("editing"))));
+        spin(150);
     }
     for (const QString &warning : warnings)
         std::printf("     %s\n", qPrintable(warning));

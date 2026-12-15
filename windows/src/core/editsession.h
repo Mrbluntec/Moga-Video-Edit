@@ -136,6 +136,36 @@ public:
     // video track. An empty matteClipId takes the matte out. One undo step.
     bool setMatte(const QString &clipId, const QString &matteClipId, const QString &mode);
 
+    // --- Parenting (ParentChain.swift) -----------------------------------------------------------
+    // A layer inherits its parent's position, scale and rotation (`layer3D.parentID`; cameras and
+    // lights use their own object). The parent has to be a visible-kind clip on a lower video
+    // track, and never a descendant of the layer. An empty parentId lets go. One undo step.
+    bool setParent(const QString &clipId, const QString &parentId);
+    QStringList parentCandidates(const QString &clipId) const; // clip ids the Parent menu offers
+    QString parentOf(const QString &clipId) const;
+
+    // The 3D switch (Layer3D.is3D) of a layer. Only the switch is stored and shown: there is no 3D renderer.
+    bool set3D(const QString &clipId, bool on);
+    bool is3D(const QString &clipId) const;
+
+    // --- Motion blur (MotionBlur.swift) ------------------------------------------------------------
+    // The per-clip switch (video, image, solid, text, model 3D clips). The first time one is turned
+    // on, the sequence gets its default shutter so the effect shows. One undo step.
+    bool setMotionBlur(const QStringList &clipIds, bool on);
+    // The sequence's master switch and shutter: enabled (bool), shutterAngle (0..720),
+    // shutterPhase (-360..360), samples (2..64). One undo step.
+    bool setSequenceMotionBlur(const QString &field, const QVariant &value);
+    QJsonObject sequenceMotionBlur() const; // {} when the sequence never had one
+
+    // --- Vector masks (VectorMask.swift) -----------------------------------------------------------
+    // shape: rectangle, ellipse, star, polygon. Returns the new mask's index, or -1.
+    int addVectorMask(const QString &clipId, const QString &shape);
+    // Fields: shape, mode (add|subtract|intersect|difference), x, y, width, height, corner, points,
+    // inner, feather, expansion, opacity, offsetX, offsetY, inverted, fillEnabled. Changing the
+    // shape or its measures redraws the path (except for freeform masks).
+    bool setVectorMask(const QString &clipId, int index, const QString &field, const QVariant &value);
+    bool removeVectorMask(const QString &clipId, int index);
+
     // --- Keyframes ------------------------------------------------------------------------------
     // Tracks: "x", "y", "scale", "rotation", "opacity". `atTime` is in timeline seconds.
     static bool isAnimatable(const QString &track);

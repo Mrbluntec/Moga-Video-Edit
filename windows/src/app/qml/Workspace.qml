@@ -1,4 +1,4 @@
-﻿import QtQuick
+import QtQuick
 import QtQuick.Controls.Basic
 import MogaVideoEdit
 
@@ -13,21 +13,78 @@ Item {
     readonly property var workspaces: [
         { key: "editing", name: "Editing" },
         { key: "review", name: "Source & Program" },
-        { key: "inspect", name: "Inspection" }
+        { key: "inspect", name: "Inspection" },
+        { key: "premiere", name: "Premiere Dual" },
+        { key: "motion", name: "Motion / 3D" },
+        { key: "color", name: "Color" },
+        { key: "audio", name: "Audio" }
     ]
+    property string current: "editing"
     property var layout: ({left: ["media"], center: ["program", "source"], right: ["inspector", "info"]})
     property bool dual: false
 
+    // Per preset: panels per dock, what shows, and how big the sides and the timeline are.
+    readonly property var presets: ({
+        editing:  { layout: {left: ["media"], center: ["program", "source"], right: ["inspector", "info"]}, dual: false, media: true,  inspector: true,  share: 0.44, left: 270, right: 300, center: "program" },
+        review:   { layout: {left: ["media"], center: ["program", "source"], right: ["inspector", "info"]}, dual: true,  media: true,  inspector: false, share: 0.44, left: 270, right: 300, center: "program" },
+        inspect:  { layout: {left: ["media"], center: ["program", "source"], right: ["inspector", "info"]}, dual: false, media: false, inspector: true,  share: 0.44, left: 270, right: 300, center: "program" },
+        premiere: { layout: {left: ["media", "info"], center: ["source", "program"], right: ["inspector"]}, dual: true,  media: true,  inspector: true,  share: 0.40, left: 300, right: 300, center: "program" },
+        motion:   { layout: {left: ["media"], center: ["program"], right: ["inspector", "source", "info"]}, dual: false, media: true,  inspector: true,  share: 0.52, left: 230, right: 360, center: "program" },
+        color:    { layout: {left: ["info"], center: ["program"], right: ["inspector"]}, dual: false, media: false, inspector: true,  share: 0.30, left: 270, right: 420, center: "program" },
+        audio:    { layout: {left: ["media"], center: ["program"], right: ["inspector"]}, dual: false, media: true,  inspector: true,  share: 0.62, left: 270, right: 300, center: "program" }
+    })
+
+    function sizeTo(p) {
+        leftDock.SplitView.preferredWidth = p.left
+        rightDock.SplitView.preferredWidth = p.right
+        timeline.SplitView.preferredHeight = Math.round(host.height * p.share)
+    }
+
     function applyPreset(key) {
-        host.mediaShown = key !== "inspect"
-        host.inspectorShown = key !== "review"
-        layout = {left: ["media"], center: ["program", "source"], right: ["inspector", "info"]}
-        leftDock.current = "media"
-        center.current = "program"
-        rightDock.current = "inspector"
-        dual = key === "review"
+        const p = presets[key] ?? presets.editing
+        current = presets[key] ? key : "editing"
+        host.mediaShown = p.media
+        host.inspectorShown = p.inspector
+        layout = JSON.parse(JSON.stringify(p.layout))
+        leftDock.current = layout.left[0] ?? ""
+        center.current = p.center
+        rightDock.current = layout.right[0] ?? ""
+        dual = p.dual
+        sizeTo(p)
+        save()
         host.focusBack()
     }
+
+    // The workspace and its panels are kept between runs, like the Mac's.
+    function save() {
+        host.controller.setPref("workspace", JSON.stringify({
+            key: current, layout: layout, dual: dual, media: host.mediaShown, inspector: host.inspectorShown,
+            left: leftDock.current, center: center.current, right: rightDock.current,
+            leftWidth: Math.round(leftDock.width), rightWidth: Math.round(rightDock.width)
+        }))
+    }
+    function restore() {
+        const text = host.controller.pref("workspace", "")
+        if (!text)
+            return
+        try {
+            const w = JSON.parse(text)
+            if (!w.layout || !w.layout.left || !w.layout.center || !w.layout.right)
+                return
+            current = presets[w.key] ? w.key : "editing"
+            layout = w.layout
+            dual = !!w.dual
+            host.mediaShown = !!w.media
+            host.inspectorShown = !!w.inspector
+            leftDock.current = w.left ?? ""
+            center.current = w.center ?? "program"
+            rightDock.current = w.right ?? ""
+            if (w.leftWidth > 150) leftDock.SplitView.preferredWidth = w.leftWidth
+            if (w.rightWidth > 200) rightDock.SplitView.preferredWidth = w.rightWidth
+        } catch (e) {
+        }
+    }
+    Component.onCompleted: restore()
 
     function dockFor(key) {
         if (host.viewerOnly && key === "program") return center
@@ -51,6 +108,7 @@ Item {
         layout = next
         if (target === "left") host.mediaShown = true
         if (target === "right") host.inspectorShown = true
+        save()
         host.focusBack()
     }
 
@@ -70,7 +128,7 @@ Item {
         onMoveRequested: (key, to) => root.move(key, to)
         onCloseRequested: key => root.move(key, "")
         onAddRequested: key => root.move(key, side)
-        onDualToggled: { root.dual = !root.dual; current = "program" }
+        onDualToggled: { root.dual = !root.dual; current = "program"; root.save() }
     }
 
     component Slot: Item {

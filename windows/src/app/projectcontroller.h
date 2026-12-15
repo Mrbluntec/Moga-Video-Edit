@@ -6,6 +6,8 @@
 #include "projectio.h"
 
 #include <QColor>
+#include <QHash>
+#include <QThread>
 #include <QImage>
 #include <QLockFile>
 #include <QObject>
@@ -51,6 +53,12 @@ class ProjectController : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(bool statusIsError READ statusIsError NOTIFY statusChanged)
     Q_PROPERTY(QStringList fontFamilies READ fontFamilies CONSTANT)
+    Q_PROPERTY(QVariantList tabDirty READ tabDirty NOTIFY documentChanged)
+    Q_PROPERTY(QVariantMap shortfall READ shortfall NOTIFY shortfallChanged)
+    Q_PROPERTY(bool proxiesBusy READ proxiesBusy NOTIFY proxiesChanged)
+    Q_PROPERTY(double proxyProgress READ proxyProgress NOTIFY proxiesChanged)
+    Q_PROPERTY(QStringList proxied READ proxied NOTIFY proxiesChanged)
+    Q_PROPERTY(int prefsRevision READ prefsRevision NOTIFY prefsChanged)
 
 public:
     explicit ProjectController(QObject *parent = nullptr);
@@ -60,7 +68,10 @@ public:
     QUrl projectUrl() const { return QUrl::fromLocalFile(m_session.filePath()); }
     QStringList tabs() const;
     int activeTab() const { return m_active; }
+    QVariantList tabDirty() const; // one flag per tab: unsaved work, drawn as a dot
     Q_INVOKABLE void activateTab(int index);
+    Q_INVOKABLE void activateNextTab(int direction); // wraps around
+    Q_INVOKABLE void closeOtherTabs(); // keeps the active one; asks nothing, so the caller guards
     Q_INVOKABLE bool activateDirtyTab();
     Q_INVOKABLE void closeTab();
     bool hasPath() const { return !m_session.filePath().isEmpty(); }
@@ -104,6 +115,25 @@ public:
     void enableRecovery(const QString &folder);
     void writeRecovery(); // also runs on a timer
     quint64 recoveryStamp() const; // changes when any tab's unsaved work does
+
+    // Preferences (Settings window). Kept in memory only until enablePrefs() loads and persists them.
+    void enablePrefs();
+    int prefsRevision() const { return m_prefsRevision; }
+    Q_INVOKABLE QVariant pref(const QString &key, const QVariant &fallback = {}) const;
+    Q_INVOKABLE void setPref(const QString &key, const QVariant &value);
+
+    // Preview proxies: 640-pixel copies made on request, found again by fingerprint, used by the
+    // preview only (exports read the originals).
+    QVariantMap shortfall() const { return m_shortfall; } // slow, required, available (MB/s), volume
+    bool proxiesBusy() const { return m_proxyThread != nullptr; }
+    double proxyProgress() const { return m_proxyProgress; }
+    QStringList proxied() const { return m_proxies.keys(); } // asset ids that have a proxy
+    Q_INVOKABLE void makeProxies(const QStringList &assetIds); // empty: every video that lacks one
+    Q_INVOKABLE void cancelProxies();
+    Q_INVOKABLE void forgetDiskSpeeds() { m_diskSpeed.clear(); m_shortfallStamp = 0; }
+    Q_INVOKABLE bool hasProxy(const QString &assetId) const { return m_proxies.contains(assetId); }
+    Q_INVOKABLE void reloadAsset(const QString &assetId); // read the file again (size, length, offline)
+    Q_INVOKABLE void reloadAssets(const QStringList &assetIds);
 
     // --- Document ---
     Q_INVOKABLE void newProject(int width, int height, double fps);
@@ -180,6 +210,15 @@ public:
     // Track matte of the selected clip: the other clip (id) cuts it; empty id takes it out.
     Q_INVOKABLE void setMatte(const QString &matteClipId, const QString &mode);
     Q_INVOKABLE void setMatteMode(const QString &mode);
+    // Parenting, motion blur and vector masks (media/renderer; EditSession::setParent & co).
+    Q_INVOKABLE void setParent(const QString &clipId, const QString &parentId);
+    Q_INVOKABLE void setClipMotionBlur(const QString &clipId, bool on);
+    Q_INVOKABLE void setSequenceMotionBlur(const QString &field, const QVariant &value);
+    Q_INVOKABLE void setLayer3D(const QString &clipId, bool on);
+    Q_INVOKABLE void setBlendFor(const QString &clipId, const QString &mode);
+    Q_INVOKABLE void addVectorMask(const QString &shape);
+    Q_INVOKABLE void setVectorMask(int index, const QString &field, const QVariant &value);
+    Q_INVOKABLE void removeVectorMask(int index);
 
     // Keyframes of the selected clip at the playhead. track: x, y, scale, rotation, opacity.
     Q_INVOKABLE void toggleKey(const QString &track);    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
@@ -197,6 +236,9 @@ public:
     Q_INVOKABLE void toggleTrackFlag(const QString &trackId, const QString &flag);
     Q_INVOKABLE void setRangePoint(bool isIn);
     Q_INVOKABLE void clearRange();
+    Q_INVOKABLE void clearRangePoint(bool isIn); // Alt+I / Alt+O
+    // Q / W: cut the clips under the playhead there and ripple away the part before (Q) or after (W).
+    Q_INVOKABLE void rippleTrim(bool toEnd);
     Q_INVOKABLE void addMarker();
     Q_INVOKABLE void removeMarker(const QString &markerId);
 
@@ -237,6 +279,9 @@ signals:
     void exportChanged();
     void exportFinished(bool ok);
     void statusChanged();
+    void shortfallChanged();
+    void proxiesChanged();
+    void prefsChanged();
 
 private:
     void setStatus(const QString &message, bool isError);
@@ -268,7 +313,8 @@ private:
     void appendTab();
     moga::EditSession m_session;
     moga::Composition m_view; // timeline of the composition shown
-    ProjectSnapshot m_snapshot;
+    ProjectSnapshot m_snapshot;  // what the preview and the sound read: proxies where there are any
+    ProjectSnapshot m_original;  // what an export reads: always the originals
     Player m_player;
 
     QVariantList m_media;
@@ -302,4 +348,20 @@ private:
 
     QString m_status;
     bool m_statusIsError = false;
+
+    void scanProxies();
+    void scheduleShortfall();
+    void checkShortfall();
+    QVariantMap m_prefs;
+    bool m_prefsPersist = false;
+    int m_prefsRevision = 0;
+    QHash<QString, QString> m_proxies; // asset id -> proxy file
+    QThread *m_proxyThread = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_cancelProxies;
+    double m_proxyProgress = 0;
+    QVariantMap m_shortfall;
+    QTimer m_shortfallTimer;
+    QHash<QString, double> m_diskSpeed; // volume root -> MB/s, measured once
+    quint64 m_shortfallStamp = 0;
+    int m_shortfallSerial = 0;
 };

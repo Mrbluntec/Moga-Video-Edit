@@ -45,6 +45,10 @@ Canvas {
             path([10, 2.8, 12.4, 5, 10, 7.2])
             path([6, 8.8, 3.6, 11, 6, 13.2])
             break
+        case "clear":
+            path([4, 4, 12, 12])
+            path([12, 4, 4, 12])
+            break
         case "fullScreen":
             path([3, 6.5, 3, 3, 6.5, 3])
             path([9.5, 3, 13, 3, 13, 6.5])

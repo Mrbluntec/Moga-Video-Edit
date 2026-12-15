@@ -1,11 +1,13 @@
-﻿import QtQuick
+import QtQuick
 import QtQuick.Controls
+import MogaVideoEdit
 
 Item {
     id: strip
     required property var controller
     signal newRequested()
     signal closeRequested()
+    signal closeOthersRequested()
     implicitHeight: 28
     ListView {
         anchors.fill: parent
@@ -16,17 +18,30 @@ Item {
         model: strip.controller.tabs
         currentIndex: strip.controller.activeTab
         delegate: Rectangle {
+            id: tab
             required property int index
             required property string modelData
-            width: Math.min(176, Math.max(100, label.implicitWidth + 44))
+            readonly property bool unsaved: strip.controller.tabDirty[index] === true
+            width: Math.min(176, Math.max(100, label.implicitWidth + 44 + (unsaved ? 12 : 0)))
             height: strip.height
             radius: 4
             color: ListView.isCurrentItem ? Theme.raised : mouse.containsMouse ? Theme.hover : Theme.panel
+            Rectangle {
+                id: dot
+                objectName: "tabDot_" + tab.index
+                visible: tab.unsaved
+                x: 9
+                anchors.verticalCenter: parent.verticalCenter
+                width: 7
+                height: 7
+                radius: 4
+                color: Theme.accent
+            }
             Text {
                 id: label
                 anchors.verticalCenter: parent.verticalCenter
-                x: 10
-                width: parent.width - 38
+                x: tab.unsaved ? 22 : 10
+                width: parent.width - x - 28
                 text: modelData
                 textFormat: Text.PlainText
                 font.pixelSize: 12
@@ -37,7 +52,14 @@ Item {
                 id: mouse
                 anchors.fill: parent
                 hoverEnabled: true
-                onClicked: strip.controller.activateTab(index)
+                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                onClicked: mouse => {
+                    strip.controller.activateTab(index)
+                    if (mouse.button === Qt.RightButton)
+                        tabMenu.popup()
+                    else if (mouse.button === Qt.MiddleButton)
+                        strip.closeRequested()
+                }
             }
             ToolButton {
                 anchors.right: parent.right
@@ -51,6 +73,15 @@ Item {
                     strip.closeRequested()
                 }
             }
+        }
+    }
+    MogaMenu {
+        id: tabMenu
+        MogaMenuItem { text: "Close Project"; keys: "Ctrl+W"; onTriggered: strip.closeRequested() }
+        MogaMenuItem {
+            text: "Close Other Projects"
+            enabled: strip.controller.tabs.length > 1
+            onTriggered: strip.closeOthersRequested()
         }
     }
     ToolButton {

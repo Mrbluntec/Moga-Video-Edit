@@ -242,9 +242,55 @@ PanelFrame {
                     anchors.verticalCenter: parent.verticalCenter
                     implicitWidth: 92
                     implicitHeight: 22
-                    model: ["Full", "Half", "Quarter"]
-                    currentIndex: [1, 2, 4].indexOf(panel.controller.previewDivisor)
-                    onActivated: index => panel.controller.previewDivisor = [1, 2, 4][index]
+                    objectName: "previewQuality"
+                    model: ["Full", "Half", "Third", "Quarter"]
+                    currentIndex: [1, 2, 3, 4].indexOf(panel.controller.previewDivisor)
+                    onActivated: index => panel.controller.previewDivisor = [1, 2, 3, 4][index]
+                }
+                MogaButton {
+                    objectName: "markIn"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitHeight: 22
+                    implicitWidth: 34
+                    leftPadding: 4
+                    rightPadding: 4
+                    text: "In"
+                    checkable: true
+                    checked: panel.comp.hasIn
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Set In at the playhead (I). Alt+I clears it."
+                    onClicked: {
+                        panel.controller.setRangePoint(true)
+                        checked = Qt.binding(() => panel.comp.hasIn)
+                    }
+                }
+                MogaButton {
+                    objectName: "markOut"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitHeight: 22
+                    implicitWidth: 38
+                    leftPadding: 4
+                    rightPadding: 4
+                    text: "Out"
+                    checkable: true
+                    checked: panel.comp.hasOut
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Set Out at the playhead (O). Alt+O clears it."
+                    onClicked: {
+                        panel.controller.setRangePoint(false)
+                        checked = Qt.binding(() => panel.comp.hasOut)
+                    }
+                }
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide && (panel.comp.hasIn || panel.comp.hasOut)
+                    implicitWidth: 22
+                    implicitHeight: 22
+                    glyph: "clear"
+                    tip: "Clear In and Out (Shift+X)"
+                    onClicked: panel.controller.clearRange()
                 }
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
@@ -280,6 +326,45 @@ PanelFrame {
                     tip: "Full screen viewer (F)"
                     checked: panel.fullScreen
                     onClicked: panel.fullScreenRequested()
+                }
+            }
+        }
+
+        // The disk cannot feed this edit at full speed: offer 640-pixel proxies (PreviewLoad.swift).
+        Rectangle {
+            id: shortfall
+            objectName: "shortfallBanner"
+            readonly property var info: panel.controller.shortfall
+            visible: info.slow === true || panel.controller.proxiesBusy
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.margins: 8
+            width: Math.min(parent.width - 16, bannerRow.implicitWidth + 20)
+            height: 30
+            radius: 7
+            color: "#E6241A0A"
+            border.color: Theme.yellow
+            Row {
+                id: bannerRow
+                anchors.verticalCenter: parent.verticalCenter
+                x: 10
+                spacing: 8
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.yellow
+                    font.pixelSize: 11
+                    textFormat: Text.PlainText
+                    text: panel.controller.proxiesBusy
+                          ? "Making proxies… " + Math.round(panel.controller.proxyProgress * 100) + "%"
+                          : "Playback can't keep up with this disk (" + Number(shortfall.info.required).toFixed(1)
+                            + " of " + Number(shortfall.info.available).toFixed(shortfall.info.available < 1 ? 2 : 1) + " MB/s on " + shortfall.info.volume + ")"
+                }
+                MogaButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitHeight: 22
+                    text: panel.controller.proxiesBusy ? "Cancel" : "Make Proxies"
+                    onClicked: panel.controller.proxiesBusy ? panel.controller.cancelProxies()
+                                                            : panel.controller.makeProxies([])
                 }
             }
         }

@@ -17,15 +17,15 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 
 | # | Contenido | Estado |
 |---|---|---|
-| 1 | UI/UX base: menús, atajos, barra de título, paneles, visor, inspector, timeline | hecho: inicio, recientes, pestañas, 3 workspaces, docks, Source Monitor, miniaturas, export en 2 columnas. **Pendientes:** waveform en timeline, rampa UI, proxies |
+| 1 | UI/UX base: menús, atajos, barra de título, paneles, visor, inspector, timeline | hecho: proxies, Settings/About/Shortcuts, pestañas con punto, In/Out, 7 workspaces, inicio, recientes, docks, Source Monitor, miniaturas, export en 2 columnas |
 | 2 | Títulos, keyframes (rombos U/P/S/R/T + color + parámetros de FX) | hecho (`tst_edit`, keys de ajustes en `adjustments.h`, keys FX en `tst_fx`) |
 | 3 | Text-anim (6 presets × unidades, stagger), export por rango, marcadores, ducking, curvas de fundido, rampa | hecho: text-anim, rango, marcadores, ducking, fades, waveform en clips, **rampa de velocidad con gráfico** (`RampGraph` en `InspectorPanel`, toggle estilo Mac, 2026-12-15). **Pendientes:** proxies (0 hits) |
 | 4 | Compositor GPU | pendiente: hoy CPU/QPainter (`renderer.cpp`); sin QRhi/shaders |
-| 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`), **mattes con los 4 modos** (`matteCut`, 2026-12-15). **Pendientes:** máscaras vectoriales |
-| 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, **partículas**, parenting | hecho: 59 efectos, las 38 reveals de transición + 6 directas (la nota «13 dibujadas» era errónea), **partículas completas** (`particles.{h,cpp}`, 2026-12-15). **Pendientes:** motion blur, parenting (parent chain en el compositor) |
+| 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`), **mattes con los 4 modos** (`matteCut`, 2026-12-15), **máscaras vectoriales Bézier**. **Pendientes:** trazos de máscara (stroke/trim/dash) |
+| 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, **partículas**, parenting | hecho: 59 efectos, las 38 reveals de transición + 6 directas (la nota «13 dibujadas» era errónea), **partículas completas** (`particles.{h,cpp}`, 2026-12-15), **parenting** y **motion blur** (CPU) |
 | 7 | 3D: capas, cámara, luces, extrusión, modelos | pendiente (solo round-trip JSON; el JSON se conserva `editsession.cpp:829`) |
 | 8 | Export H.264/ProRes 4444 alfa + audio WAV/FLAC/AAC | hecho lo básico; **Pendientes:** FFV1, loudness, pitch, transcripción/SRT |
-| 9 | MCP (87 herramientas), tracking, análisis de medios, Magic, HDR | pendiente: sin servidor (0 hits QTcpServer) |
+| 9 | MCP (87 herramientas), tracking, análisis de medios, Magic, HDR | servidor MCP en 127.0.0.1:47920; 104 herramientas listadas, 60 reales y 44 «not supported on Windows yet» |
 
 ## Hecho el 15 de diciembre de 2026 (relevo de la sesión de Codex)
 
@@ -76,3 +76,14 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
   `text.x-0.5`, y el desplazamiento parece duplicarse. Windows renderiza igual que Mac (aditivo).
 - Exposure/contrast/saturation animados parecen aplicarse dos veces si el grade estático no es cero.
 - Exposición: Windows usa `2^(EV/2.2)`; Mac probablemente `2^EV`. Falta comparar píxeles.
+
+## Reservas de Opus (2026-12-15)
+
+Trabajo aprobado con reservas (sin commit en `windows/` hasta esta fecha). Pendiente de corregir o confirmar:
+
+1. **MCP:** sin timeout por conexión ni tope de conexiones simultáneas.
+2. **MCP durante un gesto del Inspector:** una edición MCP con `beginEdit` abierto cierra el gesto del usuario.
+3. **`save_project_as`:** sobrescribe sin avisar; confirmar comportamiento con Mac.
+4. **`scanProxies`:** recalcula SHA1 en cada refresh; cachear por ruta + tamaño + fecha de modificación.
+5. **Motion blur:** acumula en `quint32` por canal (~132 MB por clip en 4K); bastaría `quint16`.
+6. **`tabs()`:** ya no añade « ?»; ahora va en `tabDirty()`. Confirmar en QML y MCP.

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 namespace moga {
@@ -29,6 +30,17 @@ QImage mediaThumbnail(const QString &path, const QString &kind, double duration)
     if (!source.open(path))
         return {};
     return source.frameAt(std::min(1.0, std::max(0.0, duration) * 0.1), box).copy();
+}
+
+QImage mediaFrameAt(const QString &path, double seconds, QSize box)
+{
+    thread_local std::unique_ptr<VideoSource> source;
+    thread_local QString opened;
+    if (!source || opened != path) {
+        source = std::make_unique<VideoSource>();
+        opened = source->open(path) ? path : QString();
+    }
+    return opened.isEmpty() ? QImage() : source->frameAt(std::max(0.0, seconds), box).copy();
 }
 
 QImage mediaWaveform(const QString &path, double from, double duration, const std::atomic<bool> &cancel)

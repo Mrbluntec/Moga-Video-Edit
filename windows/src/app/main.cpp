@@ -3,6 +3,7 @@
 #include "thumbnailprovider.h"
 #include "projectcontroller.h"
 #include "selftest.h"
+#include "mcpserver.h"
 
 #include <QCommandLineParser>
 #include <QDeadlineTimer>
@@ -17,6 +18,7 @@
 #include <QTimer>
 
 #include <cstdio>
+#include <memory>
 
 namespace {
 
@@ -65,7 +67,8 @@ int main(int argc, char *argv[])
     const QCommandLineOption selftest(QStringLiteral("selftest"),
                                       QStringLiteral("Test the application end to end in <folder> and quit."),
                                       QStringLiteral("folder"));
-    parser.addOptions({screenshot, selftest});
+    const QCommandLineOption noMcp(QStringLiteral("no-mcp"), QStringLiteral("Do not start the MCP server on 127.0.0.1:47920."));
+    parser.addOptions({screenshot, selftest, noMcp});
     parser.process(app);
 
     const QStringList files = parser.positionalArguments();
@@ -88,6 +91,15 @@ int main(int argc, char *argv[])
     }
 
     ProjectController controller;
+    // The MCP server (same tools as the Mac app) listens on 127.0.0.1 only; never in the capture and test modes.
+    std::unique_ptr<moga::mcp::Tools> mcpTools;
+    std::unique_ptr<moga::mcp::Server> mcpServer;
+    if (!testing && !capture && !parser.isSet(noMcp)) {
+        mcpTools = std::make_unique<moga::mcp::Tools>(&controller);
+        mcpServer = std::make_unique<moga::mcp::Server>(mcpTools.get());
+        if (!mcpServer->listen())
+            printError(QStringLiteral("MCP server not started: %1").arg(mcpServer->errorString()));
+    }
     bool opened = true;
     if (!files.isEmpty() && !testing) {
         opened = controller.openFile(QDir::current().absoluteFilePath(files.first()));
@@ -101,13 +113,16 @@ int main(int argc, char *argv[])
     }
     if (testing)
         controller.player().setVolume(0);
-    else if (!capture)
+    else if (!capture) {
         controller.enableRecovery(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+        controller.enablePrefs();
+    }
 
     RecentProjects history(!testing && !capture);
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
     engine.addImageProvider(QStringLiteral("wave"), new WaveformProvider);
+    engine.addImageProvider(QStringLiteral("skim"), new SkimProvider);
     engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}, {"history", QVariant::fromValue(&history)}, {"showHome", !testing && !capture && (files.isEmpty() || !opened)}});
     engine.loadFromModule("MogaVideoEdit", "Main");
     if (engine.rootObjects().isEmpty()) {

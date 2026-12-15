@@ -493,6 +493,79 @@ private slots:
         QCOMPARE(clip(f.s, id)->raw.value("particles").toObject().value("sprite").toString(), "dot");
     }
 
+    void parenting()
+    {
+        EditSession s;
+        const QString low = s.addSolid(0, {}, 4, v(s, 0));
+        const QString high = s.addSolid(0, {}, 4, v(s, 1));
+        QVERIFY(!s.setParent(low, high));  // a parent sits on a lower track
+        QVERIFY(!s.setParent(low, low));   // never itself
+        QVERIFY(s.setParent(high, low));
+        QCOMPARE(s.parentOf(high), low);
+        QCOMPARE(clip(s, high)->raw.value("layer3D").toObject().value("parentID").toString(), low);
+        QVERIFY(clip(s, high)->raw.value("layer3D").toObject().value("is3D").toBool()); // like the Mac menu
+        QCOMPARE(s.parentCandidates(high), QStringList{low});
+        QVERIFY(s.parentCandidates(low).isEmpty());
+        QVERIFY(!s.setParent(high, low)); // nothing changes
+        QVERIFY(s.undo());
+        QVERIFY(s.parentOf(high).isEmpty());
+        QVERIFY(s.redo());
+        QVERIFY(s.setParent(high, QString()));
+        QVERIFY(s.parentOf(high).isEmpty());
+        // A cycle is refused: a three-layer chain cannot loop back.
+        s.addTrack("video");
+        const QString top = s.addSolid(0, {}, 4, v(s, 2));
+        QVERIFY(s.setParent(top, high));
+        QVERIFY(s.setParent(high, low));
+        QVERIFY(!s.setParent(low, top)); // low is on the bottom track: no candidate, and top descends from it
+    }
+
+    void motionBlurSwitches()
+    {
+        EditSession s;
+        const QString id = s.addSolid(0, {}, 4, v(s, 0));
+        QVERIFY(s.sequenceMotionBlur().isEmpty());
+        QVERIFY(s.setMotionBlur({id}, true));
+        QVERIFY(clip(s, id)->raw.value("motionBlur").toBool());
+        QCOMPARE(s.sequenceMotionBlur().value("shutterAngle").toDouble(), 180.0); // the master came on too
+        QVERIFY(s.setSequenceMotionBlur("shutterAngle", 9999));
+        QCOMPARE(s.sequenceMotionBlur().value("shutterAngle").toDouble(), 720.0);
+        QVERIFY(s.setSequenceMotionBlur("samples", 1));
+        QCOMPARE(s.sequenceMotionBlur().value("samples").toInt(), 2);
+        QVERIFY(s.setSequenceMotionBlur("enabled", false));
+        QVERIFY(!s.sequenceMotionBlur().value("enabled").toBool());
+        QVERIFY(!s.setSequenceMotionBlur("wobble", 1));
+        QVERIFY(s.setMotionBlur({id}, false));
+        QVERIFY(!clip(s, id)->raw.contains("motionBlur"));
+    }
+
+    void vectorMasks()
+    {
+        EditSession s;
+        const QString id = s.addSolid(0, {}, 4, v(s, 0));
+        QCOMPARE(s.addVectorMask(id, "wobble"), -1);
+        QCOMPARE(s.addVectorMask(id, "ellipse"), 0);
+        QCOMPARE(s.addVectorMask(id, "star"), 1);
+        QJsonArray masks = clip(s, id)->raw.value("vectorMasks").toArray();
+        QCOMPARE(masks.size(), 2);
+        QCOMPARE(masks.at(0).toObject().value("path").toObject().value("vertices").toArray().size(), 4);
+        QCOMPARE(masks.at(1).toObject().value("path").toObject().value("vertices").toArray().size(), 10);
+        QVERIFY(s.setVectorMask(id, 0, "feather", 12));
+        QVERIFY(s.setVectorMask(id, 0, "mode", "subtract"));
+        QVERIFY(!s.setVectorMask(id, 0, "mode", "xor"));
+        QVERIFY(s.setVectorMask(id, 0, "shape", "rectangle"));
+        QCOMPARE(clip(s, id)->raw.value("vectorMasks").toArray().at(0).toObject().value("path").toObject()
+                     .value("vertices").toArray().size(), 4);
+        QVERIFY(s.setVectorMask(id, 1, "points", 7));
+        QCOMPARE(clip(s, id)->raw.value("vectorMasks").toArray().at(1).toObject().value("path").toObject()
+                     .value("vertices").toArray().size(), 14);
+        QVERIFY(s.removeVectorMask(id, 0));
+        QVERIFY(s.removeVectorMask(id, 0));
+        QVERIFY(!clip(s, id)->raw.contains("vectorMasks"));
+        QVERIFY(s.undo());
+        QCOMPARE(clip(s, id)->raw.value("vectorMasks").toArray().size(), 1);
+    }
+
     void keyframeAuthoring()
     {
         EditSession s;

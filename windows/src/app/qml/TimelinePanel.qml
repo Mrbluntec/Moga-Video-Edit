@@ -7,7 +7,7 @@ Rectangle {
     objectName: "timeline"
     required property var controller
 
-    readonly property int headerWidth: 236
+    readonly property int headerWidth: 400
     readonly property int rowHeight: 40
     readonly property int toolbarY: 30
     readonly property int rulerY: 64
@@ -279,7 +279,8 @@ Rectangle {
         color: Theme.raised
 
         Repeater {
-            model: [{ x: 10, label: "LAYER" }, { x: 46, label: "SW" }, { x: 128, label: "SOURCE NAME" }]
+            model: [{ x: 10, label: "LAYER" }, { x: 46, label: "SW" }, { x: 102, label: "SOURCE NAME" },
+                     { x: 188, label: "MB" }, { x: 214, label: "3D" }, { x: 240, label: "MODE" }, { x: 318, label: "PARENT" }]
             delegate: Text {
                 required property var modelData
                 x: modelData.x
@@ -411,9 +412,14 @@ Rectangle {
                     font.pixelSize: 12
                     font.bold: true
                 }
+                // The selected clip of the track, or else its first one: the columns act on it.
+                readonly property var rep: {
+                    const clips = modelData.clips
+                    return clips.find(c => timeline.controller.selection.indexOf(c.id) >= 0) ?? clips[0] ?? null
+                }
                 Text {
-                    x: 127
-                    width: parent.width - x - 6
+                    x: head.modelData.kind === "video" ? 100 : 127
+                    width: head.modelData.kind === "video" ? 82 : parent.width - x - 6
                     anchors.verticalCenter: parent.verticalCenter
                     // The selected clip of the track, or else its first one.
                     text: {
@@ -425,6 +431,87 @@ Rectangle {
                     elide: Text.ElideRight
                     color: Theme.dim
                     font.pixelSize: 10
+                }
+                // After Effects' layer columns, on the track's clip: MB · 3D · MODE · PARENT.
+                Row {
+                    visible: head.modelData.kind === "video" && head.rep !== null && head.rep.visual === true
+                    x: 186
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Rectangle {
+                        objectName: "colMB_" + head.modelData.label
+                        readonly property bool usable: head.rep?.canMotionBlur === true
+                        readonly property bool on: head.rep?.motionBlur === true
+                        width: 22; height: 20; radius: 3
+                        opacity: usable ? 1 : 0.35
+                        color: on ? Theme.accent : Theme.raised
+                        border.color: Theme.border
+                        Text {
+                            anchors.centerIn: parent
+                            text: "MB"
+                            color: parent.on ? Theme.bg : Theme.dim
+                            font.pixelSize: 9
+                            font.bold: true
+                        }
+                        ToolTip.visible: mbHover.hovered
+                        ToolTip.text: "Motion Blur"
+                        HoverHandler { id: mbHover }
+                        MouseArea {
+                            anchors.fill: parent
+                            enabled: parent.usable
+                            onClicked: {
+                                const controller = timeline.controller, id = head.rep.id, on = !parent.on
+                                Qt.callLater(() => controller.setClipMotionBlur(id, on))
+                            }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "col3D_" + head.modelData.label
+                        readonly property bool on: head.rep?.is3D === true
+                        width: 22; height: 20; radius: 3
+                        color: on ? Theme.accent : Theme.raised
+                        border.color: Theme.border
+                        Text {
+                            anchors.centerIn: parent
+                            text: "3D"
+                            color: parent.on ? Theme.bg : Theme.dim
+                            font.pixelSize: 9
+                            font.bold: true
+                        }
+                        ToolTip.visible: d3Hover.hovered
+                        ToolTip.text: "3D Layer"
+                        HoverHandler { id: d3Hover }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                const controller = timeline.controller, id = head.rep.id, on = !parent.on
+                                Qt.callLater(() => controller.setLayer3D(id, on))
+                            }
+                        }
+                    }
+                    MogaCombo {
+                        objectName: "colMode_" + head.modelData.label
+                        width: 74; height: 20
+                        font.pixelSize: 10
+                        model: timeline.controller.composition.blendModes ?? []
+                        currentIndex: Math.max(0, model.indexOf(head.rep?.blend ?? "normal"))
+                        onActivated: index => {
+                            const controller = timeline.controller, id = head.rep.id, mode = model[index]
+                            Qt.callLater(() => controller.setBlendFor(id, mode))
+                        }
+                    }
+                    MogaCombo {
+                        objectName: "colParent_" + head.modelData.label
+                        width: 74; height: 20
+                        font.pixelSize: 10
+                        readonly property var candidates: [{id: "", name: "None"}].concat(head.rep?.parentCandidates ?? [])
+                        model: candidates.map(item => item.name)
+                        currentIndex: Math.max(0, candidates.findIndex(item => item.id === (head.rep?.parentId ?? "")))
+                        onActivated: index => {
+                            const controller = timeline.controller, id = head.rep.id, parent = candidates[index].id
+                            Qt.callLater(() => controller.setParent(id, parent))
+                        }
+                    }
                 }
                 Row {
                     x: 44

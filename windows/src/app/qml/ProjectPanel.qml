@@ -1,14 +1,11 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import MogaVideoEdit
 
 PanelFrame {
     id: panel
     required property var controller
-    readonly property var shown: {
-        const needle = search.text.trim().toLowerCase()
-        return needle === "" ? controller.media : controller.media.filter(m => m.name.toLowerCase().includes(needle))
-    }
     title: "Media"
 
     signal previewRequested(string assetId)
@@ -17,6 +14,202 @@ PanelFrame {
     signal assetDragged(string assetId, string name, point scenePosition)
     signal assetDropped
 
+    // Thumbnails or list; the list can be sorted by its columns.
+    property bool grid: true
+    // Hover scrubbing: the thumbnail under the pointer shows the footage at the pointer's position.
+    property string skimId: ""
+    property real skimFraction: 0
+    readonly property bool skimmerOn: { controller.prefsRevision; return controller.pref("skimmer", true) !== false }
+    onGridChanged: controller.setPref("mediaView", grid ? "grid" : "list")
+    Component.onCompleted: grid = controller.pref("mediaView", "grid") !== "list"
+    Connections {
+        target: panel.controller
+        function onPrefsChanged() { panel.grid = panel.controller.pref("mediaView", "grid") !== "list" }
+    }
+    property string sortKey: ""
+    property bool ascending: true
+    property var picked: ({})
+    property int anchorIndex: -1
+    property var menuAsset: null
+
+    readonly property var shown: {
+        const needle = search.text.trim().toLowerCase()
+        const items = needle === "" ? controller.media.slice()
+                                    : controller.media.filter(m => m.name.toLowerCase().includes(needle))
+        if (!grid && sortKey !== "") {
+            const value = m => sortKey === "name" ? m.name.toLowerCase()
+                             : sortKey === "duration" ? m.duration
+                             : sortKey === "size" ? m.width * m.height : m.fps
+            items.sort((a, b) => {
+                const x = value(a), y = value(b)
+                return (x < y ? -1 : x > y ? 1 : 0) * (ascending ? 1 : -1)
+            })
+        }
+        return items
+    }
+    readonly property int pickedCount: shown.filter(m => picked[m.id]).length
+    readonly property bool showDuration: width >= 330
+    readonly property bool showSize: width >= 420
+    readonly property bool showFps: width >= 500
+
+    onShownChanged: {
+        // Whatever left the list (deleted, filtered out) is no longer picked.
+        const keep = {}
+        for (const m of shown)
+            if (picked[m.id])
+                keep[m.id] = true
+        picked = keep
+    }
+
+    function clock(seconds) {
+        const s = Math.round(seconds)
+        return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0")
+    }
+    function thumbSource(m) {
+        if (m.offline || !["video", "image"].includes(m.kind))
+            return ""
+        return "image://thumb/" + m.kind + "/" + m.duration + "/"
+            + Qt.btoa(encodeURIComponent(m.url.toString())).replace(/\//g, "_")
+    }
+    function skimSource(m) {
+        const step = Math.round(skimFraction * 24) / 24
+        return "image://skim/" + Math.min(m.duration, step * m.duration).toFixed(2) + "/"
+            + Qt.btoa(encodeURIComponent(m.url.toString())).replace(/\//g, "_")
+    }
+    function pick(index, modifiers) {
+        const id = shown[index].id
+        const next = (modifiers & Qt.ControlModifier) ? Object.assign({}, picked) : ({})
+        if ((modifiers & Qt.ShiftModifier) && anchorIndex >= 0) {
+            for (let i = Math.min(anchorIndex, index); i <= Math.max(anchorIndex, index); ++i)
+                next[shown[i].id] = true
+        } else if ((modifiers & Qt.ControlModifier) && next[id]) {
+            delete next[id]
+            anchorIndex = index
+        } else {
+            next[id] = true
+            anchorIndex = index
+        }
+        picked = next
+    }
+    // What a menu acts on: the picked items when the one clicked is among them, else just that one.
+    function targets() {
+        if (menuAsset && picked[menuAsset.id])
+            return shown.filter(m => picked[m.id]).map(m => m.id)
+        return menuAsset ? [menuAsset.id] : []
+    }
+    function removeTargets() {
+        const ids = targets()
+        if (ids.length === 0)
+            return
+        if (controller.clipsUsing(ids) > 0) {
+            confirmDelete.ids = ids
+            confirmDelete.open()
+        } else {
+            Qt.callLater(() => controller.removeAssets(ids))
+        }
+    }
+    function openMenu(m, index) {
+        if (!picked[m.id])
+            pick(index, Qt.NoModifier)
+        menuAsset = m
+        itemMenu.popup()
+    }
+
+    component ItemArea: MouseArea {
+        id: area
+        required property var asset
+        required property int index
+        anchors.fill: parent
+        hoverEnabled: true
+        preventStealing: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        property point origin
+        property bool dragging: false
+        onPressed: mouse => {
+            origin = Qt.point(mouse.x, mouse.y)
+            dragging = false
+            if (mouse.button === Qt.RightButton)
+                panel.openMenu(asset, index)
+            else if (!panel.picked[asset.id] || mouse.modifiers)
+                panel.pick(index, mouse.modifiers)
+        }
+        onExited: if (panel.skimId === asset.id) panel.skimId = ""
+        onPositionChanged: mouse => {
+            if (!(pressedButtons & Qt.LeftButton)) {
+                if (panel.skimmerOn && panel.grid && asset.kind === "video" && !asset.offline && asset.duration > 0) {
+                    panel.skimId = asset.id
+                    panel.skimFraction = Math.max(0, Math.min(1, (mouse.x - 4) / Math.max(1, width - 8)))
+                }
+                return
+            }
+            if (!dragging && Math.abs(mouse.x - origin.x) + Math.abs(mouse.y - origin.y) > 8)
+                dragging = true
+            if (dragging)
+                panel.assetDragged(asset.id, asset.name, mapToItem(null, mouse.x, mouse.y))
+        }
+        onReleased: {
+            if (dragging)
+                panel.assetDropped()
+            dragging = false
+        }
+        onClicked: mouse => {
+            if (mouse.button === Qt.LeftButton && !mouse.modifiers && !dragging)
+                panel.pick(index, Qt.NoModifier)
+        }
+        onDoubleClicked: mouse => {
+            if (mouse.button === Qt.LeftButton && !asset.offline)
+                panel.previewRequested(asset.id)
+        }
+    }
+
+    component Thumb: Rectangle {
+        id: thumb
+        required property var asset
+        radius: 6
+        clip: true
+        color: asset.offline ? Theme.offline : asset.kind === "audio" ? Theme.clipAudio : Theme.clipVideo
+        Text {
+            anchors.centerIn: parent
+            text: ({ video: "VID", audio: "AUD", image: "IMG", model3D: "3D" })[thumb.asset.kind] ?? "?"
+            color: Theme.text
+            font.pixelSize: 9
+            font.bold: true
+        }
+        Image {
+            anchors.fill: parent
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            sourceSize: Qt.size(192, 108)
+            source: panel.thumbSource(thumb.asset)
+        }
+        Image {
+            objectName: "skimFrame"
+            anchors.fill: parent
+            visible: panel.skimId === thumb.asset.id
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: false
+            source: visible ? panel.skimSource(thumb.asset) : ""
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width * panel.skimFraction
+                height: 2
+                color: Theme.accent
+            }
+        }
+        Rectangle {
+            visible: panel.controller.proxied.includes(thumb.asset.id)
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.margins: 3
+            width: 14
+            height: 14
+            radius: 3
+            color: Theme.accent
+            Text { anchors.centerIn: parent; text: "P"; color: Theme.accentText; font.pixelSize: 9; font.bold: true }
+        }
+    }
+
     Item {
         id: header
         width: parent.width
@@ -24,7 +217,7 @@ PanelFrame {
         Text {
             x: 10
             anchors.verticalCenter: parent.verticalCenter
-            visible: parent.width >= 250
+            visible: parent.width >= 340
             text: "MEDIA"
             color: Theme.faint
             font.pixelSize: 10
@@ -36,6 +229,20 @@ PanelFrame {
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             spacing: 4
+            MogaButton {
+                visible: panel.width >= 300
+                text: "Grid"
+                checkable: true
+                checked: panel.grid
+                onClicked: panel.grid = true
+            }
+            MogaButton {
+                visible: panel.width >= 300
+                text: "List"
+                checkable: true
+                checked: !panel.grid
+                onClicked: panel.grid = false
+            }
             MogaButton { text: "Text"; onClicked: panel.controller.addTitle() }
             MogaButton { text: "Solid"; onClicked: panel.controller.addSolid() }
             MogaButton { text: "Import"; onClicked: panel.importRequested() }
@@ -68,21 +275,149 @@ PanelFrame {
         onAccepted: panel.editingDone()
     }
 
-    // Behind the list: the menu of the panel itself.
+    // List column titles, the way the Mac list has them; a click sorts, a second one reverses.
+    Row {
+        id: columns
+        visible: !panel.grid && panel.controller.media.length > 0
+        x: 8
+        y: header.height + search.height + 4
+        width: parent.width - 16
+        height: visible ? 20 : 0
+        component Title: Text {
+            id: title
+            required property string key
+            property alias label: title.text
+            height: 20
+            verticalAlignment: Text.AlignVCenter
+            color: panel.sortKey === key ? Theme.accent : Theme.faint
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    if (panel.sortKey !== title.key) {
+                        panel.sortKey = title.key
+                        panel.ascending = true
+                    } else if (panel.ascending) {
+                        panel.ascending = false
+                    } else {
+                        panel.sortKey = ""
+                    }
+                }
+            }
+        }
+        Title { key: "name"; label: "Name" + (panel.sortKey === "name" ? (panel.ascending ? " ▲" : " ▼") : "")
+                width: parent.width - (panel.showDuration ? 56 : 0) - (panel.showSize ? 84 : 0) - (panel.showFps ? 44 : 0) }
+        Title { key: "duration"; visible: panel.showDuration; width: 56; horizontalAlignment: Text.AlignRight
+                label: "Duration" + (panel.sortKey === "duration" ? (panel.ascending ? " ▲" : " ▼") : "") }
+        Title { key: "size"; visible: panel.showSize; width: 84; horizontalAlignment: Text.AlignRight
+                label: "Size" + (panel.sortKey === "size" ? (panel.ascending ? " ▲" : " ▼") : "") }
+        Title { key: "fps"; visible: panel.showFps; width: 44; horizontalAlignment: Text.AlignRight
+                label: "FPS" + (panel.sortKey === "fps" ? (panel.ascending ? " ▲" : " ▼") : "") }
+    }
+
+    // Behind the lists: the menu of the panel itself.
     MouseArea {
-        anchors.fill: list
-        acceptedButtons: Qt.RightButton
-        onClicked: panelMenu.popup()
+        anchors.fill: parent
+        anchors.topMargin: header.height + search.height + 6
+        acceptedButtons: Qt.RightButton | Qt.LeftButton
+        onPressed: mouse => {
+            if (mouse.button === Qt.RightButton)
+                panelMenu.popup()
+            else
+                panel.picked = ({})
+        }
     }
     MogaMenu {
         id: panelMenu
         MogaMenuItem { text: "Add Text"; onTriggered: panel.controller.addTitle() }
         MogaMenuItem { text: "Add Solid"; onTriggered: panel.controller.addSolid() }
         MogaMenuItem { text: "Import Media…"; keys: "Ctrl+I"; onTriggered: panel.importRequested() }
+        MogaSeparator {}
+        MogaMenuItem { text: "View as Thumbnails"; checkable: true; checked: panel.grid; onTriggered: panel.grid = true }
+        MogaMenuItem { text: "View as List"; checkable: true; checked: !panel.grid; onTriggered: panel.grid = false }
+    }
+    MogaMenu {
+        id: itemMenu
+        MogaMenuItem {
+            text: "Open in Source Monitor"
+            enabled: panel.menuAsset && !panel.menuAsset.offline
+            onTriggered: panel.previewRequested(panel.menuAsset.id)
+        }
+        MogaMenuItem {
+            text: "Add to Timeline"
+            enabled: panel.menuAsset && !panel.menuAsset.offline
+            onTriggered: panel.controller.addAssetToTimeline(panel.menuAsset.id, panel.controller.playhead)
+        }
+        MogaMenuItem {
+            text: "Make Proxy"
+            enabled: panel.menuAsset && panel.menuAsset.kind === "video" && !panel.menuAsset.offline
+                     && !panel.controller.proxiesBusy
+                     && panel.targets().some(id => !panel.controller.hasProxy(id))
+            onTriggered: panel.controller.makeProxies(panel.targets())
+        }
+        MogaMenuItem {
+            text: "Reload from Disk"
+            enabled: panel.menuAsset
+            onTriggered: panel.controller.reloadAssets(panel.targets())
+        }
+        MogaMenuItem {
+            text: "Match Sequence to Clip"
+            enabled: panel.menuAsset && panel.menuAsset.width > 0 && panel.pickedCount <= 1
+            onTriggered: panel.controller.matchSequenceTo(panel.menuAsset.id)
+        }
+        MogaSeparator {}
+        MogaMenuItem {
+            text: "Locate…"
+            enabled: panel.menuAsset && panel.pickedCount <= 1
+            onTriggered: locateFile.open()
+        }
+        MogaMenuItem {
+            text: "Show in Explorer"
+            enabled: panel.menuAsset && !panel.menuAsset.offline && panel.pickedCount <= 1
+            onTriggered: panel.controller.revealAsset(panel.menuAsset.id)
+        }
+        MogaSeparator {}
+        MogaMenuItem {
+            text: panel.pickedCount > 1 ? "Delete (" + panel.pickedCount + " Items)" : "Delete"
+            onTriggered: panel.removeTargets()
+        }
+    }
+    FileDialog {
+        id: locateFile
+        title: "Locate Media"
+        onAccepted: if (panel.menuAsset) panel.controller.relinkAsset(panel.menuAsset.id, selectedFile)
+    }
+    Dialog {
+        id: confirmDelete
+        property var ids: []
+        readonly property int uses: panel.controller.clipsUsing(ids)
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: "Delete Media"
+        footer: DialogFooter { target: confirmDelete; acceptText: "Delete" }
+        contentItem: Item {
+            implicitWidth: 300
+            implicitHeight: note.implicitHeight
+            Text {
+                id: note
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Theme.text
+                font.pixelSize: 12
+                text: (confirmDelete.ids.length > 1 ? confirmDelete.ids.length + " files are" : "This file is") + " used by "
+                    + confirmDelete.uses + (confirmDelete.uses === 1 ? " clip" : " clips")
+                    + ". Deleting removes those clips too. You can undo it."
+            }
+        }
+        onAccepted: {
+            const controller = panel.controller, ids = confirmDelete.ids
+            Qt.callLater(() => controller.removeAssets(ids))
+        }
     }
 
     Column {
-        anchors.centerIn: list
+        anchors.centerIn: parent
         width: parent.width - 32
         spacing: 8
         visible: panel.controller.media.length === 0
@@ -117,57 +452,110 @@ PanelFrame {
         }
     }
 
-    ListView {
-        id: list
+    // Thumbnails: tiles of at least 88 points, 16:9 pictures.
+    GridView {
+        id: tiles
+        visible: panel.grid
         anchors.fill: parent
         anchors.topMargin: header.height + search.height + 6
-        model: panel.shown
+        anchors.leftMargin: 8
+        anchors.rightMargin: 4
+        readonly property int perRow: Math.max(1, Math.floor(width / 96))
+        cellWidth: Math.floor(width / perRow)
+        cellHeight: Math.round((cellWidth - 8) * 9 / 16) + 36
+        model: panel.grid ? panel.shown : []
         boundsBehavior: Flickable.StopAtBounds
-        interactive: false
         clip: true
         ScrollBar.vertical: ScrollBar {}
-        WheelHandler {
-            onWheel: event => list.contentY = Math.max(0, Math.min(Math.max(0, list.contentHeight - list.height),
-                                                                    list.contentY - event.angleDelta.y / 3))
+        delegate: Item {
+            id: tile
+            required property var modelData
+            required property int index
+            width: tiles.cellWidth
+            height: tiles.cellHeight
+            Rectangle {
+                x: 2
+                y: 2
+                width: parent.width - 4
+                height: parent.height - 4
+                radius: 8
+                color: panel.picked[tile.modelData.id] ? Theme.tabSelected : "transparent"
+                border.color: panel.picked[tile.modelData.id] ? Theme.accent : "transparent"
+            }
+            Thumb {
+                id: picture
+                x: 4
+                y: 4
+                width: parent.width - 8
+                height: Math.round(width * 9 / 16)
+                asset: tile.modelData
+                Rectangle {
+                    visible: tile.modelData.kind !== "image" && !tile.modelData.offline
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 3
+                    width: stamp.implicitWidth + 8
+                    height: 14
+                    radius: 3
+                    color: "#B0000000"
+                    Text {
+                        id: stamp
+                        anchors.centerIn: parent
+                        text: panel.clock(tile.modelData.duration)
+                        color: Theme.text
+                        font.pixelSize: 9
+                    }
+                }
+            }
+            Text {
+                x: 6
+                y: picture.y + picture.height + 3
+                width: parent.width - 12
+                text: tile.modelData.name
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+                horizontalAlignment: Text.AlignHCenter
+                color: tile.modelData.offline ? Theme.error : Theme.text
+                font.pixelSize: 11
+            }
+            ItemArea {
+                objectName: "media_" + tile.index
+                asset: tile.modelData
+                index: tile.index
+            }
         }
+    }
 
+    ListView {
+        id: list
+        visible: !panel.grid
+        anchors.fill: parent
+        anchors.topMargin: header.height + search.height + 6 + columns.height
+        model: panel.grid ? [] : panel.shown
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        ScrollBar.vertical: ScrollBar {}
         delegate: Rectangle {
             id: item
             required property var modelData
             required property int index
+            readonly property real thumbWidth: Math.max(64, Math.min(104, list.width * 0.2))
             width: ListView.view.width
-            height: 44
-            color: area.containsMouse ? Theme.raised : index % 2 ? Theme.panel : Theme.lane
-
-            Rectangle {
+            height: Math.round(thumbWidth * 9 / 16) + 12
+            color: panel.picked[modelData.id] ? Theme.tabSelected
+                 : area.containsMouse ? Theme.raised : index % 2 ? Theme.panel : Theme.lane
+            Thumb {
+                id: picture
                 x: 8
                 anchors.verticalCenter: parent.verticalCenter
-                width: 46
-                height: 28
-                radius: 6
-                color: item.modelData.offline ? Theme.offline
-                     : item.modelData.kind === "audio" ? Theme.clipAudio : Theme.clipVideo
-                Text {
-                    anchors.centerIn: parent
-                    text: ({ video: "VID", audio: "AUD", image: "IMG", model3D: "3D" })[item.modelData.kind] ?? "?"
-                    color: Theme.text
-                    font.pixelSize: 9
-                    font.bold: true
-                }
-                Image {
-                    anchors.fill: parent
-                    fillMode: Image.PreserveAspectCrop
-                    clip: true
-                    asynchronous: true
-                    sourceSize: Qt.size(92, 56)
-                    source: !item.modelData.offline && ["video", "image"].includes(item.modelData.kind)
-                            ? "image://thumb/" + item.modelData.kind + "/" + item.modelData.duration
-                              + "/" + Qt.btoa(encodeURIComponent(item.modelData.url.toString())).replace(/\//g, "_") : ""
-                }
+                width: item.thumbWidth
+                height: Math.round(width * 9 / 16)
+                asset: item.modelData
             }
             Column {
-                x: 62
-                width: parent.width - x - 8
+                x: picture.x + picture.width + 8
+                width: parent.width - x - 8 - (panel.showDuration ? 56 : 0) - (panel.showSize ? 84 : 0)
+                       - (panel.showFps ? 44 : 0)
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 2
                 Text {
@@ -180,68 +568,34 @@ PanelFrame {
                 }
                 Text {
                     width: parent.width
-                    text: item.modelData.offline ? "Missing file" : item.modelData.detail
+                    text: item.modelData.offline ? "Missing file"
+                          : panel.showDuration ? item.modelData.kind : item.modelData.detail
                     elide: Text.ElideRight
                     color: item.modelData.offline ? Theme.error : Theme.faint
                     font.pixelSize: 10
                 }
             }
-            MouseArea {
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                component Cell: Text {
+                    horizontalAlignment: Text.AlignRight
+                    color: Theme.dim
+                    font.pixelSize: 11
+                }
+                Cell { visible: panel.showDuration; width: 56
+                       text: item.modelData.kind === "image" ? "—" : panel.clock(item.modelData.duration) }
+                Cell { visible: panel.showSize; width: 84
+                       text: item.modelData.width > 0 ? item.modelData.width + "×" + item.modelData.height : "—" }
+                Cell { visible: panel.showFps; width: 44
+                       text: item.modelData.fps > 0 ? Number(item.modelData.fps).toFixed(item.modelData.fps % 1 ? 2 : 0) : "—" }
+            }
+            ItemArea {
                 id: area
                 objectName: "media_" + item.index
-                anchors.fill: parent
-                hoverEnabled: true
-                preventStealing: true
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                property point origin
-                property bool dragging: false
-                onPressed: mouse => {
-                    origin = Qt.point(mouse.x, mouse.y)
-                    dragging = false
-                    if (mouse.button === Qt.RightButton)
-                        menu.popup()
-                }
-                onPositionChanged: mouse => {
-                    if (!(pressedButtons & Qt.LeftButton))
-                        return
-                    if (!dragging && Math.abs(mouse.x - origin.x) + Math.abs(mouse.y - origin.y) > 8)
-                        dragging = true
-                    if (dragging)
-                        panel.assetDragged(item.modelData.id, item.modelData.name, mapToItem(null, mouse.x, mouse.y))
-                }
-                onReleased: {
-                    if (dragging)
-                        panel.assetDropped()
-                    dragging = false
-                }
-                onClicked: mouse => {
-                    if (mouse.button === Qt.LeftButton && !item.modelData.offline)
-                        panel.previewRequested(item.modelData.id)
-                }
-                onDoubleClicked: mouse => {
-                    if (mouse.button === Qt.LeftButton)
-                        panel.controller.addAssetToTimeline(item.modelData.id, panel.controller.playhead)
-                }
-            }
-            MogaMenu {
-                id: menu
-                MogaMenuItem {
-                    text: "Open in Source Monitor"
-                    enabled: !item.modelData.offline
-                    onTriggered: panel.previewRequested(item.modelData.id)
-                }
-                MogaMenuItem {
-                    text: "Add to Timeline"
-                    onTriggered: panel.controller.addAssetToTimeline(item.modelData.id, panel.controller.playhead)
-                }
-                MogaSeparator {}
-                MogaMenuItem {
-                    text: "Delete (and its clips)"
-                    onTriggered: {
-                        const controller = panel.controller, id = item.modelData.id
-                        Qt.callLater(() => controller.removeAsset(id))
-                    }
-                }
+                asset: item.modelData
+                index: item.index
             }
         }
     }

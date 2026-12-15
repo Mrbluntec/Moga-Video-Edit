@@ -771,6 +771,208 @@ PanelFrame {
                     }
                 }
 
+                // MOGA: parenting (ParentChain): the layer inherits its parent's position, scale and
+                // rotation. The parents offered sit on lower video tracks, like on the Mac.
+                Section {
+                    id: parentSection
+                    title: "Parent"
+                    visible: panel.clip.visual === true && panel.clip.kind !== "audio"
+                    readonly property var picked: {
+                        const rows = panel.controller.rows
+                        for (let i = 0; i < rows.length; ++i)
+                            for (const c of rows[i].clips)
+                                if (c.id === panel.clip.id)
+                                    return c
+                        return {}
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Parent" }
+                        MogaCombo {
+                            objectName: "parentPicker"
+                            x: 84
+                            width: Math.max(0, parent.width - x)
+                            readonly property var candidates: [{id: "", name: "None"}]
+                                .concat(parentSection.picked.parentCandidates ?? [])
+                            model: candidates.map(item => item.name)
+                            currentIndex: {
+                                const id = parentSection.picked.parentId ?? ""
+                                return Math.max(0, candidates.findIndex(item => item.id === id))
+                            }
+                            onActivated: index => panel.controller.setParent(panel.clip.id, candidates[index].id)
+                        }
+                    }
+                }
+
+                // MOGA: motion blur (MotionBlur.swift): the layer's switch and the sequence's shutter.
+                Section {
+                    id: blurSection
+                    title: "Motion Blur"
+                    visible: panel.clip.canMotionBlur === true
+                    readonly property var shutter: panel.controller.composition.motionBlur ?? {}
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Layer" }
+                        MogaButton {
+                            objectName: "toggle_motionBlur"
+                            x: 84
+                            text: panel.clip.motionBlur ? "On" : "Off"
+                            accented: panel.clip.motionBlur === true
+                            onClicked: panel.controller.setClipMotionBlur(panel.clip.id, !panel.clip.motionBlur)
+                        }
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Master" }
+                        MogaButton {
+                            objectName: "toggle_motionBlurMaster"
+                            x: 84
+                            text: (blurSection.shutter.enabled ?? true) ? "Sequence on" : "Sequence off"
+                            accented: blurSection.shutter.enabled ?? true
+                            onClicked: panel.controller.setSequenceMotionBlur("enabled", !(blurSection.shutter.enabled ?? true))
+                        }
+                    }
+                    Repeater {
+                        model: [
+                            {label: "Shutter Angle", key: "shutterAngle", def: 180, from: 0, to: 720, step: 1, suffix: "°"},
+                            {label: "Shutter Phase", key: "shutterPhase", def: -90, from: -360, to: 360, step: 1, suffix: "°"},
+                            {label: "Samples", key: "samples", def: 16, from: 2, to: 64, step: 0.2, suffix: ""}
+                        ]
+                        delegate: Item {
+                            id: shutterRow
+                            required property var modelData
+                            width: parent.width
+                            height: 28
+                            Label { text: shutterRow.modelData.label }
+                            ScrubValue {
+                                objectName: "scrub_" + shutterRow.modelData.key
+                                x: 84
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - x
+                                value: blurSection.shutter[shutterRow.modelData.key] ?? shutterRow.modelData.def
+                                step: shutterRow.modelData.step
+                                from: shutterRow.modelData.from
+                                to: shutterRow.modelData.to
+                                decimals: 0
+                                suffix: shutterRow.modelData.suffix
+                                onStarted: panel.controller.beginEdit("Motion Blur Settings")
+                                onMoved: next => panel.controller.setSequenceMotionBlur(shutterRow.modelData.key, next)
+                                onFinished: panel.controller.endEdit()
+                            }
+                        }
+                    }
+                }
+
+                // MOGA: vector masks (VectorMask.swift): Bézier paths that cut the layer's picture.
+                Section {
+                    id: maskSection
+                    title: "Masks"
+                    visible: panel.clip.visual === true && panel.clip.kind !== "audio"
+                    Row {
+                        spacing: 4
+                        Repeater {
+                            model: [{shape: "rectangle", label: "▭ Rectangle"}, {shape: "ellipse", label: "◯ Ellipse"},
+                                    {shape: "star", label: "★ Star"}, {shape: "polygon", label: "⬡ Polygon"}]
+                            delegate: MogaButton {
+                                required property var modelData
+                                objectName: "addMask_" + modelData.shape
+                                text: modelData.label
+                                onClicked: panel.controller.addVectorMask(modelData.shape)
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: panel.clip.vectorMasks ?? []
+                        delegate: Column {
+                            id: maskItem
+                            required property var modelData
+                            required property int index
+                            width: parent.width
+                            spacing: 2
+                            Item {
+                                width: parent.width
+                                height: 26
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Mask " + (maskItem.index + 1) + " · " + (maskItem.modelData.shape ?? "")
+                                    color: Theme.text
+                                    font.bold: true
+                                    font.pixelSize: 12
+                                }
+                                MogaButton {
+                                    anchors.right: parent.right
+                                    objectName: "deleteMask_" + maskItem.index
+                                    text: "Delete"
+                                    onClicked: panel.controller.removeVectorMask(maskItem.index)
+                                }
+                            }
+                            Item {
+                                width: parent.width
+                                height: 28
+                                Label { text: "Mode" }
+                                MogaCombo {
+                                    x: 84
+                                    width: Math.max(0, parent.width - x)
+                                    readonly property var modes: ["add", "subtract", "intersect", "difference"]
+                                    model: ["Add", "Subtract", "Intersect", "Difference"]
+                                    currentIndex: Math.max(0, modes.indexOf(maskItem.modelData.mode ?? "add"))
+                                    onActivated: i => panel.controller.setVectorMask(maskItem.index, "mode", modes[i])
+                                }
+                            }
+                            Item {
+                                width: parent.width
+                                height: 28
+                                Label { text: "Inverted" }
+                                MogaButton {
+                                    x: 84
+                                    text: maskItem.modelData.inverted ? "On" : "Off"
+                                    accented: maskItem.modelData.inverted === true
+                                    onClicked: panel.controller.setVectorMask(maskItem.index, "inverted",
+                                                                              !maskItem.modelData.inverted)
+                                }
+                            }
+                            Repeater {
+                                model: [
+                                    {label: "Feather", key: "feather", def: 0, from: 0, to: 1000, step: 0.5, factor: 1, suffix: " pt"},
+                                    {label: "Expansion", key: "expansion", def: 0, from: -500, to: 500, step: 0.5, factor: 1, suffix: " pt"},
+                                    {label: "Opacity", key: "opacity", def: 1, from: 0, to: 1, step: 0.005, factor: 100, suffix: " %"},
+                                    {label: "Center X", key: "x", def: 0.5, from: -1, to: 2, step: 0.002, factor: 100, suffix: " %"},
+                                    {label: "Center Y", key: "y", def: 0.5, from: -1, to: 2, step: 0.002, factor: 100, suffix: " %"},
+                                    {label: "Width", key: "width", def: 0.5, from: 0.01, to: 4, step: 0.002, factor: 100, suffix: " %"},
+                                    {label: "Height", key: "height", def: 0.5, from: 0.01, to: 4, step: 0.002, factor: 100, suffix: " %"}
+                                ]
+                                delegate: Item {
+                                    id: maskRow
+                                    required property var modelData
+                                    width: parent.width
+                                    height: 28
+                                    Label { text: maskRow.modelData.label }
+                                    ScrubValue {
+                                        objectName: "scrub_mask" + maskItem.index + "_" + maskRow.modelData.key
+                                        x: 84
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width - x
+                                        value: maskItem.modelData[maskRow.modelData.key] ?? maskRow.modelData.def
+                                        step: maskRow.modelData.step
+                                        from: maskRow.modelData.from
+                                        to: maskRow.modelData.to
+                                        factor: maskRow.modelData.factor
+                                        decimals: maskRow.modelData.factor === 100 ? 0 : 1
+                                        suffix: maskRow.modelData.suffix
+                                        onStarted: panel.controller.beginEdit("Edit Mask")
+                                        onMoved: next => panel.controller.setVectorMask(maskItem.index,
+                                                                                         maskRow.modelData.key, next)
+                                        onFinished: panel.controller.endEdit()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Section {
                     title: "Effects"
                     visible: panel.clip.visual === true

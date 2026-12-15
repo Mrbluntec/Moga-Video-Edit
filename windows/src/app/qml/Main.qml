@@ -74,6 +74,23 @@ ApplicationWindow {
         for (const id of ids)
             controller.removeMarker(id)
     }
+    function goHome() {
+        if (controller.playing) controller.shuttle(0)
+        showHome = true
+    }
+    function closeOthers() {
+        const flags = controller.tabDirty
+        let unsavedOthers = 0
+        for (let i = 0; i < flags.length; ++i)
+            if (i !== controller.activeTab && flags[i])
+                ++unsavedOthers
+        if (unsavedOthers > 0) {
+            closeOthersDialog.count = unsavedOthers
+            closeOthersDialog.open()
+        } else {
+            controller.closeOtherTabs()
+        }
+    }
     function openExport() {
         if (controller.composition.duration > 0 && !controller.exporting)
             exportDialog.open()
@@ -311,7 +328,7 @@ ApplicationWindow {
         anchors.centerIn: parent
         modal: true
         title: "Rename Composition"
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        footer: DialogFooter { target: renameDialog; acceptText: "OK" }
         contentItem: TextField {
             id: renameField
             implicitWidth: 260
@@ -325,17 +342,35 @@ ApplicationWindow {
         onClosed: window.focusBack()
     }
 
+    AboutDialog { id: aboutDialog; onClosed: window.focusBack() }
+    SettingsDialog { id: settingsDialog; controller: window.controller; onClosed: window.focusBack() }
+    ShortcutsDialog { id: shortcutsDialog; onClosed: window.focusBack() }
     Dialog {
-        id: aboutDialog
+        id: closeOthersDialog
+        objectName: "closeOthersDialog"
+        property int count: 0
+        width: 420
         anchors.centerIn: parent
         modal: true
-        width: 380
-        title: "About Moga Video Edit"
-        standardButtons: Dialog.Close
+        title: "Close Other Projects"
+        closePolicy: Popup.CloseOnEscape
         contentItem: Text {
             wrapMode: Text.WordWrap
-            text: "Moga Agencia Digital\n\nUses Qt and FFmpeg, both licensed under the LGPL."
+            text: closeOthersDialog.count + (closeOthersDialog.count === 1 ? " other project has" : " other projects have")
+                  + " unsaved changes. Close them and lose those changes?"
             color: Theme.text
+        }
+        footer: Row {
+            spacing: 8
+            padding: 12
+            MogaButton { text: "Cancel"; onClicked: closeOthersDialog.close() }
+            MogaButton {
+                text: "Discard and Close"
+                onClicked: {
+                    closeOthersDialog.close()
+                    window.controller.closeOtherTabs()
+                }
+            }
         }
         onClosed: window.focusBack()
     }
@@ -391,6 +426,9 @@ ApplicationWindow {
                 onTriggered: window.openExport()
             }
             MogaSeparator {}
+            MogaMenuItem { text: "Make Proxies for All Media"; enabled: !window.controller.proxiesBusy; onTriggered: window.controller.makeProxies([]) }
+            MogaSeparator {}
+            MogaMenuItem { text: "Close Other Projects"; enabled: window.controller.tabs.length > 1; onTriggered: window.closeOthers() }
             MogaMenuItem { text: "Close"; keys: "Ctrl+W"; onTriggered: window.close() }
         }
         MogaMenu {
@@ -399,6 +437,8 @@ ApplicationWindow {
             MogaMenuItem { text: "Redo"; keys: "Ctrl+Shift+Z"; enabled: window.controller.canRedo; onTriggered: window.controller.redo() }
             MogaSeparator {}
             MogaMenuItem { text: "Select All"; keys: "Ctrl+A"; onTriggered: window.controller.selectAll() }
+            MogaSeparator {}
+            MogaMenuItem { text: "Settings…"; keys: "Ctrl+,"; onTriggered: settingsDialog.open() }
         }
         MogaMenu {
             id: clipMenu
@@ -411,6 +451,8 @@ ApplicationWindow {
             MogaSeparator {}
             MogaMenuItem { text: "Delete"; keys: "Backspace"; enabled: clipMenu.picked; onTriggered: window.controller.deleteSelection(false) }
             MogaMenuItem { text: "Ripple Delete"; keys: "Shift+Backspace"; enabled: clipMenu.picked; onTriggered: window.controller.deleteSelection(true) }
+            MogaMenuItem { text: "Ripple Trim Previous Edit to Playhead"; keys: "Q"; onTriggered: window.controller.rippleTrim(false) }
+            MogaMenuItem { text: "Ripple Trim Next Edit to Playhead"; keys: "W"; onTriggered: window.controller.rippleTrim(true) }
             MogaSeparator {}
             MogaMenuItem { text: "Add Text"; keys: "Ctrl+T"; onTriggered: window.controller.addTitle() }
             MogaMenuItem { text: "Add Solid"; onTriggered: window.controller.addSolid() }
@@ -441,6 +483,8 @@ ApplicationWindow {
             title: "Mark"
             MogaMenuItem { text: "Set In"; keys: "I"; onTriggered: window.controller.setRangePoint(true) }
             MogaMenuItem { text: "Set Out"; keys: "O"; onTriggered: window.controller.setRangePoint(false) }
+            MogaMenuItem { text: "Clear In"; keys: "Alt+I"; onTriggered: window.controller.clearRangePoint(true) }
+            MogaMenuItem { text: "Clear Out"; keys: "Alt+O"; onTriggered: window.controller.clearRangePoint(false) }
             MogaMenuItem { text: "Clear In and Out"; keys: "Shift+X"; onTriggered: window.controller.clearRange() }
             MogaMenuItem { text: "Add Marker"; keys: "M"; onTriggered: window.controller.addMarker() }
             MogaMenuItem { text: "Clear All Markers"; enabled: window.controller.markers.length > 0; onTriggered: window.clearMarkers() }
@@ -458,15 +502,26 @@ ApplicationWindow {
         }
         MogaMenu {
             title: "Window"
-            MogaMenuItem { text: "Editing"; onTriggered: workspace.applyPreset("editing") }
-            MogaMenuItem { text: "Source && Program"; onTriggered: workspace.applyPreset("review") }
-            MogaMenuItem { text: "Inspection"; onTriggered: workspace.applyPreset("inspect") }
+            MogaMenuItem { text: "Home"; keys: "Ctrl+Shift+H"; onTriggered: window.goHome() }
+            MogaSeparator {}
+            Repeater {
+                model: workspace.workspaces
+                delegate: MogaMenuItem {
+                    required property var modelData
+                    text: modelData.name.replace("&", "&&")
+                    checkable: true
+                    checked: workspace.current === modelData.key
+                    onTriggered: workspace.applyPreset(modelData.key)
+                }
+            }
             MogaSeparator {}
             MogaMenuItem { text: "Media"; checkable: true; checked: window.mediaShown; onTriggered: window.mediaShown = checked }
             MogaMenuItem { text: "Inspector"; checkable: true; checked: window.inspectorShown; onTriggered: window.inspectorShown = checked }
         }
         MogaMenu {
             title: "Help"
+            MogaMenuItem { text: "Keyboard Shortcuts"; onTriggered: shortcutsDialog.open() }
+            MogaSeparator {}
             MogaMenuItem { text: "About Moga Video Edit"; onTriggered: aboutDialog.open() }
         }
     }
@@ -481,10 +536,7 @@ ApplicationWindow {
             x: 8
             anchors.verticalCenter: parent.verticalCenter
             text: "Home"
-            onClicked: {
-                if (window.controller.playing) window.controller.shuttle(0)
-                window.showHome = true
-            }
+            onClicked: window.goHome()
         }
         ProjectTabs {
             id: projectTab
@@ -496,6 +548,7 @@ ApplicationWindow {
             height: 30
             onNewRequested: window.newProject(1920,1080,30)
             onCloseRequested: window.guarded(() => window.controller.closeTab())
+            onCloseOthersRequested: window.closeOthers()
             controller: window.controller
         }
         Text {
@@ -577,8 +630,18 @@ ApplicationWindow {
                     c.precomposeSelection()
                 else
                     used = false
+            } else if (alt) {
+                switch (event.key) {
+                case Qt.Key_I: c.clearRangePoint(true); break
+                case Qt.Key_O: c.clearRangePoint(false); break
+                default: used = false
+                }
             } else if (ctrl) {
                 switch (event.key) {
+                case Qt.Key_H: if (shift) window.goHome(); else used = false; break
+                case Qt.Key_Comma: settingsDialog.open(); break
+                case Qt.Key_Tab: c.activateNextTab(1); break
+                case Qt.Key_Backtab: c.activateNextTab(-1); break
                 case Qt.Key_Z: shift ? c.redo() : c.undo(); break
                 case Qt.Key_Y: c.redo(); break
                 case Qt.Key_S: shift ? saveDialog.open() : window.saveThen(null); break
@@ -618,6 +681,8 @@ ApplicationWindow {
                 case Qt.Key_O: c.setRangePoint(false); break
                 case Qt.Key_X: if (shift) c.clearRange(); else used = false; break
                 case Qt.Key_M: c.addMarker(); break
+                case Qt.Key_Q: c.rippleTrim(false); break
+                case Qt.Key_W: c.rippleTrim(true); break
                 case Qt.Key_Delete:
                 case Qt.Key_Backspace: c.deleteSelection(shift !== 0); break
                 case Qt.Key_Escape:

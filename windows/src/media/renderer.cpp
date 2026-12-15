@@ -5,6 +5,8 @@
 #include "fxstack.h"
 #include "fxcatalog.h"
 #include "blend.h"
+#include "motionblur.h"
+#include "vectormask.h"
 
 #include "timeline.h"
 #include "transitions.h"
@@ -22,6 +24,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QSet>
 #include <QTextLayout>
 
 #include <algorithm>
@@ -513,6 +516,30 @@ struct FrameRenderer::Impl {
     QHash<QByteArray, QImage> titles;
     qint64 stillBytes = 0;
     quint64 frame = 0;
+    const Composition *current = nullptr; // the composition being drawn: parents are looked up here
+
+    // The parents of a clip, nearest first. A clip is never its own ancestor, and a parent that is
+    // gone ends the chain (ParentChain.of).
+    QList<const Clip *> ancestors(const Clip &clip) const
+    {
+        QList<const Clip *> out;
+        if (!current)
+            return out;
+        QSet<QString> seen{clip.id};
+        QString id = clip.raw.value(QLatin1String("layer3D")).toObject().value(QLatin1String("parentID")).toString();
+        while (!id.isEmpty() && !seen.contains(id)) {
+            const Clip *parent = nullptr;
+            for (const Clip &c : current->clips)
+                if (c.id == id)
+                    parent = &c;
+            if (!parent)
+                break;
+            seen.insert(id);
+            out.append(parent);
+            id = parent->raw.value(QLatin1String("layer3D")).toObject().value(QLatin1String("parentID")).toString();
+        }
+        return out;
+    }
 
     // A decoder for `path` not yet used in this frame, preferring the one that reaches `seconds`
     // without seeking: two clips of one file in a transition each keep their own.
@@ -586,6 +613,13 @@ struct FrameRenderer::Impl {
     // Draws a composition at `time` over `target` (the canvas).
     void compose(const Project &project, const Composition &comp, double time, QImage &target, int depth)
     {
+        const Composition *outer = current;
+        current = &comp;
+        struct Restore {
+            const Composition *&slot;
+            const Composition *value;
+            ~Restore() { slot = value; }
+        } restore{current, outer};
         QList<QString> mattes;
         QHash<QString, QImage> matteImages;
         for (const Clip &c : comp.clips) {
@@ -636,6 +670,22 @@ struct FrameRenderer::Impl {
         }
     }
 
+    // The clip's vector masks with the animated numbers (vmask.<i>.feather|expansion|opacity|offsetX|offsetY).
+    static QJsonArray animatedMasks(const Clip &clip, double u)
+    {
+        QJsonArray masks = clip.raw.value(QLatin1String("vectorMasks")).toArray();
+        if (masks.isEmpty() || !clip.raw.value(QLatin1String("anim")).isObject())
+            return masks;
+        for (qsizetype i = 0; i < masks.size(); ++i) {
+            QJsonObject m = masks.at(i).toObject();
+            for (const char *key : {"feather", "expansion", "opacity", "offsetX", "offsetY"})
+                if (const auto v = timeline::animValue(clip, QStringLiteral("vmask.%1.%2").arg(i).arg(QLatin1String(key)), u))
+                    m.insert(QLatin1String(key), *v);
+            masks.replace(i, m);
+        }
+        return masks;
+    }
+
     void drawClip(const Project &project, const Clip &clip, const timeline::Plan &plan, double time,
                   QImage &target, int depth, const QHash<QString, QImage> *mattes = nullptr)
     {
@@ -672,6 +722,7 @@ struct FrameRenderer::Impl {
         if (opacity <= 0.0005)
             return;
 
+        const Composition *comp = current;
         const QSize canvas = target.size();
         const timeline::Framing f = timeline::framing(clip, u);
         QImage source;
@@ -727,9 +778,6 @@ struct FrameRenderer::Impl {
                 const Composition inner = project.view(sub->id);
                 compose(project, inner, time - clip.start + clip.sourceStart, source, depth + 1);
             } else {
-                // Vector masks are not drawn yet; a full-frame block would hide what is below.
-                if (!clip.raw.value(QLatin1String("vectorMasks")).toArray().isEmpty())
-                    return;
                 // A vector shape is drawn in place of the plain colour: its fill is that colour,
                 // and masks, effects and blends compose over it like over any image.
                 if (clip.raw.value(QLatin1String("shape")).isObject()) {
@@ -766,24 +814,84 @@ struct FrameRenderer::Impl {
             clipfx::adjustPixels(source,clip.raw);
         }
 
-        QTransform transform;
-        const double px = canvas.width() * (0.5 + f.anchorX), py = canvas.height() * (0.5 + f.anchorY);
-        transform.translate(px + f.x * canvas.width(), py + f.y * canvas.height());
-        transform.rotate(f.rotation);
-        transform.scale(f.scale, f.scale);
-        transform.translate(-px, -py);
-        if (slideAt >= 0)
-            transform *= QTransform::fromTranslate((1 - slideAt) * canvas.width(), 0);
+        // Vector masks cut the clip's own picture, before the transform (they travel with it).
+        if (const QJsonArray masks = animatedMasks(clip, u); !masks.isEmpty()) {
+            QImage own(canvas, QImage::Format_ARGB32_Premultiplied);
+            own.fill(Qt::transparent);
+            {
+                QPainter painter(&own);
+                painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                if (solid.isValid())
+                    painter.fillRect(rect, solid);
+                else
+                    painter.drawImage(rect, source);
+            }
+            vmask::apply(own, masks);
+            source = own;
+            rect = QRectF(QPointF(0, 0), QSizeF(canvas));
+            solid = QColor();
+        }
 
-        const auto paint = [&](QPainter &painter) {
+        // The layer's place at time `tt`: the parents' transforms first (Transform3D.worldMatrix,
+        // flat), then its own, all around the centre of the frame.
+        const QList<const Clip *> parents = ancestors(clip);
+        const auto localStep = [&canvas](QTransform &t, const timeline::Framing &g) {
+            t.translate((g.x + g.anchorX) * canvas.width(), (g.y + g.anchorY) * canvas.height());
+            t.rotate(g.rotation);
+            t.scale(g.scale, g.scale);
+            t.translate(-g.anchorX * canvas.width(), -g.anchorY * canvas.height());
+        };
+        const auto placeAt = [&](double tt) {
+            QTransform t;
+            t.translate(canvas.width() / 2.0, canvas.height() / 2.0);
+            for (qsizetype i = parents.size() - 1; i >= 0; --i)
+                localStep(t, timeline::framing(*parents.at(i), tt - parents.at(i)->start));
+            localStep(t, timeline::framing(clip, std::clamp(tt, clip.start, clip.end()) - clip.start));
+            t.translate(-canvas.width() / 2.0, -canvas.height() / 2.0);
+            if (slideAt >= 0)
+                t *= QTransform::fromTranslate((1 - slideAt) * canvas.width(), 0);
+            return t;
+        };
+        const QTransform transform = placeAt(held);
+        const bool rotated = f.rotation != 0 || !parents.isEmpty();
+
+        // Motion blur: the shutter's samples of the layer's movement.
+        std::vector<QTransform> shutter;
+        if (comp && clip.raw.value(QLatin1String("motionBlur")).toBool() && mblur::canBlur(clip.kind)) {
+            const auto settings = mblur::parse(comp->raw.value(QLatin1String("motionBlur")).toObject(),
+                                               comp->raw.value(QLatin1String("motionBlur")).isObject());
+            if (settings && comp->fps > 0) {
+                std::vector<QTransform> all;
+                for (const double tt : mblur::times(*settings, time, comp->fps, settings->samples))
+                    all.push_back(placeAt(tt));
+                const bool still = std::all_of(all.begin(), all.end(), [&](const QTransform &t) { return t == all.front(); });
+                if (!still) {
+                    // One sample every 2 px of travel is enough: the corners' path, summed over the shutter.
+                    const QPointF corners[] = {{0, 0}, {double(canvas.width()), 0}, {0, double(canvas.height())},
+                                               {double(canvas.width()), double(canvas.height())}};
+                    double travel = 0;
+                    for (const QPointF &c : corners) {
+                        const QPointF a = all.front().map(c), b = all[all.size() / 2].map(c), z = all.back().map(c);
+                        travel = std::max(travel, std::hypot(b.x() - a.x(), b.y() - a.y())
+                                                      + std::hypot(z.x() - b.x(), z.y() - b.y()));
+                    }
+                    const int n = std::min(settings->samples, std::max(2, int(std::ceil(std::min(travel, 1000.0) / 2)) + 1));
+                    for (const double tt : mblur::times(*settings, time, comp->fps, n))
+                        shutter.push_back(placeAt(tt));
+                }
+            }
+        }
+
+        const auto paintWith = [&](QPainter &painter, const QTransform &place) {
             painter.setRenderHint(QPainter::SmoothPixmapTransform);
-            painter.setRenderHint(QPainter::Antialiasing, f.rotation != 0);
-            painter.setTransform(transform);
+            painter.setRenderHint(QPainter::Antialiasing, rotated);
+            painter.setTransform(place);
             if (solid.isValid())
                 painter.fillRect(rect, solid);
             else
                 painter.drawImage(rect, source);
         };
+        const auto paint = [&](QPainter &painter) { paintWith(painter, transform); };
         const QString blendKey = clip.raw.value(QLatin1String("blend")).toString();
         const auto customMode = blend::modeFor(blendKey);
         const QPainter::CompositionMode mode = blendMode(blendKey);
@@ -798,7 +906,7 @@ struct FrameRenderer::Impl {
         const bool effects = !clip.raw.value("fx").toArray().isEmpty() || clip.raw.value("stylize").isObject();
         const bool finish = clipfx::enabled(clip.raw,"mask") || clipfx::enabled(clip.raw,"dropShadow");
         if (!effects && !finish && wipeAt < 0 && white <= 0 && !extraTransition
-            && customMode == blend::Mode::Native && !mate) {
+            && customMode == blend::Mode::Native && !mate && shutter.empty()) {
             QPainter painter(&target);
             painter.setOpacity(opacity);
             painter.setCompositionMode(mode);
@@ -807,9 +915,33 @@ struct FrameRenderer::Impl {
         }
         QImage layer(canvas, QImage::Format_ARGB32_Premultiplied);
         layer.fill(Qt::transparent);
-        {
+        if (shutter.empty()) {
             QPainter painter(&layer);
             paint(painter);
+        } else {
+            // The mean of the samples, summed in integers so dim edges do not round away.
+            const int w = canvas.width(), h = canvas.height(), n = int(shutter.size());
+            std::vector<quint32> sum(size_t(w) * h * 4, 0);
+            QImage sample(canvas, QImage::Format_ARGB32_Premultiplied);
+            for (const QTransform &place : shutter) {
+                sample.fill(Qt::transparent);
+                {
+                    QPainter painter(&sample);
+                    paintWith(painter, place);
+                }
+                for (int y = 0; y < h; ++y) {
+                    const uchar *row = sample.constScanLine(y);
+                    quint32 *acc = sum.data() + size_t(y) * w * 4;
+                    for (int i = 0; i < w * 4; ++i)
+                        acc[i] += row[i];
+                }
+            }
+            for (int y = 0; y < h; ++y) {
+                uchar *row = layer.scanLine(y);
+                const quint32 *acc = sum.data() + size_t(y) * w * 4;
+                for (int i = 0; i < w * 4; ++i)
+                    row[i] = uchar((acc[i] + n / 2) / n);
+            }
         }
         if (effects) fx::render(layer,clip,u,time);
         if (finish) finishLayer(layer,clip.raw);
@@ -891,15 +1023,17 @@ QStringList unsupportedFeatures(const Project &project)
         for (const Clip &c : clips) {
             const QJsonObject &o = c.raw;
             const auto has = [&o](const char *key) { return o.value(QLatin1String(key)).isObject(); };
-            const auto hasList = [&o](const char *key) { return !o.value(QLatin1String(key)).toArray().isEmpty(); };
             if (c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
                 add(QStringLiteral("3D cameras and lights"));
             if (c.kind == QLatin1String("model3D"))
                 add(QStringLiteral("3D models"));
-            if (hasList("vectorMasks"))
-                add(QStringLiteral("Masks"));
-            if (has("layer3D"))
-                add(QStringLiteral("3D layers and parenting"));
+            for (const QJsonValue &m : o.value(QLatin1String("vectorMasks")).toArray())
+                if (vmask::hasUndrawn(m.toObject()))
+                    add(QStringLiteral("Mask strokes and paint styles"));
+            if (const QJsonObject l3d = o.value(QLatin1String("layer3D")).toObject();
+                l3d.value("is3D").toBool() && (l3d.value("posZ").toDouble() != 0 || l3d.value("rotX").toDouble() != 0
+                                                || l3d.value("rotY").toDouble() != 0))
+                add(QStringLiteral("3D layers"));
             if (isOn(o.value(QLatin1String("voiceIsolation"))))
                 add(QStringLiteral("Voice isolation"));
             for (const auto &item:o.value("fx").toArray()) {
@@ -909,8 +1043,6 @@ QStringList unsupportedFeatures(const Project &project)
             }
             if (has("track"))
                 add(QStringLiteral("Motion tracking"));
-            if (o.value(QLatin1String("motionBlur")).toBool())
-                add(QStringLiteral("Motion blur"));
             if (!looks::available(o.value("grade").toObject().value("look").toString()))
                 add(QStringLiteral("Color looks (LUT)"));
             const QString blend = o.value(QLatin1String("blend")).toString();
@@ -931,7 +1063,7 @@ QStringList unsupportedFeatures(const Project &project)
                                               QStringLiteral("saturation"), QStringLiteral("color.temp"), QStringLiteral("color.tint")};
             const auto fxTracks=fx::tracks(o);
             for (const QString &key : tracks.keys())
-                if (!animated.contains(key) && !fxTracks.contains(key) && !key.startsWith("stylize."))
+                if (!animated.contains(key) && !fxTracks.contains(key) && !key.startsWith("stylize.") && !key.startsWith("vmask."))
                     add(QStringLiteral("Keyframes on %1").arg(key.startsWith(QLatin1String("fx.")) ? QStringLiteral("effects") : key));
             if (c.kind == QLatin1String("audio") && (std::abs(c.speed - 1) > 1e-6 || o.value(QLatin1String("ramp")).isObject()))
                 add(QStringLiteral("Pitch correction on retimed audio (pitch follows speed)"));

@@ -14,6 +14,20 @@ PanelFrame {
     readonly property bool playable: available && ["video", "audio"].includes(asset.kind)
     readonly property bool failed: player.error !== MediaPlayer.NoError
     onVisibleChanged: if (!visible) player.pause()
+    // The range to insert, in milliseconds into the footage; -1 is unset.
+    property real markIn: -1
+    property real markOut: -1
+    readonly property real frameMs: 1000 / Math.max(1, asset && asset.fps > 0 ? asset.fps : 30)
+    onAssetIdChanged: markIn = markOut = -1
+    function stepFrames(n) {
+        player.pause()
+        player.position = Math.max(0, Math.min(player.duration, Math.round(player.position + n * frameMs)))
+    }
+    function stamp(ms) {
+        const s = Math.max(0, ms) / 1000
+        return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(Math.floor(s) % 60).padStart(2, "0")
+            + ":" + String(Math.floor((s % 1) * Math.round(asset && asset.fps > 0 ? asset.fps : 30))).padStart(2, "0")
+    }
 
     Connections {
         target: monitor.controller
@@ -75,6 +89,27 @@ PanelFrame {
                   : monitor.asset.kind === "audio" ? monitor.asset.detail : ""
         }
     }
+    // In and Out on the scrub bar.
+    Rectangle {
+        x: 16
+        width: parent.width - 32
+        height: 5
+        anchors.bottom: scrub.top
+        anchors.bottomMargin: -4
+        radius: 2
+        color: Theme.stroke
+        visible: monitor.playable
+        Rectangle {
+            readonly property real total: Math.max(1, player.duration)
+            x: parent.width * Math.max(0, monitor.markIn) / total
+            width: parent.width * (Math.min(monitor.markOut < 0 ? total : monitor.markOut, total)
+                                   - Math.max(0, monitor.markIn)) / total
+            height: parent.height
+            radius: 2
+            color: "#38BDF8"
+            visible: monitor.markIn >= 0 || monitor.markOut >= 0
+        }
+    }
     Slider {
         id: scrub
         x: 8
@@ -95,6 +130,11 @@ PanelFrame {
         anchors.bottomMargin: 9
         spacing: 6
         MogaButton {
+            text: "‹"
+            enabled: monitor.playable
+            onClicked: monitor.stepFrames(-1)
+        }
+        MogaButton {
             text: player.playbackState === MediaPlayer.PlayingState ? "Pause" : "Play"
             enabled: monitor.playable && !monitor.failed
             onClicked: {
@@ -111,15 +151,47 @@ PanelFrame {
             visible: monitor.width > 250 && monitor.playable
             color: Theme.text
             font.pixelSize: 11
-            text: (player.position / 1000).toFixed(2) + " / " + (player.duration / 1000).toFixed(2) + " s"
+            font.family: Theme.mono
+            text: monitor.stamp(player.position)
         }
         MogaButton {
-            text: "Insert"
+            text: "›"
+            enabled: monitor.playable
+            onClicked: monitor.stepFrames(1)
+        }
+        MogaButton {
+            text: "Mark In"
+            visible: monitor.width > 420
+            enabled: monitor.playable
+            onClicked: {
+                monitor.markIn = player.position
+                if (monitor.markOut >= 0 && monitor.markOut <= monitor.markIn)
+                    monitor.markOut = -1
+            }
+        }
+        MogaButton {
+            text: "Mark Out"
+            visible: monitor.width > 420
+            enabled: monitor.playable && player.position > 0
+            onClicked: {
+                monitor.markOut = player.position
+                if (monitor.markIn >= monitor.markOut)
+                    monitor.markIn = -1
+            }
+        }
+        MogaButton {
+            text: "Clear"
+            visible: monitor.width > 420
+            enabled: monitor.markIn >= 0 || monitor.markOut >= 0
+            onClicked: monitor.markIn = monitor.markOut = -1
+        }
+        MogaButton {
+            text: monitor.markIn >= 0 || monitor.markOut >= 0 ? "Insert Range" : "Insert"
             accented: true
             enabled: monitor.playable || monitor.still
             onClicked: {
                 player.pause()
-                monitor.controller.addAssetToTimeline(monitor.assetId, monitor.controller.playhead)
+                monitor.controller.insertAssetRange(monitor.assetId, monitor.markIn / 1000, monitor.markOut / 1000)
             }
         }
     }

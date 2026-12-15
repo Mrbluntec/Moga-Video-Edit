@@ -43,7 +43,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 | `Engine/MediaStore.swift`, `Exporter.swift`, `LottieExporter.swift`, `FCPXMLExporter.swift` | Alpha en entrada/salida (ProRes 4444/XQ, HEVC Alpha, DNxHR HQX/HQ/SQ, QT Animation RLE, CineForm HD, Ut Video, FFV1 Lossless, WebM/MKV VP9/AV1, GIF, APNG, PNG/OpenEXR seq), códecs pro (`FFmpeg.fullBinary`), proxies `.mov`, Lottie 5.7, Package Project | jarvis-code | smoke-tested en FFmpeg y compilado |
 | `Model/MotionBlur.swift`, `Engine/TimelineCompositor.swift` | **Motion blur estilo AE**: interruptor por capa (`Clip.motionBlur`, columna del timeline e Inspector), maestro `MB` y Shutter Angle/Phase/Samples por composición; MCP `set_transform motion_blur` y `set_sequence motion_blur|shutter_angle|shutter_phase|motion_blur_samples` | jarvis-code | verificado por píxel en exportación y visor (2026-12-06), `4b987fa` en `origin/moga` |
 | `MCP/` (`MCPTools.swift`, `MCPCatalog.swift`, `MCPApp.swift`) + `Magic/` | **95 herramientas MCP** en `:47920` (incluye Pre-compose/Composiciones, capas 3D cámara/luz/null, alineación/distribución, keyframes universales, formatos/códecs export, Safe Margins, Viewport 3D y Pen Tool AE Stroke); Magic con Antigravity (`agy`), Claude, Codex y Local | jarvis-code | servidor vivo verificado |
-| `windows/` | Moga para Windows: `moga_core` + `moga_media` (FFmpeg) + editor Qt Quick | jarvis-code | fases 1-3 y 5 al día (shapes incl.); `ctest` 11/11, arnés 107 OK |
+| `windows/` | Moga para Windows: `moga_core` + `moga_media` (FFmpeg) + editor Qt Quick | jarvis-code | ctest 13/13; MCP 60/104 reales |
 | `scripts/` (`install-app.sh`, `transitions-bank.sh`, `effects-bank.sh`, `selftest.sh`) | Compilación/limpieza `._*`/firma en disco interno/instalación + bancos de comprobación + el arnés de la app | jarvis-code | funcionando en cada build; el arnés (`--selftest`) necesita margen para el solver (abajo) |
 
 ## Decisiones y trampas
@@ -108,44 +108,18 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint Windows · cierre del 15-12-2026 (reanudar aquí)
 
-**Estado:** `windows/` (C++20 · Qt 6.10.3 · FFmpeg) compila y pasa `ctest` **11/11**. Sin push: los commits viven sólo en el repo local; subir a `origin` requiere la orden del Señor.
+**Estado:** `windows/` (C++20 · Qt 6.10.3 · FFmpeg) compila y pasa `ctest` **13/13** con selftest. Sin commit hasta la aprobación de Opus; el commit y el push a `origin/moga` los hace Haiku tras esa aprobación (solo `windows`, `docs/WINDOWS-PARITY.md` y `PROJECT_MAP.md`; nunca `upstream`).
 
-**Enterrados hoy (locales, en orden):** `f1a083c` sesión Mac 14-12 (28 Swift) · `ddca50e` port
-Windows de Codex + relevo (96 archivos) · `944546b` waveforms · `71950bd` rampa con gráfico ·
-`6f06dd9` mattes 4 modos · `b611061` partículas · `b82fd0c` registro. Cada pieza con prueba
-(`EditTest::speedRamp/trackMatte/particles`, `TestMedia::trackMatte/waveform/particleRender`)
-y las capturas del selftest (`selftest/*.png`).
+**Lo nuevo de hoy:** parenting y motion blur (CPU) hechos; máscaras vectoriales Bézier hechas (faltan trazos stroke/trim/dash); proxies, Settings/About/Shortcuts, pestañas con punto, In/Out y 7 workspaces; servidor MCP en 127.0.0.1:47920 con 104 herramientas listadas, 60 reales y 44 «not supported on Windows yet».
 
-**Sesión paralela activa:** otro agente (varios procesos `claude` desde las 00:38) construye
-los paneles Export/Project/SourceMonitor y `relinkAsset` — **su WIP sigue SIN commit**
-(ExportSheet, ProjectPanel, SourceMonitor, selftest.cpp; ver `git status`). Nos rompió el
-build una vez (`probeMedia` a 1 arg; arreglado) y bloquea exes durante sus ciclos: **no tocar
-su turno, compilar y verificar en el taller propio**. Si mañana su WIP ya pasó sus pruebas y
-está verde, puede enterrarlo el relevo con su nota.
+**Talleres:**
+- `C:\Users\migue\moga-win-build-relevo` — el nuestro: `release-test.bat` (build + ctest) y `selftest-bat.bat`. El selftest necesita la ruta con espacios `F:\antigravity\Moga Video Edit\windows\tests\data`.
+- `C:\Users\migue\moga-win-build` — del otro agente; evitarlo.
 
-**Talleres (2, mismo `windows/`):**
-- `C:\Users\migue\moga-win-build` — el de Codex; también lo usa el agente paralelo (colisiones).
-- `C:\Users\migue\moga-win-build-relevo` — **el nuestro**; sin colisiones. Recetas:
-  `release-test.bat` (build + ctest -E app_selftest) y `selftest-bat.bat` en su carpeta.
-  El selftest necesita la ruta con espacios: `F:\antigravity\Moga Video Edit\windows\tests\data`.
-- Binario para el Señor: `C:\Users\migue\MogaVideoEdit-win-UI\moga_video_edit.exe` (al día).
-  Las DLL de FFmpeg van junto a los exes (trampa PATH resuelta).
-
-**Al reanudar:** 1) `git -c core.fileMode=false log --oneline -8` y `git status -s`;
-2) build del taller relevo + `ctest`; 3) chequear si el agente paralelo dejó su WIP verde
-(11/11 + selftest sin warnings de QML) y registrarlo; 4) continuar con el pendiente.
-
-**Pendientes priorizados (paridad 9 fases, doc vivo en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md)):**
-1. **Parenting** (parent chain en el compositor: `layer3D.parentID` ya hace round-trip; falta
-   aplicar transformaciones de padres en `renderer.cpp::drawClip`, columna en timeline).
-2. **Proxies** (0 hits: copias 640px FFmpeg + auto-enganche al abrir, como `Mac PreviewLoad`).
-3. **Máscaras vectoriales** (VMask Bézier con feather; el mate por alfa ya existe y sirve).
-4. **Fase 4 — compositor GPU (QRhi)**: puerta de **motion blur** (muestreo del obturador sobre
-   transform/parent/cámara, como `PROJECT_MAP` Mac) y del **3D** (fase 7; el JSON ya viaja).
-5. MCP (0/87), FFV1 alfa, loudness, SRT, pitch.
-6. Parar el `mcp` del MAC si el Señor pide: hoy el port no tiene servidor.
-
-**Trampas nuevas de hoy:** la URL `image://wave/` parte en **2 campos** (no 3 como thumb);
-mutar `clip.raw` en los tests tras `p.clips << cut` no llega al proyecto (mutar vía `p.clips`);
-la luma del mate se lee de canales premultiplicados (cover × todos los canales, sin
-`qPremultiply` de vuelta); el render de partículas es determinista por `seed`/`rand` idénticos.
+**Pendientes priorizados:**
+1. Reservas de Opus (6) en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md#reservas-de-opus-2026-12-15): timeouts y tope de conexiones MCP, gesto del Inspector, `save_project_as`, caché de SHA1 de proxies, `quint16` en motion blur, `tabDirty()`.
+2. Fase 4: compositor GPU (QRhi/shaders).
+3. Fase 7: 3D.
+4. Fase 8: FFV1, loudness, pitch, SRT.
+5. MCP: 44 herramientas «not supported on Windows yet».
+6. Trazos de máscara (stroke/trim/dash).

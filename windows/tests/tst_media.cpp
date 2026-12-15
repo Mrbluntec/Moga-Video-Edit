@@ -4,6 +4,7 @@
 #include "projectio.h"
 #include "renderer.h"
 #include "thumbnail.h"
+#include "vectormask.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -470,6 +471,173 @@ private slots:
         setMode("luma");
         const QImage lumaCut = renderer.render(p, {}, 0.5, QSize(320, 180), true);
         QVERIFY(lumaCut.pixelColor(160, 90).alpha() > 60 && lumaCut.pixelColor(160, 90).alpha() < 180);
+    }
+
+    // A small solid block (10% of the frame) at the centre of a black canvas.
+    static Project blockProject(double x0, double x1, bool keyed)
+    {
+        Project p = emptyProject();
+        Clip block = solid("block", "V1", 0, 2, rgb(1, 1, 1));
+        block.raw["transform"] = QJsonObject{{"scale", 0.2}, {"x", x0}, {"y", 0.0}};
+        if (keyed)
+            block.raw["anim"] = QJsonObject{{"tracks", QJsonObject{{"x", QJsonObject{{"keys", QJsonArray{
+                QJsonObject{{"t", 0.0}, {"v", x0}, {"ease", "linear"}},
+                QJsonObject{{"t", 2.0}, {"v", x1}, {"ease", "linear"}}}}}}}}};
+        p.clips << block;
+        return p;
+    }
+
+    void parentingMovesChildren()
+    {
+        // The parent (V1) is a block that slides right 0.25 of the frame; the child (V2) is a block
+        // of its own that does not move, yet it follows.
+        Project p = emptyProject();
+        Clip parent = solid("parent", "V1", 0, 2, rgb(0, 0, 0));
+        parent.raw["color"] = QJsonObject{{"r", 0}, {"g", 0}, {"b", 0}, {"a", 0}}; // nothing to see
+        parent.raw["transform"] = QJsonObject{{"scale", 1.0}, {"x", 0.25}, {"y", 0.0}};
+        p.clips << parent;
+        Clip child = solid("child", "V2", 0, 2, rgb(1, 1, 1));
+        child.raw["transform"] = QJsonObject{{"scale", 0.2}, {"x", 0.0}, {"y", 0.0}};
+        p.clips << child;
+        FrameRenderer renderer;
+        QImage before = renderer.render(p, {}, 0.5, QSize(320, 180));
+        QVERIFY(before.pixelColor(160, 90).red() > 200);  // centred
+        QVERIFY(before.pixelColor(240, 90).red() < 30);
+        for (Clip &c : p.clips)
+            if (c.id == "child")
+                c.raw["layer3D"] = QJsonObject{{"is3D", true}, {"parentID", "parent"}};
+        QImage after = renderer.render(p, {}, 0.5, QSize(320, 180));
+        QVERIFY(after.pixelColor(160, 90).red() < 30);    // the block moved with its parent: 0.25 * 320 = 80 px
+        QVERIFY(after.pixelColor(240, 90).red() > 200);
+        // A scaled parent scales the child's offset: parent scale 2 around the centre.
+        for (Clip &c : p.clips) {
+            if (c.id == "parent")
+                c.raw["transform"] = QJsonObject{{"scale", 2.0}, {"x", 0.0}, {"y", 0.0}};
+            if (c.id == "child")
+                c.raw["transform"] = QJsonObject{{"scale", 0.2}, {"x", 0.1}, {"y", 0.0}};
+        }
+        QImage scaled = renderer.render(p, {}, 0.5, QSize(320, 180));
+        QVERIFY(scaled.pixelColor(160 + 64, 90).red() > 200); // 0.1 * 320 * 2 = 64 px, the block is 2x bigger
+        // A loop of parents is cut instead of hanging: both layers just draw.
+        for (Clip &c : p.clips)
+            if (c.id == "parent")
+                c.raw["layer3D"] = QJsonObject{{"is3D", true}, {"parentID", "child"}};
+        QVERIFY(!renderer.render(p, {}, 0.5, QSize(320, 180)).isNull());
+    }
+
+    void motionBlurSmears()
+    {
+        // A block moving 0.3 of the frame per second: at 30 fps it covers 3.2 px a frame, so a
+        // half-frame shutter smears its edges by about 1.6 px on each side.
+        const auto columnAlpha = [](const QImage &img, int x) { return img.pixelColor(x, 90).red(); };
+        Project plain = blockProject(0.0, 0.6, true);
+        FrameRenderer renderer;
+        const QImage sharp = renderer.render(plain, {}, 1.0, QSize(320, 180));
+        // The block is 64 px wide centred at 160 + 0.3 * 320 = 256: edges at 224 and 288.
+        int soft = 0;
+        for (int x = 220; x < 230; ++x)
+            if (columnAlpha(sharp, x) > 8 && columnAlpha(sharp, x) < 247)
+                ++soft;
+        QVERIFY2(soft <= 1, "no blur: the edge is one pixel wide");
+
+        Project blurred = blockProject(0.0, 0.6, true);
+        blurred.raw["motionBlur"] = QJsonObject{{"enabled", true}, {"shutterAngle", 720.0}, {"shutterPhase", -360.0},
+                                                {"samples", 16}};
+        for (Clip &c : blurred.clips)
+            c.raw["motionBlur"] = true;
+        const QImage smeared = renderer.render(blurred, {}, 1.0, QSize(320, 180));
+        int ramp = 0;
+        for (int x = 210; x < 240; ++x)
+            if (columnAlpha(smeared, x) > 8 && columnAlpha(smeared, x) < 247)
+                ++ramp;
+        QVERIFY2(ramp >= 3, "with the shutter open the edge becomes a ramp");
+        // The centre stays solid and the energy is kept (the mean, not a sum).
+        QVERIFY(columnAlpha(smeared, 256) > 247);
+
+        // The master switch off, or the layer switch off, brings back the sharp edge.
+        Project off = blurred;
+        off.raw["motionBlur"] = QJsonObject{{"enabled", false}};
+        QCOMPARE(renderer.render(off, {}, 1.0, QSize(320, 180)), sharp);
+        Project unswitched = blurred;
+        for (Clip &c : unswitched.clips)
+            c.raw.remove("motionBlur");
+        QCOMPARE(renderer.render(unswitched, {}, 1.0, QSize(320, 180)), sharp);
+        // A layer that does not move is not touched.
+        Project still = blockProject(0.0, 0.0, false);
+        still.raw["motionBlur"] = blurred.raw.value("motionBlur");
+        const QImage a = renderer.render(still, {}, 1.0, QSize(320, 180));
+        for (Clip &c : still.clips)
+            c.raw["motionBlur"] = true;
+        QCOMPARE(renderer.render(still, {}, 1.0, QSize(320, 180)), a);
+    }
+
+    void vectorMaskCuts()
+    {
+        Project p = emptyProject();
+        Clip s = solid("s", "V1", 0, 2, rgb(1, 1, 1));
+        p.clips << s;
+        const auto mask = [](const QString &shape) { return vmask::make(shape); };
+        const auto setMasks = [&](QJsonArray masks) {
+            for (Clip &c : p.clips)
+                c.raw["vectorMasks"] = masks;
+        };
+        FrameRenderer renderer;
+        // An ellipse of half the frame: in at the centre, out in the corner.
+        setMasks({mask("ellipse")});
+        QImage one = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        QVERIFY(one.pixelColor(160, 90).alpha() > 250);
+        QCOMPARE(one.pixelColor(4, 4).alpha(), 0);
+        // Inverted, they swap.
+        QJsonObject inverted = mask("ellipse");
+        inverted["inverted"] = true;
+        setMasks({inverted});
+        QImage swapped = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        QCOMPARE(swapped.pixelColor(160, 90).alpha(), 0);
+        QVERIFY(swapped.pixelColor(4, 4).alpha() > 250);
+        // Subtract: a small rectangle taken out of a big one leaves a hole.
+        QJsonObject big = mask("rectangle");
+        big["width"] = 0.9; big["height"] = 0.9;
+        vmask::regenerate(big);
+        QJsonObject hole = mask("rectangle");
+        hole["width"] = 0.2; hole["height"] = 0.2; hole["mode"] = "subtract";
+        vmask::regenerate(hole);
+        setMasks({big, hole});
+        QImage holed = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        QCOMPARE(holed.pixelColor(160, 90).alpha(), 0);
+        QVERIFY(holed.pixelColor(100, 90).alpha() > 250);
+        // Opacity halves the coverage; feather turns the edge into a ramp.
+        QJsonObject half = mask("rectangle");
+        half["opacity"] = 0.5;
+        setMasks({half});
+        const int centre = renderer.render(p, {}, 0.5, QSize(320, 180), true).pixelColor(160, 90).alpha();
+        QVERIFY(centre > 120 && centre < 136);
+        QJsonObject soft = mask("rectangle");
+        soft["feather"] = 120.0; // points of a 1080-high frame: ~20 px here
+        setMasks({soft});
+        const QImage feathered = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        int graded = 0;
+        for (int x = 60; x < 120; ++x) { // the left edge sits at x = 80
+            const int a = feathered.pixelColor(x, 90).alpha();
+            if (a > 10 && a < 245)
+                ++graded;
+        }
+        QVERIFY2(graded >= 8, "the edge is a ramp");
+        // Expansion grows the shape.
+        QJsonObject grown = mask("rectangle");
+        grown["expansion"] = 120.0; // 20 px here
+        setMasks({mask("rectangle")});
+        const int plainEdge = renderer.render(p, {}, 0.5, QSize(320, 180), true).pixelColor(70, 90).alpha();
+        setMasks({grown});
+        const int grownEdge = renderer.render(p, {}, 0.5, QSize(320, 180), true).pixelColor(70, 90).alpha();
+        QCOMPARE(plainEdge, 0);
+        QVERIFY(grownEdge > 250);
+        // The mask moves with the layer's transform.
+        setMasks({mask("rectangle")});
+        for (Clip &c : p.clips)
+            c.raw["transform"] = QJsonObject{{"scale", 1.0}, {"x", 0.25}, {"y", 0.0}};
+        const QImage moved = renderer.render(p, {}, 0.5, QSize(320, 180), true);
+        QVERIFY(moved.pixelColor(160 + 70, 90).alpha() > 250);
+        QCOMPARE(moved.pixelColor(100, 90).alpha(), 0);
     }
 
     void particleRender()

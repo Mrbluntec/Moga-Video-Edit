@@ -1,0 +1,3562 @@
+[
+ {
+  "name": "get_project",
+  "title": "Get project",
+  "description": "The sequence (size, frame rate, length), tracks, and every clip with its id, track, times, source, grade, sound and transition.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_media",
+  "title": "List media",
+  "description": "Everything in the library: id, name, kind (video, audio, image), the folder it's in, length, size, frame rate, what it shows, whether people talk in it, and notes saved from looking at it before.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "import_media",
+  "title": "Import media",
+  "description": "Adds files to the library. A folder brings in everything in it (and in folders inside it) and stays linked: files added to it later come in too, and list_media gives each item's folder.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "paths": {
+     "type": "array",
+     "description": "Absolute paths of files or folders.",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "paths"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "download_media",
+  "title": "Download media",
+  "description": "Downloads one music or sound file you found online and adds it to the library, ready for add_clip. Give the direct link to the audio file (an .mp3, .m4a or .wav), not a web page. Only for music that's free to use; say where you found it and what its licence allows, which is noted beside the file.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "description": "https link to the audio file itself."
+    },
+    "name": {
+     "type": "string",
+     "description": "What to call it, like the track and artist."
+    },
+    "source_page": {
+     "type": "string",
+     "description": "The page you found it on."
+    },
+    "licence": {
+     "type": "string",
+     "description": "What the licence says, for example \"Pixabay Content License: free to use, no attribution required\"."
+    }
+   },
+   "required": [
+    "url",
+    "source_page",
+    "licence"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "analyze_media",
+  "title": "Analyze media",
+  "description": "For a video or photo: its best moments, scored for focus, exposure, color, faces and steadiness. For music: tempo, beats and where bars start. Done on this Mac; cached.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_id": {
+     "type": "string",
+     "description": "A library item's id."
+    },
+    "moment_length": {
+     "type": "number",
+     "description": "Length of moments to look for, in seconds (default 2)."
+    }
+   },
+   "required": [
+    "asset_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "get_transcript",
+  "title": "Get transcript",
+  "description": "What's said in a video or sound file, heard on this Mac: its sentences and pauses with their times in the file (and each word's time if you ask). Use it for anything with people talking: to cut pauses, retakes and filler, keep sentences whole, find a moment by what's said, or put pictures over the talking. Made in the background after import; cached.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_id": {
+     "type": "string",
+     "description": "A library item's id."
+    },
+    "words": {
+     "type": "boolean",
+     "description": "Also every word with its start and end (default false)."
+    }
+   },
+   "required": [
+    "asset_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "look_at_media",
+  "title": "Look at media",
+  "description": "Shows you a library item: a photo, or frames from across a video in a grid, each marked with its time in the file. Use it to see what's in each shot before choosing.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_id": {
+     "type": "string",
+     "description": "A library item's id."
+    },
+    "frames": {
+     "type": "integer",
+     "description": "How many frames from across a video (default 6, at most 12)."
+    },
+    "times": {
+     "type": "array",
+     "description": "Or exactly which times in the file to show, in seconds (at most 12).",
+     "items": {
+      "type": "number"
+     }
+    }
+   },
+   "required": [
+    "asset_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "note_media",
+  "title": "Note what's in media",
+  "description": "Saves what you saw in a library item after looking at it, for later edits: what happens and where (times in the file), the people, the place, the light, how steady, and its best and weakest moments. Two or three short lines. list_media hands it back as \"notes\", so it needn't be looked at again. Replaces any note it had; kept on this Mac, never in the project.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_id": {
+     "type": "string",
+     "description": "A library item's id."
+    },
+    "notes": {
+     "type": "string",
+     "description": "What's in it, with times, like \"0-3s girl in a high chair eating noodles; 3-8s close-up, laughing at the camera, best moment 5s; bright kitchen, handheld but steady.\""
+    }
+   },
+   "required": [
+    "asset_id",
+    "notes"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "get_frame",
+  "title": "Get frame",
+  "description": "A picture of the cut at a time (default: the playhead), 640 pixels on its longer side.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "time": {
+     "type": "number",
+     "description": "Seconds."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_clip",
+  "title": "Add clip",
+  "description": "Drags a library item onto the timeline. A video with sound brings its audio, linked.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_id": {
+     "type": "string",
+     "description": "A library item's id."
+    },
+    "start": {
+     "type": "number",
+     "description": "Where on the timeline (default: the end of the track)."
+    },
+    "track": {
+     "type": "string",
+     "description": "V1, V2… for video and photos; A1, A2… for audio (default V1 or A1)."
+    },
+    "source_start": {
+     "type": "number",
+     "description": "Where in the file to start (default 0)."
+    },
+    "duration": {
+     "type": "number",
+     "description": "How long (default: the rest of the file; 5 for a photo)."
+    }
+   },
+   "required": [
+    "asset_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_title",
+  "title": "Add title",
+  "description": "Adds a text title, typed in.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "The words."
+    },
+    "start": {
+     "type": "number",
+     "description": "Default 0."
+    },
+    "duration": {
+     "type": "number",
+     "description": "Default 3."
+    },
+    "track": {
+     "type": "string",
+     "description": "A video track (default: one that's free there, above V1)."
+    }
+   },
+   "required": [
+    "text"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "move_clip",
+  "title": "Move clip",
+  "description": "Moves a clip (and anything linked to it) in time, and optionally to another track of the same kind.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "start": {
+     "type": "number",
+     "description": "New start."
+    },
+    "track": {
+     "type": "string",
+     "description": "Optional new track."
+    }
+   },
+   "required": [
+    "clip_id",
+    "start"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "trim_clip",
+  "title": "Trim clip",
+  "description": "Moves a clip's start and/or end edge on the timeline (and its linked clip's). The source moves with the start edge.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "start": {
+     "type": "number",
+     "description": "New start edge."
+    },
+    "end": {
+     "type": "number",
+     "description": "New end edge."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_speed",
+  "title": "Set speed",
+  "description": "Speeds a clip (and its linked sound) up or slows it down, keeping the same part of the file: 4 plays four times as fast and a quarter as long (a timelapse), 0.5 is slow motion. Clips after it on the track move to stay butted up.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "speed": {
+     "type": "number",
+     "description": "0.05...100; 1 is normal."
+    }
+   },
+   "required": [
+    "clip_id",
+    "speed"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_speed_ramp",
+  "title": "Set speed ramp",
+  "description": "A speed ramp on a clip (and its linked sound): it plays at `around` speed, eases into `speed` for the part of the file from `from` to `to`, then eases back. For a slow-motion moment (speed 0.25, around 1), fast-normal-fast B-roll (speed 1, around 4), or ramping into a cut (`to` left out, `speed` 4: it eases up toward the clip's end). Times are seconds in the file, like source_start. The clip's length changes; clips after it on the track move to stay butted up. remove: true takes a clip's ramp away.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "speed": {
+     "type": "number",
+     "description": "The speed from `from` to `to`, 0.05...100 (1 is normal)."
+    },
+    "from": {
+     "type": "number",
+     "description": "Seconds in the file where it reaches `speed` (default: the clip's start, so no ease in)."
+    },
+    "to": {
+     "type": "number",
+     "description": "Seconds in the file where it starts easing back (default: the clip's end, so no ease out)."
+    },
+    "ease": {
+     "type": "number",
+     "description": "Seconds of the file each ease takes (default 0.4)."
+    },
+    "around": {
+     "type": "number",
+     "description": "The speed before and after (default 1)."
+    },
+    "remove": {
+     "type": "boolean",
+     "description": "Take the clip's ramp away (its speed stays)."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_captions",
+  "title": "Set captions",
+  "description": "Captions from what's said: a caption track above the video shows the words of each captioned clip in short phrases, timed to the speech, and follows every trim and move of those clips. Give clip_ids to caption those clips' speech (a video's sound is its linked audio clip); with none, every clip of people talking is captioned (sound from video files and voiceover tracks, not music). Also sets the captions' style, and with edit fixes captions: a misheard word, a name spelled right, or a caption taken out. remove: true takes captions off clip_ids, or removes the caption track with none. Returns the captions.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "description": "Clips whose speech to caption (or un-caption with remove).",
+     "items": {
+      "type": "string"
+     }
+    },
+    "remove": {
+     "type": "boolean",
+     "description": "Take captions off instead."
+    },
+    "size": {
+     "type": "number",
+     "description": "Text size, 28...140 (default 64)."
+    },
+    "position": {
+     "type": "number",
+     "description": "Where they sit, 0.1 (top) to 0.95 (bottom) of the frame (default 0.78)."
+    },
+    "highlight": {
+     "type": "boolean",
+     "description": "Light up each word as it's said (default true)."
+    },
+    "hidden": {
+     "type": "boolean",
+     "description": "Hide or show the caption track (hidden captions aren't exported)."
+    },
+    "edit": {
+     "type": "array",
+     "description": "Captions to change, each found by a timeline time inside it (as set_captions or get_project return them): the words it should say, or \"\" to take it out. The caption keeps its time.",
+     "items": {
+      "type": "object"
+     }
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "split_clip",
+  "title": "Split clip",
+  "description": "Cuts a clip (and its linked clip) in two with the blade. Returns the new right-hand pieces.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "at": {
+     "type": "number",
+     "description": "Timeline time inside the clip."
+    }
+   },
+   "required": [
+    "clip_id",
+    "at"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "delete_clips",
+  "title": "Delete clips",
+  "description": "Deletes clips and anything linked to them.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "ripple": {
+     "type": "boolean",
+     "description": "Close the gap left behind (default false)."
+    }
+   },
+   "required": [
+    "clip_ids"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_grade",
+  "title": "Color",
+  "description": "The Color effect (look, exposure, contrast, saturation, temperature, wheels) for video and photo clips; titles and solids have their own color. Leave out what shouldn't change.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "look": {
+     "type": "string",
+     "description": "A look from list_looks, a .cube file path, or \"none\"."
+    },
+    "look_intensity": {
+     "type": "number",
+     "description": "0...1."
+    },
+    "exposure": {
+     "type": "number",
+     "description": "Stops, -2...2."
+    },
+    "contrast": {
+     "type": "number",
+     "description": "-50...50."
+    },
+    "saturation": {
+     "type": "number",
+     "description": "-100...100."
+    },
+    "temperature": {
+     "type": "number",
+     "description": "-50...50, negative is cooler."
+    },
+    "tint": {
+     "type": "number",
+     "description": "-50...50, positive is toward magenta."
+    },
+    "shadows_level": {
+     "type": "number",
+     "description": "Brightness of the darks, -100...100: lift (positive) or crush them, the rest barely moves."
+    },
+    "midtones_level": {
+     "type": "number",
+     "description": "Brightness of the middle tones, -100...100, like gamma."
+    },
+    "highlights_level": {
+     "type": "number",
+     "description": "Brightness of the brights, -100...100: pull them down (negative) or push them up."
+    },
+    "enabled": {
+     "type": "boolean",
+     "description": "false switches the grade off without losing it (not shown or exported); true switches it back on."
+    }
+   },
+   "required": [
+    "clip_ids"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_looks",
+  "title": "List looks",
+  "description": "The built-in looks for set_grade.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_audio",
+  "title": "Set level and fades",
+  "description": "A clip's sound level, and its fades: a sound clip's fade its sound, a video, photo, title or solid's fade its picture (in from black, out to black).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "gain_db": {
+     "type": "number",
+     "description": "Sound level in dB, -60...12."
+    },
+    "fade_in": {
+     "type": "number",
+     "description": "Seconds."
+    },
+    "fade_out": {
+     "type": "number",
+     "description": "Seconds."
+    },
+    "fade_in_curve": {
+     "type": "string",
+     "description": "linear, easeIn, easeOut or smooth."
+    },
+    "fade_out_curve": {
+     "type": "string",
+     "description": "linear, easeIn, easeOut or smooth."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_transition",
+  "title": "Set transition",
+  "description": "A transition into a clip from the clip that ends where it starts on the same track. The kind is any of the transitions in list_transitions (the names Deathcore uses work too: diagonal_wipe, cross_zoom, blinds_v…).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "The later clip's id."
+    },
+    "kind": {
+     "type": "string"
+    },
+    "duration": {
+     "type": "number",
+     "description": "Seconds (default 0.5)."
+    }
+   },
+   "required": [
+    "clip_id",
+    "kind"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_matte",
+  "title": "Set matte",
+  "description": "A clip's matte: another clip, on a track BEHIND this one, whose alpha (or luminance) decides what of this clip is seen. The matte clip is not drawn itself. Pass an empty matte_clip_id to take the matte off.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "The masked clip's id."
+    },
+    "matte_clip_id": {
+     "type": "string",
+     "description": "The matte clip's id (empty removes it)."
+    },
+    "mode": {
+     "type": "string",
+     "description": "How the matte cuts: alpha (default), alphaInverted, luma or lumaInverted."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "make_proxies",
+  "title": "Make proxies",
+  "description": "Makes a small copy of the media (the proxy) to edit with: the editor reads the copy instead of the big file, which is what makes big footage workable. The original is untouched and is what gets exported. The proxy is made in the background with the hardware encoder.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_ids": {
+     "type": "array",
+     "description": "The library items' ids; empty means every video in the project.",
+     "items": {
+      "type": "string"
+     }
+    },
+    "width": {
+     "type": "number",
+     "description": "The proxy's width in pixels (default 640)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_track",
+  "title": "Add track",
+  "description": "Adds an empty track on top of the others of its kind.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "video",
+      "audio"
+     ]
+    }
+   },
+   "required": [
+    "kind"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_sequence",
+  "title": "Set sequence",
+  "description": "The frame size, frame rate and dynamic range of the cut.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "width": {
+     "type": "integer"
+    },
+    "height": {
+     "type": "integer"
+    },
+    "fps": {
+     "type": "number",
+     "description": "23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 100, 119.88 or 120."
+    },
+    "hdr": {
+     "type": "boolean",
+     "description": "true: HDR (HLG): HDR footage keeps its highlights in the viewer and the export (10-bit HEVC); false: SDR (Rec.709)."
+    },
+    "motion_blur": {
+     "type": "boolean",
+     "description": "The composition's motion blur master switch (After Effects). Layers also need their own switch: set_transform motion_blur."
+    },
+    "shutter_angle": {
+     "type": "number",
+     "description": "Motion blur shutter angle in degrees, 0…720 (default 180)."
+    },
+    "shutter_phase": {
+     "type": "number",
+     "description": "Motion blur shutter phase in degrees, -360…360 (default -90)."
+    },
+    "motion_blur_samples": {
+     "type": "integer",
+     "description": "Motion blur samples per frame, 2…64 (default 16)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "playback",
+  "title": "Playback",
+  "description": "Play, pause or move the playhead.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "play",
+      "pause",
+      "seek"
+     ]
+    },
+    "time": {
+     "type": "number",
+     "description": "For seek."
+    }
+   },
+   "required": [
+    "action"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "history",
+  "title": "Undo or redo",
+  "description": "Undoes or redoes the last change (each tool call is one change).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "undo",
+      "redo"
+     ]
+    }
+   },
+   "required": [
+    "action"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "auto_edit",
+  "title": "Auto edit",
+  "description": "Builds a whole cut from the library on its own: best moments, cut to the beat of a song if there is one, titled. Replaces what's on the timeline (one undo brings it back).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "save_project",
+  "title": "Save project",
+  "description": "Saves the project to its file. A project that's never been saved has to be saved by the person.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "export",
+  "title": "Export",
+  "description": "Exports the cut to a file or image sequence, in the background (export_status says how it's going, or set wait). Saved in the folder the person last exported to (else beside the project, else Movies); never over an existing file. Not available while making a Magic edit.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "File name, without extension (default: the project's)."
+    },
+    "format": {
+     "type": "string",
+     "description": "Output format/container (default mp4).",
+     "enum": [
+      "mp4",
+      "mov",
+      "mkv",
+      "webm",
+      "gif",
+      "apng",
+      "png_sequence",
+      "exr_sequence",
+      "wav",
+      "m4a",
+      "mp3",
+      "flac",
+      "fcpxml",
+      "video",
+      "audio"
+     ]
+    },
+    "shape": {
+     "type": "string",
+     "description": "original is the sequence's own shape; vertical 9:16, square 1:1 and portrait 4:5 crop it.",
+     "enum": [
+      "original",
+      "vertical",
+      "square",
+      "portrait"
+     ]
+    },
+    "height": {
+     "type": "integer",
+     "description": "Output height in pixels (for vertical, square and portrait: the short side), e.g. 720, 1080, 2160. Default: the sequence's."
+    },
+    "codec": {
+     "type": "string",
+     "description": "Video codec (must match the chosen container; see list_export_formats).",
+     "enum": [
+      "h264",
+      "hevc",
+      "hevc_alpha",
+      "prores4444",
+      "prores4444xq",
+      "prores422hq",
+      "prores422",
+      "prores422lt",
+      "prores422proxy",
+      "dnxhr_hqx",
+      "dnxhr_hq",
+      "dnxhr_sq",
+      "qtrle",
+      "cineform",
+      "utvideo",
+      "ffv1",
+      "vp9",
+      "av1"
+     ]
+    },
+    "alpha": {
+     "type": "boolean",
+     "description": "Export with transparent background & alpha channel when supported (ProRes 4444/XQ, HEVC Alpha, QT Animation RLE, CineForm, UtVideo, FFV1, VP9, GIF, APNG, PNG/EXR sequence)."
+    },
+    "quality": {
+     "type": "string",
+     "enum": [
+      "high",
+      "web"
+     ]
+    },
+    "include_audio": {
+     "type": "boolean",
+     "description": "Default true."
+    },
+    "loudness": {
+     "type": "number",
+     "description": "Target loudness in LUFS: -14 for YouTube and social, -16 for podcasts, -23 for broadcast. Peaks are limited to −1 dBTP, as Premiere does; the result says the loudness reached. Leave out to keep the levels."
+    },
+    "range_only": {
+     "type": "boolean",
+     "description": "Just the in/out range (see set_in_out)."
+    },
+    "reframe_x": {
+     "type": "number",
+     "description": "For a crop: which part to keep, 0 (left) to 1 (right). Default 0.5."
+    },
+    "reframe_y": {
+     "type": "number",
+     "description": "For a crop: 0 (top) to 1 (bottom). Default 0.5."
+    },
+    "wait": {
+     "type": "boolean",
+     "description": "Wait until it's done (up to about 4 minutes) instead of returning straight away."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "export_status",
+  "title": "Export status",
+  "description": "Exports started from MogaVideoEdit (by anyone): their files and whether they're waiting, running, done or failed.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "search_media",
+  "title": "Search media",
+  "description": "Finds library items by what they show (people, places, things: \"beach\", \"dog\", \"car at night\") and/or what's said in them, with the times in each file. Much quicker than looking at or transcribing each one. Seen and heard on this Mac in the background after import, so a new file may not be searchable yet.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "shows": {
+     "type": "string",
+     "description": "Words for what's in the shot; every word has to match."
+    },
+    "said": {
+     "type": "string",
+     "description": "Words someone says, in order."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_marker",
+  "title": "Set marker",
+  "description": "Adds a marker on the timeline, or changes one (give marker_id, from get_project). Use markers when asked to mark moments (beats, highlights, places to cut).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "marker_id": {
+     "type": "string",
+     "description": "To change an existing marker."
+    },
+    "time": {
+     "type": "number",
+     "description": "Timeline seconds (needed for a new marker)."
+    },
+    "name": {
+     "type": "string",
+     "description": "What to call it."
+    },
+    "color": {
+     "type": "string"
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "delete_markers",
+  "title": "Delete markers",
+  "description": "Removes markers.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "marker_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "all": {
+     "type": "boolean",
+     "description": "Remove every marker."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_in_out",
+  "title": "Set in and out",
+  "description": "The in/out range: what Loop plays and what export can be limited to (range_only).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "in": {
+     "type": "number",
+     "description": "Timeline seconds."
+    },
+    "out": {
+     "type": "number",
+     "description": "Timeline seconds."
+    },
+    "clear": {
+     "type": "boolean",
+     "description": "Remove the range."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_effects",
+  "title": "Hue/saturation, levels, mask, green screen, stylize and voice isolation",
+  "description": "Effects on a video, photo or solid, and Voice Isolation on sound. voice_isolation (a sound clip, or a video's linked sound): as Final Cut's, keeps the voice and takes out everything else (noise, room, music); amount (0...100, default 100: all of it out); it's made in the background the first time. hue_saturation (video and photos): Photoshop's Hue/Saturation, for all colors (range master) or one range of them. levels (video and photos): black and white points, 0...255. mask: a rectangle on the clip's picture (before set_transform moves and scales it, so it goes with it), corners 100 for fully round (a circle when square), a shadow under it; a rounded mask with a shadow plus a smaller scale makes a picture-in-picture. green_screen: takes the green (or blue) screen out of the picture, showing what's on the tracks below. stylize (video, photos and solids): vignette, film grain, chroma (red/blue split), pixelate and glitch (each 0...100, 0 off) and mirror (none, left or top: that half is reflected over the other). Give an object to add or change one (leave out what shouldn't change); {\"remove\": true} takes it off.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A video, photo or solid clip's id."
+    },
+    "hue_saturation": {
+     "type": "object",
+     "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."
+    },
+    "levels": {
+     "type": "object",
+     "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white), midtones (on the same 0...255 scale, between black and white: halfway leaves the midtones, nearer black brightens them, nearer white darkens them; it keeps them in proportion if black or white move after). Give black and white first when changing them too."
+    },
+    "mask": {
+     "type": "object",
+     "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."
+    },
+    "vector_masks": {
+     "type": "array",
+     "description": "Vector masks & After Effects Pen Tool shapes/strokes (open or closed Bézier paths). An entry without index adds one; with index (0...n-1) edits it; {index: 0, remove: true} removes it. Fields: shape (rectangle, ellipse, star, polygon or freeform), mode (add, subtract, intersect, difference), x, y, width, height, corner (0...100), points (3...12), inner (10...90), feather (0...200), expansion (-100...100), opacity (0...100), inverted (bool), offset_x, offset_y, closed (bool: false for open Pen Tool lines/curves), stroke_width (0...200 px), stroke_color (#RRGGBB or null to inherit clip), stroke_opacity (0...100), fill_enabled (bool), stroke_cap (round, butt, square), stroke_join (round, miter, bevel), miter_limit (1...20), dash_length (0...200 px), dash_gap (0...200 px), dash_offset (px), trim_start (0...100%), trim_end (0...100%), trim_offset (deg), taper_start_length (0...100%), taper_end_length (0...100%), taper_start_width (0...100%), taper_end_width (0...100%), wave_amount (0...100%), wave_length (4...300 px), wave_phase (deg), brush_hardness (0...100%), paint_style (reveal, onOriginal, onTransparent), vertices ([{x, y, in_x, in_y, out_x, out_y}] in 0...1 frame coords). Keyframeable via set_keyframes: vmask.<i>.strokeWidth, strokeOpacity, trimStart, trimEnd, trimOffset, dashOffset, wavePhase.",
+     "items": {
+      "type": "object"
+     }
+    },
+    "green_screen": {
+     "type": "object",
+     "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."
+    },
+    "fx": {
+     "type": "object",
+     "description": "Catalogue effects, one entry per kind: {\"glow\": {\"intensity\": 80}, \"invert\": {\"remove\": true}}. Each takes remove (true), on (boolean), amount (0...100, how much of the effect shows; default 100) and its own controls. Kinds and controls (each 0...100 unless noted): \\(FXLibrary.all.map { d in d.kind + "
+    },
+    "particles": {
+     "type": "object",
+     "description": "For a solid: make it a particle emitter, or change it ({remove: true} to make it a plain card). Fields: sprite (soft, dot, spark, square), rate (per second), life (seconds), speed (0-150), angle (degrees, 0 is up), spread (degrees), gravity (-150...150), size (percent of the short side), size_end (percent), x, y (percent from the top-left), width (percent), end_color (hex), fade_color (bool), prewarm (bool), seed. The solid's colour is the birth colour. Or preset: sparks, snow, embers, fireflies, stars, confetti."
+    },
+    "shape": {
+     "type": "object",
+     "description": "For a solid: change its vector shape (or {remove: true} to make it a full-frame card again): {kind: rectangle, ellipse, triangle, polygon or star; width and height (percent of the frame's shorter side, 2...300); corner (rectangle, 0...100); points (polygon sides or star points, 3...12); inner (star, 10...90); outline (pixels on a 1080-high frame, 0...60); outline_color (hex)}. The solid's color is the fill."
+    },
+    "blend": {
+     "type": "string",
+     "description": "How the clip mixes with the tracks below it: \\(BlendMode.allCases.map(\\.rawValue).joined(separator: "
+    },
+    "keyframes": {
+     "type": "array",
+     "description": "Animation by keyframes: a list of {property, time, value, ease} (set a key), {property, time, remove: true} (take one off) or {property, clear: true} (no longer animated). property: x, y (percent of the frame from the centre, positive y down), scale (percent, 100 = fitted), rotation (degrees, clockwise), opacity (0...100), or fx:<kind>.<control> for an added effect's control (e.g. fx:glow.intensity). time is on the timeline, in seconds, inside the clip. ease (curve to the next key): linear, easeIn, easeOut, easeInOut (default) or hold. Position and Scale keys take over from set_transform and its zoom.",
+     "items": {
+      "type": "object"
+     }
+    },
+    "stylize": {
+     "type": "object",
+     "description": "remove (true takes it off), on (boolean), vignette, grain, chroma, pixelate, glitch (0...100 each; 0 off), mirror (none, left or top). Leave out what shouldn't change."
+    },
+    "drop_shadow": {
+     "type": "object",
+     "description": "A soft shadow under the clip's picture, as the Inspector's Drop Shadow does: remove (true takes it off), on (boolean), color (hex), opacity (0...1, how strong it is; default 0.6), blur (0...120, softness in points for a 1080-pixel-tall frame) and distance (0...120, how far down, in the same points). The same values get_project reports for the clip's drop_shadow. Leave out what shouldn't change."
+    },
+    "voice_isolation": {
+     "type": "object",
+     "description": "remove (true takes it off), on (boolean), amount (0...100: how much of everything but the voice is taken out; default 100)."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_transform",
+  "title": "Position, scale and zoom",
+  "description": "Moves and scales a video, photo or solid in the frame, for reframing (keeping a subject in a vertical crop, a picture-in-picture). With zoom, it animates over the clip between the full frame and this scale and framing: pushing in on a moment, or following the action in a screen recording. A title's place is set with set_title_style.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "scale": {
+     "type": "number",
+     "description": "1 fits the frame; 2 is twice as big (0.05...10). With zoom, how far in it goes (default 2)."
+    },
+    "x": {
+     "type": "number",
+     "description": "Offset of its centre across, as a fraction of the frame's width (0 is centred, 0.5 is the right edge)."
+    },
+    "y": {
+     "type": "number",
+     "description": "Offset down, as a fraction of the frame's height (0 is centred, positive is lower)."
+    },
+    "anchor_x": {
+     "type": "number",
+     "description": "Pivot of Scale and Rotation, from the clip's centre as a fraction of the frame width (0 = centre; 0.5 = right edge of a fitted clip). Moves nothing by itself unless the clip is scaled or turned; use motion_anchor to keep the picture still."
+    },
+    "anchor_y": {
+     "type": "number",
+     "description": "Pivot, from the clip's centre as a fraction of the frame height (positive is down)."
+    },
+    "focus_x": {
+     "type": "number",
+     "description": "Instead of x: the point to frame, across the picture (0 left edge, 0.5 centre, 1 right edge). Scaled up, the picture is placed so that point is centred, as near as its edges allow."
+    },
+    "focus_y": {
+     "type": "number",
+     "description": "Instead of y: the point to frame, down the picture (0 top, 0.5 centre, 1 bottom)."
+    },
+    "zoom": {
+     "type": "string",
+     "description": "Animate: in (zoom_from/full frame to this framing), in_out (in, hold, back out at the end), out (from this framing back to zoom_from/full frame), or off (stay at this framing).",
+     "enum": [
+      "in",
+      "in_out",
+      "out",
+      "off"
+     ]
+    },
+    "zoom_from": {
+     "type": "number",
+     "description": "Starting scale when animating zoom (default 1.0, full frame)."
+    },
+    "zoom_seconds": {
+     "type": "number",
+     "description": "How long each move takes (default a quarter of the clip, 0.5 to 2 seconds)."
+    },
+    "zoom_start": {
+     "type": "number",
+     "description": "Seconds into the clip when the move starts: for in and in_out, when it starts moving in (default 0); for out, when it starts moving out (default so it ends with the clip)."
+    },
+    "zoom_smooth": {
+     "type": "boolean",
+     "description": "Eased in and out (the default), or false for an even pace."
+    },
+    "x_move": {
+     "type": "string",
+     "description": "Animate X (pan): in (x_from to x), in_out (move and back), out (x back to x_from), or off.",
+     "enum": [
+      "in",
+      "in_out",
+      "out",
+      "off"
+     ]
+    },
+    "x_from": {
+     "type": "number",
+     "description": "Starting X offset when animating X (same units as x; default 0). Passing x_from without x_move enables a full-clip linear/eased pan."
+    },
+    "from_focus_x": {
+     "type": "number",
+     "description": "Instead of x_from: starting focus point across the picture (0 left, 0.5 centre, 1 right)."
+    },
+    "x_seconds": {
+     "type": "number",
+     "description": "Duration of the X move in seconds (defaults to the full clip when x_from is given, or a quarter of the clip)."
+    },
+    "x_start": {
+     "type": "number",
+     "description": "Seconds into the clip when the X move starts."
+    },
+    "x_smooth": {
+     "type": "boolean",
+     "description": "Eased X move (default true), or false for constant-speed linear pan."
+    },
+    "y_move": {
+     "type": "string",
+     "description": "Animate Y (tilt): in (y_from to y), in_out (move and back), out (y back to y_from), or off.",
+     "enum": [
+      "in",
+      "in_out",
+      "out",
+      "off"
+     ]
+    },
+    "y_from": {
+     "type": "number",
+     "description": "Starting Y offset when animating Y (same units as y; default 0). Passing y_from without y_move enables a full-clip pan/tilt."
+    },
+    "from_focus_y": {
+     "type": "number",
+     "description": "Instead of y_from: starting focus point down the picture (0 top, 0.5 centre, 1 bottom)."
+    },
+    "y_seconds": {
+     "type": "number",
+     "description": "Duration of the Y move in seconds."
+    },
+    "y_start": {
+     "type": "number",
+     "description": "Seconds into the clip when the Y move starts."
+    },
+    "y_smooth": {
+     "type": "boolean",
+     "description": "Eased Y move (default true), or false for constant-speed linear motion."
+    },
+    "motion_blur": {
+     "type": "boolean",
+     "description": "The layer's motion blur switch (After Effects): blurs its own movement (animated transform, parent, 3D camera, animated masks and trim paths), not what moves inside the footage. Works on video, photo, solid, shape, title, pre-comp and 3D model clips. Shutter settings are in set_sequence."
+    },
+    "is_3d": {
+     "type": "boolean",
+     "description": "Put the clip in 3D space. With the sequence's camera or a 3D camera layer on, it is drawn in perspective."
+    },
+    "pos_z": {
+     "type": "number",
+     "description": "Depth in 3D, in pixels of the frame (0 is at the camera's plane, positive is farther)."
+    },
+    "rot_x": {
+     "type": "number",
+     "description": "Rotation around the horizontal axis, in degrees (tilting the top toward or away from the camera)."
+    },
+    "rot_y": {
+     "type": "number",
+     "description": "Rotation around the vertical axis, in degrees (turning the clip to one side)."
+    },
+    "anchor_z": {
+     "type": "number",
+     "description": "The pivot of the 3D rotation, in pixels of the frame."
+    },
+    "extrusion_depth": {
+     "type": "number",
+     "description": "For 3D titles, shapes (add_shape) and still-image logos: real 3D extrusion depth in pixels (0...160). The picture stays on the front face and its outline becomes the sides."
+    },
+    "casts_shadows": {
+     "type": "boolean",
+     "description": "Whether this 3D layer casts shadows onto other 3D layers."
+    },
+    "accepts_lights": {
+     "type": "boolean",
+     "description": "Whether this 3D layer is shaded by 3D lights."
+    },
+    "mat_ambient": {
+     "type": "number",
+     "description": "3D Material Ambient response (0...2, default 1)."
+    },
+    "mat_diffuse": {
+     "type": "number",
+     "description": "3D Material Diffuse response (0...2, default 1)."
+    },
+    "mat_specular": {
+     "type": "number",
+     "description": "3D Material Specular response (0...2, default 1)."
+    },
+    "mat_shininess": {
+     "type": "number",
+     "description": "3D Material Shininess multiplier (0.1...3, default 1)."
+    },
+    "mat_metal": {
+     "type": "number",
+     "description": "PBR metalness 0...1. Setting this or mat_rough makes extruded titles, shapes, logos and primitives physically based, reflecting the studio environment."
+    },
+    "mat_rough": {
+     "type": "number",
+     "description": "PBR roughness 0.02...1 (0.02 mirror, 1 matte; default 0.35)."
+    },
+    "reset": {
+     "type": "boolean",
+     "description": "Back to fitted and centred, with no zoom or position animation."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_camera",
+  "title": "Camera",
+  "description": "Configures the sequence's 3D camera, or an animatable 3D Camera layer on the timeline when clip_id is given.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "Optional: id of a .camera layer on the timeline. Omit to edit the sequence's global 3D camera."
+    },
+    "enabled": {
+     "type": "boolean",
+     "description": "Turn the camera on (off: everything stays flat)."
+    },
+    "two_node": {
+     "type": "boolean",
+     "description": "true = Two-Node camera (aims at Point of Interest); false = One-Node camera (free rotation)."
+    },
+    "lens_mm": {
+     "type": "number",
+     "description": "36mm full-frame focal length preset in mm (e.g. 15, 24, 35, 50, 80, 135). Computes matching vertical FOV."
+    },
+    "auto_focus_poi": {
+     "type": "boolean",
+     "description": "Keep DoF focus distance locked to the Point of Interest."
+    },
+    "parent_id": {
+     "type": "string",
+     "description": "Parent clip id (e.g. a Null 3D) or empty string to unparent."
+    },
+    "pos_x": {
+     "type": "number",
+     "description": "Camera position across, in pixels of the frame (0 is the centre)."
+    },
+    "pos_y": {
+     "type": "number",
+     "description": "Camera position down, in pixels of the frame (0 is the centre)."
+    },
+    "pos_z": {
+     "type": "number",
+     "description": "Camera position in depth, in pixels (negative is in front of the frame; -1000 is the default)."
+    },
+    "poi_x": {
+     "type": "number",
+     "description": "The point it looks at, across (0 is the centre)."
+    },
+    "poi_y": {
+     "type": "number",
+     "description": "The point it looks at, down (0 is the centre)."
+    },
+    "poi_z": {
+     "type": "number",
+     "description": "The point it looks at, in depth."
+    },
+    "rot_x": {
+     "type": "number",
+     "description": "Rotation around the horizontal axis, in degrees."
+    },
+    "rot_y": {
+     "type": "number",
+     "description": "Rotation around the vertical axis, in degrees."
+    },
+    "rot_z": {
+     "type": "number",
+     "description": "Rotation around the axis pointing at the viewer, in degrees."
+    },
+    "fov": {
+     "type": "number",
+     "description": "Vertical field of view, in degrees (5...160; default 50)."
+    },
+    "dof": {
+     "type": "boolean",
+     "description": "Depth of field: 3D clips are blurred by how far they are from the focus plane."
+    },
+    "dof_focus": {
+     "type": "number",
+     "description": "Distance to the focused plane, in pixels (default 1000)."
+    },
+    "dof_aperture": {
+     "type": "number",
+     "description": "Aperture diameter, in pixels (default 25)."
+    },
+    "bloom": {
+     "type": "number",
+     "description": "3D engine bloom on the bright parts, 0...100 (0 = off)."
+    },
+    "bloom_threshold": {
+     "type": "number",
+     "description": "Brightness bloom starts at, 0...100 (default 70)."
+    },
+    "ambient_occlusion": {
+     "type": "number",
+     "description": "3D engine ambient occlusion in the creases and contacts, 0...100 (0 = off)."
+    },
+    "dof_blur": {
+     "type": "number",
+     "description": "How much blur at that distance, in percent (default 100)."
+    },
+    "iris_sides": {
+     "type": "integer",
+     "description": "The aperture's shape: 0 is a disc, 3 to 10 is a polygon with that many sides."
+    },
+    "iris_rotation": {
+     "type": "number",
+     "description": "The polygon's rotation, in degrees."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_camera_layer",
+  "title": "Add 3D Camera layer",
+  "description": "Adds an After Effects-style animatable 3D Camera layer onto the timeline.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "lens_mm": {
+     "type": "number",
+     "description": "Focal length in mm (15, 24, 35, 50, 80, 135; default 50)."
+    },
+    "two_node": {
+     "type": "boolean",
+     "description": "Default true (Two-Node camera aiming at POI)."
+    },
+    "start": {
+     "type": "number",
+     "description": "Timeline start seconds (default: playhead)."
+    },
+    "duration": {
+     "type": "number",
+     "description": "Duration in seconds (default: sequence length or 5s)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_light_layer",
+  "title": "Add 3D Light layer",
+  "description": "Adds an After Effects-style animatable 3D Light layer (point, spot, directional or ambient) onto the timeline.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "light_type": {
+     "type": "string",
+     "description": "Light type (default point).",
+     "enum": [
+      "point",
+      "spot",
+      "directional",
+      "ambient"
+     ]
+    },
+    "color": {
+     "type": "string",
+     "description": "Hex RGB color, e.g. #FFFFFF."
+    },
+    "intensity": {
+     "type": "number",
+     "description": "Intensity in percent (0...500; default 100)."
+    },
+    "casts_shadows": {
+     "type": "boolean",
+     "description": "Whether this light casts shadows in the unified 3D scene."
+    },
+    "start": {
+     "type": "number",
+     "description": "Timeline start seconds (default: playhead)."
+    },
+    "duration": {
+     "type": "number",
+     "description": "Duration in seconds (default: sequence length or 5s)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_null_3d",
+  "title": "Add 3D Null Object",
+  "description": "Adds an invisible 3D Null Object layer on the timeline for parenting groups of layers, cameras or lights.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "start": {
+     "type": "number",
+     "description": "Timeline start seconds (default: playhead)."
+    },
+    "duration": {
+     "type": "number",
+     "description": "Duration in seconds (default: sequence length or 5s)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "align_clips",
+  "title": "Align clips",
+  "description": "Aligns one or more clips inside the frame or Title Safe 80% area (After Effects / Premiere Align panel).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "description": "Clip ids to align.",
+     "items": {
+      "type": "string"
+     }
+    },
+    "alignment": {
+     "type": "string",
+     "description": "Where to align each clip.",
+     "enum": [
+      "left",
+      "center_h",
+      "right",
+      "top",
+      "center_v",
+      "bottom",
+      "center_frame"
+     ]
+    },
+    "to_safe_margin": {
+     "type": "boolean",
+     "description": "true aligns to the 80% Title Safe box; false (default) aligns to the full frame."
+    }
+   },
+   "required": [
+    "clip_ids",
+    "alignment"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "distribute_clips",
+  "title": "Distribute clips",
+  "description": "Evenly distributes 3 or more clips horizontally or vertically.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "description": "At least 3 clip ids to distribute.",
+     "items": {
+      "type": "string"
+     }
+    },
+    "axis": {
+     "type": "string",
+     "description": "Distribution axis.",
+     "enum": [
+      "horizontal",
+      "vertical"
+     ]
+    }
+   },
+   "required": [
+    "clip_ids",
+    "axis"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_keyframes",
+  "title": "Set universal keyframes",
+  "description": "Adds, removes or clears keyframes on ANY animatable property of any clip (Transform, 3D, Material Options, Color, Mask, Vector Mask, Green Screen, Stylize, Drop Shadow, Camera 3D, Light 3D, or any FX parameter).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "The clip's id (video, photo, solid, title, 3D model, camera or light)."
+    },
+    "keyframes": {
+     "type": "array",
+     "description": "List of {property, time, value, ease} (set), {property, time, remove: true} (remove one key) or {property, clear: true} (clear track). property can be any raw key: x, y, posZ, scale, rotX, rotY, rotation, opacity, exposure, contrast, saturation, color.temp, color.tint, 3d.extrusion, 3d.ambient, 3d.diffuse, 3d.specular, 3d.shininess, mask.corners, mask.feather, mask.shadow, mask.rotation, vmask.<idx>.feather|expansion|opacity|offsetX|offsetY, key.threshold, key.feather, stylize.vignette|grain|aberration|pixelate|glitch, shadow.opacity|blur|distance, cam.posX|posY|posZ|poiX|poiY|poiZ|rotX|rotY|rotZ|fov|dofFocus|dofAperture, light.posX|posY|posZ|intensity|ambient|specular|coneAngle|coneFeather|targetX|targetY|targetZ, or fx:<kind>.<param>.",
+     "items": {
+      "type": "object"
+     }
+    }
+   },
+   "required": [
+    "clip_id",
+    "keyframes"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_title_style",
+  "title": "Title style",
+  "description": "A title's words and look. Leave out what shouldn't change.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A title clip's id."
+    },
+    "text": {
+     "type": "string",
+     "description": "The words."
+    },
+    "font": {
+     "type": "string",
+     "description": "A font family installed on this Mac, or \"System\"."
+    },
+    "size": {
+     "type": "number",
+     "description": "Points, for a 1080-pixel-tall frame (12...600; default 110)."
+    },
+    "bold": {
+     "type": "boolean"
+    },
+    "color": {
+     "type": "string",
+     "description": "Hex, like #FFFFFF."
+    },
+    "x": {
+     "type": "number",
+     "description": "Its centre across, 0 (left) to 1 (right)."
+    },
+    "y": {
+     "type": "number",
+     "description": "Its centre down, 0 (top) to 1 (bottom)."
+    },
+    "outline": {
+     "type": "boolean",
+     "description": "An outline round the letters, on or off."
+    },
+    "outline_color": {
+     "type": "string",
+     "description": "Hex, like #000000 (turns the outline on)."
+    },
+    "outline_width": {
+     "type": "number",
+     "description": "Points, for a 1080-pixel-tall frame (1...40; default 6; turns the outline on)."
+    },
+    "shadow": {
+     "type": "boolean",
+     "description": "A soft drop shadow, on or off (helps light text over bright footage)."
+    },
+    "shadow_color": {
+     "type": "string",
+     "description": "Hex (default #000000; turns the shadow on)."
+    },
+    "shadow_opacity": {
+     "type": "number",
+     "description": "0...1 (default 0.6; turns the shadow on)."
+    },
+    "shadow_blur": {
+     "type": "number",
+     "description": "Softness in points, for a 1080-pixel-tall frame (0...60; default 14; turns the shadow on)."
+    },
+    "shadow_distance": {
+     "type": "number",
+     "description": "How far down, in points for a 1080-pixel-tall frame (0...60; default 5; turns the shadow on)."
+    },
+    "animation": {
+     "type": "object",
+     "description": "Animate the title in (and out) by letters, words or lines: {preset: fade|rise|drop|slide|pop|typewriter or none to remove, by: character|word|line, duration (s each piece takes), delay (s between pieces), distance (points, for rise/drop/slide), out (bool: also animate out at the end)}."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "freeze_frame",
+  "title": "Freeze frame",
+  "description": "Holds one frame of a video clip: the clip is cut there, the held frame goes in, and what follows on its tracks moves along to make room.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A video clip's id."
+    },
+    "at": {
+     "type": "number",
+     "description": "Timeline time inside the clip (default: its middle)."
+    },
+    "seconds": {
+     "type": "number",
+     "description": "How long to hold (default 2)."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "reverse_clip",
+  "title": "Reverse",
+  "description": "Plays a clip (and its linked sound) backwards; again plays it forwards.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "detach_audio",
+  "title": "Detach audio",
+  "description": "Unlinks a video from its sound, so each can be moved, trimmed or deleted on its own.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "The video's or its sound's id."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "duplicate_clip",
+  "title": "Duplicate clip",
+  "description": "Copies a clip (and anything linked to it) to another time.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A clip's id."
+    },
+    "start": {
+     "type": "number",
+     "description": "Where the copy starts (default: straight after the clip)."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_track",
+  "title": "Set track",
+  "description": "A track's switches and level.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "track": {
+     "type": "string",
+     "description": "V1, V2… or A1, A2…"
+    },
+    "hidden": {
+     "type": "boolean",
+     "description": "Video tracks."
+    },
+    "muted": {
+     "type": "boolean",
+     "description": "Audio tracks."
+    },
+    "solo": {
+     "type": "boolean",
+     "description": "Audio tracks."
+    },
+    "locked": {
+     "type": "boolean"
+    },
+    "gain_db": {
+     "type": "number",
+     "description": "Audio tracks, -60...12."
+    },
+    "duck_under": {
+     "type": "string",
+     "description": "Audio tracks: turn this one down while that audio track (A1…) has sound; empty stops it."
+    },
+    "duck_db": {
+     "type": "number",
+     "description": "How far down, in dB (negative)."
+    }
+   },
+   "required": [
+    "track"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_solid",
+  "title": "Add solid",
+  "description": "Adds a solid color (a background, a flash, a color card).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "color": {
+     "type": "string",
+     "description": "Hex, like #000000 (default black)."
+    },
+    "start": {
+     "type": "number",
+     "description": "Default 0."
+    },
+    "duration": {
+     "type": "number",
+     "description": "Default 3."
+    },
+    "track": {
+     "type": "string",
+     "description": "A video track (default: one that's free there)."
+    },
+    "particles": {
+     "type": "object",
+     "description": "Makes it a particle emitter instead of a full-frame card (same fields as set_effects particles, or just {preset: sparks|snow|embers|fireflies|stars|confetti}). The colour is the birth colour."
+    },
+    "shape": {
+     "type": "object",
+     "description": "Makes it a vector shape instead of a full-frame card: {kind: rectangle, ellipse, triangle, polygon or star; width and height (percent of the frame's shorter side, 2...300); corner (rectangle, 0...100); points (polygon sides or star points, 3...12); inner (star, 10...90); outline (pixels on a 1080-high frame, 0...60); outline_color (hex)}. The solid's color is the fill."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_solid_color",
+  "title": "Solid color",
+  "description": "Changes a solid's color.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A solid's id."
+    },
+    "color": {
+     "type": "string",
+     "description": "Hex, like #1A1A1A."
+    }
+   },
+   "required": [
+    "clip_id",
+    "color"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_track_target",
+  "title": "Set track target",
+  "description": "Puts the target of the point tracker on a spot of the clip's picture (0...1 across and down, the same numbers the viewer uses), so the tracker can follow it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A video clip's id."
+    },
+    "x": {
+     "type": "number",
+     "description": "Where across the picture the target is (0 left edge, 0.5 centre, 1 right edge)."
+    },
+    "y": {
+     "type": "number",
+     "description": "Where down the picture the target is (0 top, 0.5 centre, 1 bottom)."
+    },
+    "size": {
+     "type": "number",
+     "description": "How big the target box is, as a fraction of the picture's height (3...50, default 12)."
+    }
+   },
+   "required": [
+    "clip_id",
+    "x",
+    "y"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "track_point",
+  "title": "Track a point",
+  "description": "Follows the target of the point tracker through the clip and saves where it went. The clip needs a target first (set_track_target).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A video clip's id."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "analyze_camera",
+  "title": "Analyze camera",
+  "description": "Measures the camera's movement over a video clip — position, rotation and scale — by registering every frame against the first one. Needs a shot with visible detail: a flat or empty picture can't be registered. The result is stored on the clip; apply_camera_track turns it into keys.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "A video clip's id."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "apply_camera_track",
+  "title": "Stabilize or attach",
+  "description": "Turns an analysed clip into keys: with stabilize, the clip's own motion is cancelled (position, rotation and scale); without it, the movement is copied onto the clips named in clip_ids, so they follow the shot.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "The analysed clip's id."
+    },
+    "stabilize": {
+     "type": "boolean",
+     "description": "true (default): cancel the motion on the analysed clip. false: copy it onto clip_ids."
+    },
+    "clip_ids": {
+     "type": "array",
+     "description": "Clips to attach the movement to (when stabilize is false).",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_light",
+  "title": "Light",
+  "description": "Configures the sequence's 3D light, or an animatable 3D Light layer on the timeline when clip_id is given.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "Optional: id of a .light layer on the timeline. Omit to edit the sequence's global 3D light."
+    },
+    "enabled": {
+     "type": "boolean",
+     "description": "Turn the light on (off: the 3D clips are drawn without shading)."
+    },
+    "light_type": {
+     "type": "string",
+     "description": "After Effects light type.",
+     "enum": [
+      "point",
+      "spot",
+      "directional",
+      "ambient"
+     ]
+    },
+    "color": {
+     "type": "string",
+     "description": "Hex RGB light color, e.g. #FFE4B5."
+    },
+    "pos_x": {
+     "type": "number",
+     "description": "Light position across, in pixels of the frame (0 is the centre)."
+    },
+    "pos_y": {
+     "type": "number",
+     "description": "Light position down, in pixels of the frame (0 is the centre)."
+    },
+    "pos_z": {
+     "type": "number",
+     "description": "Light position in depth, in pixels (negative is in front of the frame)."
+    },
+    "target_x": {
+     "type": "number",
+     "description": "Spot/directional light point of interest X."
+    },
+    "target_y": {
+     "type": "number",
+     "description": "Spot/directional light point of interest Y."
+    },
+    "target_z": {
+     "type": "number",
+     "description": "Spot/directional light point of interest Z."
+    },
+    "intensity": {
+     "type": "number",
+     "description": "How strong the light is in percent (0...500, default 100)."
+    },
+    "ambient": {
+     "type": "number",
+     "description": "The ambient light (0...100): the floor of the shading, so the dark side is not black."
+    },
+    "specular": {
+     "type": "number",
+     "description": "The specular highlight (0...200, default 25)."
+    },
+    "shininess": {
+     "type": "number",
+     "description": "How tight the highlight is (1...256; higher is smaller and brighter)."
+    },
+    "cone_angle": {
+     "type": "number",
+     "description": "Spot light cone angle in degrees (5...175)."
+    },
+    "cone_feather": {
+     "type": "number",
+     "description": "Spot light cone feather in percent (0...100)."
+    },
+    "falloff": {
+     "type": "string",
+     "description": "Distance attenuation mode.",
+     "enum": [
+      "none",
+      "smooth",
+      "inverseSquare"
+     ]
+    },
+    "falloff_radius": {
+     "type": "number",
+     "description": "Falloff radius in pixels."
+    },
+    "falloff_distance": {
+     "type": "number",
+     "description": "Falloff distance in pixels."
+    },
+    "casts_shadows": {
+     "type": "boolean",
+     "description": "Enable cast shadows for this light."
+    },
+    "shadow_darkness": {
+     "type": "number",
+     "description": "Shadow darkness in percent (0...100)."
+    },
+    "parent_id": {
+     "type": "string",
+     "description": "Parent clip id (e.g. a Null 3D) or empty string to unparent."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_parent",
+  "title": "Set parent",
+  "description": "Parents a clip to another one: it inherits the other's transformation (where it is, how it scales, how it turns and how deep it is), measured in the parent's space. Like After Effects' Parent column. Leave parent_id out to take the parent away.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "The child clip's id."
+    },
+    "parent_id": {
+     "type": "string",
+     "description": "The parent clip's id (leave it out to take the parent away)."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "remove_camera_track",
+  "title": "Remove camera analysis",
+  "description": "Throws away the camera analysis of a clip, as the Inspector's Remove button does. The keys already written stay where they are.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_id": {
+     "type": "string",
+     "description": "The analysed clip's id."
+    }
+   },
+   "required": [
+    "clip_id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_effects",
+  "title": "List effects",
+  "description": "The effects set_effects can put on a clip: the kind (what its fx argument asks for), the name, the category and what it does.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_shapes",
+  "title": "List shapes",
+  "description": "The vector shapes a solid can take (set_effects shape, add_solid shape): name, kind (rectangle, ellipse, triangle, polygon or star) and its measures — width and height as a percent of the frame's shorter side, corner 0...100, points 3...12, inner 10...90.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_text_presets",
+  "title": "List title animations",
+  "description": "The animations a title can have (set_title_style animation): the preset (fade, rise, drop, slide, pop, typewriter), what it's called and what it does. \"none\" takes the animation away.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_particles",
+  "title": "List particle emitters",
+  "description": "The particle emitters a solid can have (set_effects particles, add_solid particles): name, sprite (soft, dot, spark or square) and its numbers — rate (per second), life (seconds), speed, angle (0 is up), spread, gravity, size and size_end (percent of the short side), x and y (percent from the top-left) and the colour they fade to.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_transitions",
+  "title": "List transitions",
+  "description": "The transitions set_transition takes: the kind (dissolve, dipToBlack, wipe, linearWipe or blinds) and what it's called.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_stylize",
+  "title": "List stylize looks",
+  "description": "The stylize looks: the six one-click styles of the Effects panel (kind \"style\") and the presets that set several at once (kind \"preset\"), each with the values it sets — vignette, grain, chromatic_aberration, pixelate and glitch (0...100) and mirror (none, left or top). In set_effects the chromatic aberration is called chroma.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_blend_modes",
+  "title": "List blend modes",
+  "description": "The blend modes set_effects blend takes: the kind (normal, darken, multiply…) and what it's called.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_export_formats",
+  "title": "List export formats and codecs",
+  "description": "All export formats/containers, extensions, available video/audio codecs and alpha channel support for the export tool.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "get_ui",
+  "title": "Get the window",
+  "description": "What the window shows: panels, workspace preset, safe margins/guides, 3D viewport view, Pen Tool state, theme, selection, playhead, tabs and Magic status. preview_cache says which stretches of the timeline are already rendered for real-time playback (the green bar, in memory; disk_ranges is the blue bar, on disk).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_ui",
+  "title": "Set the window",
+  "description": "Changes window state: left tab, workspace preset, safe margins/guides, 3D viewport camera view, Pen Tool, selection and time style. Doesn't touch the project.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tab": {
+     "type": "string",
+     "description": "The panel on the left: media, effects, textShape or color."
+    },
+    "timeline_zoom": {
+     "type": "number",
+     "description": "Timeline zoom in pixels per second, 0.05...2400."
+    },
+    "zoom_to_fit": {
+     "type": "boolean",
+     "description": "Fit the whole sequence in the timeline."
+    },
+    "thumbnails": {
+     "type": "boolean",
+     "description": "Filmstrips in video and photo clips."
+    },
+    "snapping": {
+     "type": "boolean"
+    },
+    "sticky_edges": {
+     "type": "boolean"
+    },
+    "skimming": {
+     "type": "boolean"
+    },
+    "audio_scrubbing": {
+     "type": "boolean",
+     "description": "Hear sound while dragging the playhead."
+    },
+    "viewer_fullscreen": {
+     "type": "boolean",
+     "description": "The viewer fills the screen."
+    },
+    "show_library": {
+     "type": "boolean",
+     "description": "Whether the media library is open."
+    },
+    "show_inspector": {
+     "type": "boolean",
+     "description": "Whether the inspector is open."
+    },
+    "workspace_preset": {
+     "type": "string",
+     "description": "Workspace layout preset: Editing, Motion / 3D, Color, Audio or Premiere Dual."
+    },
+    "show_safe_margins": {
+     "type": "boolean",
+     "description": "Toggle Action Safe 90% & Title Safe 80% guides."
+    },
+    "show_social_safe": {
+     "type": "boolean",
+     "description": "Toggle Social 9:16 Safe guide (Reels/TikTok/Shorts)."
+    },
+    "show_thirds_grid": {
+     "type": "boolean",
+     "description": "Toggle 3x3 Rule of Thirds grid."
+    },
+    "show_center_crosshair": {
+     "type": "boolean",
+     "description": "Toggle center crosshair."
+    },
+    "viewport_3d_view": {
+     "type": "string",
+     "description": "3D viewport view: active, customOrbit, front, top, left or right."
+    },
+    "reset_3d_viewport": {
+     "type": "boolean",
+     "description": "Reset custom 3D orbit camera."
+    },
+    "pen_tool": {
+     "type": "boolean",
+     "description": "Toggle interactive Bézier Pen Tool (G)."
+    },
+    "preview_resolution": {
+     "type": "string",
+     "description": "After Effects preview resolution: full, half, third or quarter (export always stays full)."
+    },
+    "show_layer_controls": {
+     "type": "boolean",
+     "description": "Show or hide selected layer bounding box, handles and X/Y/Z axis gizmo."
+    },
+    "show_transparency_grid": {
+     "type": "boolean",
+     "description": "Toggle Transparency Grid (alpha checkerboard canvas vs black background)."
+    },
+    "show_home": {
+     "type": "boolean",
+     "description": "Show or hide the Project Home start screen (⌘⇧H)."
+    },
+    "expanded_tracks": {
+     "type": "array",
+     "description": "Video tracks whose After Effects Transform & Keyframes sub-rows are expanded (e.g. [\"V1\", \"V2\"]); pass [] to collapse all.",
+     "items": {
+      "type": "string"
+     }
+    },
+    "select": {
+     "type": "array",
+     "description": "The ids of the clips to select (from get_project); an empty list selects nothing.",
+     "items": {
+      "type": "string"
+     }
+    },
+    "time_style": {
+     "type": "string",
+     "description": "How times are shown: timecode or simple."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "new_project",
+  "title": "New project",
+  "description": "Starts an empty project in a new tab (optionally with custom width, height and fps preset). Not an undo step.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "width": {
+     "type": "integer",
+     "description": "Optional sequence width in pixels (e.g. 1920, 3840, 1080)."
+    },
+    "height": {
+     "type": "integer",
+     "description": "Optional sequence height in pixels (e.g. 1080, 2160, 1920)."
+    },
+    "fps": {
+     "type": "number",
+     "description": "Optional frame rate (e.g. 24, 30, 60)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "open_project",
+  "title": "Open project",
+  "description": "Opens a project file (.mogaproj or legacy .room): in front if it's already open, else in the tab in front when that one is empty, else in a new tab.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "The full path of the project file to open."
+    }
+   },
+   "required": [
+    "path"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "save_project_as",
+  "title": "Save project as",
+  "description": "Saves the project to the given path (must end in .mogaproj or .room), overwriting a project that is already there. The project then opens from that file.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "The full path to save it to."
+    }
+   },
+   "required": [
+    "path"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "package_project",
+  "title": "Package project",
+  "description": "Collects the project file (.mogaproj) and only the media assets used on the timeline into a portable folder (Assets/ with relative paths).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "folder": {
+     "type": "string",
+     "description": "The destination folder path where the packaged project and Assets/ will be saved."
+    }
+   },
+   "required": [
+    "folder"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_projects",
+  "title": "List projects",
+  "description": "The projects open in tabs (title, file, unsaved changes, clips) and the ones opened or saved recently.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "close_project",
+  "title": "Close project",
+  "description": "Closes the project in front, leaving an empty one in its place. It refuses when there are unsaved changes: save it with save_project_as first, or pass discard to throw the changes away.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "discard": {
+     "type": "boolean",
+     "description": "Throw the unsaved changes away instead of refusing. Nobody is asked."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "clear_recents",
+  "title": "Clear recent projects",
+  "description": "Empties the Open Recent list (File › Open Recent › Clear Menu).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "close_tab",
+  "title": "Close tab",
+  "description": "Closes a tab: the one in front, or another one by its number in list_projects. It refuses when that tab has unsaved changes: save it with save_project_as first, or pass discard to throw them away.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "index": {
+     "type": "integer",
+     "description": "Which tab to close, counting from 0 as list_projects does. The one in front if left out."
+    },
+    "discard": {
+     "type": "boolean",
+     "description": "Throw the unsaved changes away instead of refusing. Nobody is asked."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "get_settings",
+  "title": "Get settings",
+  "description": "The app's settings: the theme, how times are shown, whether Magic is on and whether the agents' connection is on.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_settings",
+  "title": "Set settings",
+  "description": "Changes the app's settings: the theme, how times are shown, whether Magic is on and whether the agents' connection is on. Leaves out what isn't given. Turning the agents off ends this very connection.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "theme": {
+     "type": "string",
+     "description": "The theme: auto, moga, dark, grey, amber or light."
+    },
+    "time_style": {
+     "type": "string",
+     "description": "How times are shown: timecode or simple."
+    },
+    "magic_enabled": {
+     "type": "boolean",
+     "description": "Whether Magic is on."
+    },
+    "autosave": {
+     "type": "boolean",
+     "description": "Save projects automatically."
+    },
+    "media_layout": {
+     "type": "string",
+     "description": "Media library: thumbnails or list."
+    },
+    "fcpxml_export": {
+     "type": "boolean",
+     "description": "Offer FCPXML in the export window."
+    },
+    "play_from_skimmer": {
+     "type": "boolean",
+     "description": "Play starts where the pointer is skimming."
+    },
+    "magic_show_work": {
+     "type": "boolean",
+     "description": "Show Magic at work."
+    },
+    "speech_language": {
+     "type": "string",
+     "description": "Language for captions and search, a locale from get_settings; empty is automatic."
+    },
+    "agents_enabled": {
+     "type": "boolean",
+     "description": "Whether the agents' connection is on; false ends this very connection."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "magic",
+  "title": "Magic",
+  "description": "What Magic is doing: status says whether it's running, its stage and what it's up to; stop stops it (whatever it has done so far is put back). For a local automatic edit use auto_edit; Magic with AI asks the person in its window what to do.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "status",
+      "stop"
+     ]
+    }
+   },
+   "required": [
+    "action"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "precompose",
+  "title": "Pre-compose layers",
+  "description": "After Effects Pre-compose (⌘⌥P): moves the given clip_ids (or current selection) into a nested composition and replaces them with a single Pre-comp layer on the timeline.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "description": "Optional clip UUIDs to pre-compose; omits to use the current timeline selection.",
+     "items": {
+      "type": "string"
+     }
+    },
+    "name": {
+     "type": "string",
+     "description": "Optional name for the new pre-composition (e.g. 'Intro Badge')."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_compositions",
+  "title": "List compositions",
+  "description": "Lists Main Comp and all nested compositions (Pre-comps) in the project, with id, name, clips count, duration and active flag.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "switch_composition",
+  "title": "Switch or create composition",
+  "description": "Switches the timeline tab to 'main' (Main Comp) or to a composition by id or name; pass create: true to create and open a new empty composition.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "Composition id, name, or 'main' for Main Comp."
+    },
+    "create": {
+     "type": "boolean",
+     "description": "If true, creates a new empty composition with `name` and opens it."
+    },
+    "name": {
+     "type": "string",
+     "description": "Name when creating a new composition."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "rename_composition",
+  "title": "Rename composition",
+  "description": "Renames a nested composition (Pre-comp). Main Comp can't be renamed. One undo step.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "Composition id or name."
+    },
+    "name": {
+     "type": "string",
+     "description": "The new name."
+    }
+   },
+   "required": [
+    "target",
+    "name"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "delete_composition",
+  "title": "Delete composition",
+  "description": "Deletes a nested composition and every Pre-comp layer that uses it, in all compositions. Main Comp can't be deleted; deleting the open one goes back to Main Comp. One undo step.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "Composition id or name."
+    }
+   },
+   "required": [
+    "target"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "reveal_properties",
+  "title": "Reveal layer properties",
+  "description": "Shows property rows under layers in the timeline, like After Effects' U, P, S, R and T keys. Changes only the view. Returns the tracks left showing rows.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "mode": {
+     "type": "string",
+     "description": "all, keyframed (U: only properties with keyframes), position, scale, rotation, opacity, or none to collapse."
+    },
+    "clip_ids": {
+     "type": "array",
+     "description": "Layers (clips) to act on; omit for the current selection, or every video track when nothing is selected.",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "mode"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "color_match",
+  "title": "AI Color Match",
+  "description": "Sets the Color of video and photo clips (exposure, contrast, saturation, temperature, tint and the shadows/midtones/highlights wheels) so they look like a reference: another clip, a library item or a picture file. Measured on a frame of each, on this machine. One undo step. Give one of reference_clip_id, reference_asset_id or reference_path.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The clips to change."
+    },
+    "reference_clip_id": {
+     "type": "string",
+     "description": "A timeline clip to look like, as it shows now (its grade included)."
+    },
+    "reference_asset_id": {
+     "type": "string",
+     "description": "A library item to look like."
+    },
+    "reference_path": {
+     "type": "string",
+     "description": "A picture file to look like."
+    },
+    "reference_time": {
+     "type": "number",
+     "description": "Which frame of the reference: timeline seconds for a clip, seconds into the file for a library item (default: the middle)."
+    },
+    "strength": {
+     "type": "number",
+     "description": "0...1, how far to go (default 1)."
+    },
+    "sliders": {
+     "type": "boolean",
+     "description": "true: only set the Color sliders and wheels (editable, but a rougher match). Default false: remap the clip's colors tone by tone to the reference's, stored as a look (.cube) that replaces the clip's look."
+    }
+   },
+   "required": [
+    "clip_ids"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "add_primitive",
+  "title": "Add 3D primitive",
+  "description": "Adds a real 3D solid (cube, sphere, cylinder, cone, torus, capsule or pyramid) to the library and, by default, to the timeline as a 3D layer. It is lit by the scene, casts and receives shadows and reflects the studio environment; shape it with set_transform (pos_z, rot_x/y, scale, mat_metal, mat_rough).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "shape": {
+     "type": "string",
+     "enum": [
+      "cube",
+      "sphere",
+      "cylinder",
+      "cone",
+      "torus",
+      "capsule",
+      "pyramid"
+     ]
+    },
+    "color": {
+     "type": "string",
+     "description": "Hex colour, e.g. D63A2F (default light grey)."
+    },
+    "start": {
+     "type": "number",
+     "description": "Seconds (default: the end of the track)."
+    },
+    "duration": {
+     "type": "number",
+     "description": "Seconds (default 5)."
+    },
+    "track": {
+     "type": "string",
+     "description": "V1, V2… (default V1)."
+    },
+    "add_to_timeline": {
+     "type": "boolean",
+     "description": "false: only add it to the library (default true)."
+    }
+   },
+   "required": [
+    "shape"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "motion_sequence",
+  "title": "Sequence layers",
+  "description": "Deathcore Motion Tools: spreads the clips in time. down = top layer first, up = bottom first, random, chain = each starts where the previous ends. Groups of `step` clips start `offset` frames apart. One undo step. Refused if a clip would land on another one of its track.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The clips to spread (at least 2)."
+    },
+    "action": {
+     "type": "string"
+    },
+    "offset": {
+     "type": "number",
+     "description": "Frames between groups (default 5)."
+    },
+    "step": {
+     "type": "number",
+     "description": "Clips per group (default 1)."
+    }
+   },
+   "required": [
+    "clip_ids",
+    "action"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "motion_keys",
+  "title": "Keyframe operations",
+  "description": "Deathcore Motion Tools, over ALL keyframes of the clips: curve (linear, hold, ease, ease_in, ease_out, back, elastic, bounce), snap to the nearest frame, clone / clone_reverse the animation starting at `at` (default: the clip's start), bezier = ease with `in` / `out` influence in %, cycle / pingpong / offset / continue = repeat the animation until the end of the clip.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The clips to change."
+    },
+    "action": {
+     "type": "string"
+    },
+    "in": {
+     "type": "number",
+     "description": "Incoming influence 1...100 (bezier)."
+    },
+    "out": {
+     "type": "number",
+     "description": "Outgoing influence 1...100 (bezier)."
+    },
+    "at": {
+     "type": "number",
+     "description": "Timeline seconds (clone, clone_reverse)."
+    }
+   },
+   "required": [
+    "clip_ids",
+    "action"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "motion_anchor",
+  "title": "Anchor point",
+  "description": "Deathcore Motion Tools: moves the pivot of Scale and Rotation without moving the picture (the position is compensated). x, y in layer units: -1 left/top edge, 0 centre, 1 right/bottom edge. Refused for clips with an animated zoom, X/Y move or position/scale/rotation keyframes.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The clips to change."
+    },
+    "x": {
+     "type": "number",
+     "description": "-1...1"
+    },
+    "y": {
+     "type": "number",
+     "description": "-1...1"
+    }
+   },
+   "required": [
+    "clip_ids",
+    "x",
+    "y"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "motion_depth",
+  "title": "Depth and 3D",
+  "description": "Deathcore Motion Tools: distribute = spreads the clips along Z by layer order (top = 0, each next `step` px further back, and turns them 3D); toggle_3d = flips each clip's 3D layer; reset_rotation = zeroes X/Y/Z rotation.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The clips to change."
+    },
+    "action": {
+     "type": "string"
+    },
+    "step": {
+     "type": "number",
+     "description": "Z step in pixels (default 200)."
+    }
+   },
+   "required": [
+    "clip_ids",
+    "action"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "remove_track",
+  "title": "Remove track",
+  "description": "Removes a track and the clips on it (undo brings them back). The last video or audio track stays.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "track": {
+     "type": "string",
+     "description": "V1, V2… or A1, A2…"
+    }
+   },
+   "required": [
+    "track"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "even_out_levels",
+  "title": "Even out audio levels",
+  "description": "Sets each audio clip's gain so they all play at the same typical level (-20 dB), measured from the waveform.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Audio clips; empty or left out: every audio clip."
+    },
+    "match_output": {
+     "type": "boolean",
+     "description": "Meet at the middle of where they play now, counting track gain."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "close_gaps",
+  "title": "Close gaps",
+  "description": "Closes the empty stretches on tracks. With `at`, only the gap at that time on one track.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tracks": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "V1, A1…; left out: all tracks."
+    },
+    "at": {
+     "type": "number",
+     "description": "A time inside the gap, in seconds (needs exactly one track)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "ripple_trim",
+  "title": "Ripple trim to time",
+  "description": "Cuts away the start or end of the clips under a time (default: the playhead) up to that time, and closes the hole.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "side": {
+     "type": "string",
+     "enum": [
+      "start",
+      "end"
+     ]
+    },
+    "time": {
+     "type": "number",
+     "description": "Seconds."
+    }
+   },
+   "required": [
+    "side"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "copy_properties",
+  "title": "Copy properties",
+  "description": "Copies one clip's settings onto others (Paste Properties): transform, mask, fades, grade, level… `grade` copies only the colour.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "from_clip_id": {
+     "type": "string",
+     "description": "The clip to copy."
+    },
+    "to_clip_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The clips to change."
+    },
+    "only": {
+     "type": "string",
+     "enum": [
+      "all",
+      "grade"
+     ]
+    }
+   },
+   "required": [
+    "from_clip_id",
+    "to_clip_ids"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "remove_media",
+  "title": "Remove media",
+  "description": "Takes items or folders out of the library (files stay on disk). If clips use them, remove_clips must be true.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Library item ids."
+    },
+    "folders": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Linked folder paths."
+    },
+    "remove_clips": {
+     "type": "boolean",
+     "description": "Delete the timeline clips that use them too."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "reload_media",
+  "title": "Reload media",
+  "description": "Reads files again from disk after they changed.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Library item ids."
+    },
+    "folders": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Linked folder paths."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "relink_media",
+  "title": "Relink media",
+  "description": "Points a missing library item, or a moved linked folder, at where it is now.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "asset_id": {
+     "type": "string",
+     "description": "The library item."
+    },
+    "folder": {
+     "type": "string",
+     "description": "Or: the linked folder's old path."
+    },
+    "path": {
+     "type": "string",
+     "description": "The new file or folder (absolute)."
+    }
+   },
+   "required": [
+    "path"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "export_lottie",
+  "title": "Export Lottie",
+  "description": "Writes the composition as a Lottie .json. Reports what Lottie couldn't express. Never overwrites.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "Absolute .json path (default: ~/Movies/<name>.json)."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_shortcuts",
+  "title": "List shortcuts",
+  "description": "Every action that can have a keyboard shortcut, with its current one.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_shortcut",
+  "title": "Set shortcut",
+  "description": "Changes a keyboard shortcut. Give action and key (plus modifiers), or reset/clear it; reset_all restores every default.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "description": "An id from list_shortcuts."
+    },
+    "key": {
+     "type": "string",
+     "description": "A character, or space, delete, forwardDelete, left, right, up, down, home, end, return, tab, pageUp, pageDown."
+    },
+    "command": {
+     "type": "boolean",
+     "description": "⌘"
+    },
+    "shift": {
+     "type": "boolean",
+     "description": "⇧"
+    },
+    "option": {
+     "type": "boolean",
+     "description": "⌥"
+    },
+    "control": {
+     "type": "boolean",
+     "description": "⌃"
+    },
+    "reset": {
+     "type": "boolean",
+     "description": "Back to the default."
+    },
+    "clear": {
+     "type": "boolean",
+     "description": "No shortcut."
+    },
+    "reset_all": {
+     "type": "boolean",
+     "description": "Restore every default."
+    }
+   },
+   "required": []
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ }
+]

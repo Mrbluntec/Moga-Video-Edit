@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../media/thumbnail.h"
+
 #include <QQuickImageProvider>
 #include <QUrl>
 
@@ -53,6 +54,36 @@ public:
                 && url.isLocalFile()) {
                 const std::atomic<bool> cancel{false};
                 result = moga::mediaWaveform(url.toLocalFile(), from, duration, cancel);
+            }
+        }
+        if (result.isNull()) {
+            result = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+            result.fill(Qt::transparent);
+        }
+        if (size)
+            *size = result.size();
+        return result;
+    }
+};
+
+// Hover scrubbing in the Media panel: id is "<seconds>/<encoded url>". Each worker thread keeps the
+// last file it opened, so moving the pointer over one clip seeks instead of reopening.
+class SkimProvider final : public QQuickImageProvider {
+public:
+    SkimProvider() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
+
+    QImage requestImage(const QString &id, QSize *size, const QSize &requested) override
+    {
+        Q_UNUSED(requested);
+        QImage result;
+        const auto fields = id.split(QLatin1Char('/'));
+        if (fields.size() == 2) {
+            const QUrl url(QUrl::fromPercentEncoding(
+                QByteArray::fromBase64(fields.at(1).toLatin1().replace('_', '/'))));
+            bool ok = false;
+            const double seconds = fields.at(0).toDouble(&ok);
+            if (ok && seconds >= 0 && url.isLocalFile()) {
+                result = moga::mediaFrameAt(url.toLocalFile(), seconds, QSize(320, 180));
             }
         }
         if (result.isNull()) {

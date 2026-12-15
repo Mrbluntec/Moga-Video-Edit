@@ -4,6 +4,7 @@
 
 #include "keyframes.h"
 #include "projectio.h"
+#include "vectormodel.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace moga {
@@ -2176,6 +2178,291 @@ bool EditSession::setMatte(const QString &clipId, const QString &matteClipId, co
             : QStringLiteral("alpha");
         c.raw.insert(QLatin1String("matteClipID"), matteClipId);
         c.raw.insert(QLatin1String("matteMode"), how);
+        return true;
+    });
+}
+
+namespace {
+
+int videoIndex(const Project &p, const QString &trackId)
+{
+    for (int i = 0; i < p.videoTracks.size(); ++i)
+        if (p.videoTracks.at(i).id == trackId)
+            return i;
+    return -1;
+}
+
+const char *parentKey(const Clip &c)
+{
+    return c.kind == QLatin1String("camera") ? "camera3D" : c.kind == QLatin1String("light") ? "light3D" : "layer3D";
+}
+
+QString parentIdOf(const Clip &c)
+{
+    return c.raw.value(QLatin1String(parentKey(c))).toObject().value(QLatin1String("parentID")).toString();
+}
+
+bool offersParent(const Project &p, const Clip &c, const Clip &other)
+{
+    if (other.id == c.id || other.kind == kAudio || other.kind == QLatin1String("camera")
+        || other.kind == QLatin1String("light") || c.kind == kAudio)
+        return false;
+    if (c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+        return true;
+    const int mine = videoIndex(p, c.trackId), theirs = videoIndex(p, other.trackId);
+    return mine >= 0 && theirs >= 0 && theirs < mine;
+}
+
+} // namespace
+
+QStringList EditSession::parentCandidates(const QString &clipId) const
+{
+    QStringList out;
+    const Project &p = m_document.project;
+    const Clip *c = findClip(p, clipId);
+    if (!c)
+        return out;
+    // Lower tracks first, as the Mac menu lists them.
+    for (int t = 0; t < p.videoTracks.size(); ++t)
+        for (const Clip &other : p.clips)
+            if (other.trackId == p.videoTracks.at(t).id && offersParent(p, *c, other)
+                && other.id != clipId)
+                out << other.id;
+    return out;
+}
+
+QString EditSession::parentOf(const QString &clipId) const
+{
+    const Clip *c = findClip(m_document.project, clipId);
+    return c ? parentIdOf(*c) : QString();
+}
+
+bool EditSession::setParent(const QString &clipId, const QString &parentId)
+{
+    return edit(QStringLiteral("Parent"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        const char *key = parentKey(c);
+        QJsonObject object = c.raw.value(QLatin1String(key)).toObject();
+        if (parentId.isEmpty()) {
+            if (!object.contains(QLatin1String("parentID")))
+                return false;
+            object.remove(QLatin1String("parentID"));
+        } else {
+            const qsizetype j = indexOfClip(p, parentId);
+            if (j < 0 || !offersParent(p, c, p.clips[j]))
+                return false;
+            // Nobody is their own ancestor: walk up from the new parent.
+            QSet<QString> seen;
+            for (QString up = parentId; !up.isEmpty() && !seen.contains(up);) {
+                if (up == clipId)
+                    return false;
+                seen.insert(up);
+                const Clip *above = findClip(p, up);
+                up = above ? parentIdOf(*above) : QString();
+            }
+            if (object.isEmpty() && std::strcmp(key, "layer3D") == 0)
+                object.insert(QLatin1String("is3D"), true); // like the Mac's Parent menu
+            object.insert(QLatin1String("parentID"), parentId);
+        }
+        c.raw.insert(QLatin1String(key), object);
+        return true;
+    });
+}
+
+namespace {
+
+QJsonObject defaultShutter()
+{
+    return {{"enabled", true}, {"shutterAngle", 180.0}, {"shutterPhase", -90.0}, {"samples", 16}};
+}
+
+bool blurrable(const Clip &c)
+{
+    return c.kind == QLatin1String("video") || c.kind == QLatin1String("image") || c.kind == QLatin1String("solid")
+        || c.kind == QLatin1String("text") || c.kind == QLatin1String("model3D");
+}
+
+} // namespace
+
+bool EditSession::is3D(const QString &clipId) const
+{
+    const Clip *c = findClip(m_document.project, clipId);
+    return c && c->raw.value(QLatin1String("layer3D")).toObject().value(QLatin1String("is3D")).toBool();
+}
+
+bool EditSession::set3D(const QString &clipId, bool on)
+{
+    return edit(QStringLiteral("3D Layer"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.kind == kAudio)
+            return false;
+        QJsonObject object = c.raw.value(QLatin1String("layer3D")).toObject();
+        if (object.value(QLatin1String("is3D")).toBool() == on)
+            return false;
+        object.insert(QLatin1String("is3D"), on);
+        if (!on && object.size() == 1)
+            c.raw.remove(QLatin1String("layer3D"));
+        else
+            c.raw.insert(QLatin1String("layer3D"), object);
+        return true;
+    });
+}
+
+QJsonObject EditSession::sequenceMotionBlur() const
+{
+    return m_document.project.raw.value(QLatin1String("motionBlur")).toObject();
+}
+
+bool EditSession::setMotionBlur(const QStringList &clipIds, bool on)
+{
+    return edit(QStringLiteral("Motion Blur"), false, [&](Project &p) {
+        bool any = false;
+        for (Clip &c : p.clips) {
+            if (!clipIds.contains(c.id) || !blurrable(c) || isLocked(p, c.trackId))
+                continue;
+            if (on)
+                c.raw.insert(QLatin1String("motionBlur"), true);
+            else
+                c.raw.remove(QLatin1String("motionBlur"));
+            any = true;
+        }
+        if (any && on && !p.raw.value(QLatin1String("motionBlur")).isObject())
+            p.raw.insert(QLatin1String("motionBlur"), defaultShutter());
+        return any;
+    });
+}
+
+bool EditSession::setSequenceMotionBlur(const QString &field, const QVariant &value)
+{
+    return edit(QStringLiteral("Motion Blur Settings"), false, [&](Project &p) {
+        QJsonObject blur = p.raw.value(QLatin1String("motionBlur")).isObject()
+            ? p.raw.value(QLatin1String("motionBlur")).toObject()
+            : defaultShutter();
+        if (field == QLatin1String("enabled")) {
+            blur.insert(QLatin1String("enabled"), value.toBool());
+        } else {
+            bool ok = false;
+            const double n = value.toDouble(&ok);
+            if (!ok || !std::isfinite(n))
+                return false;
+            if (field == QLatin1String("shutterAngle"))
+                blur.insert(field, std::clamp(n, 0.0, 720.0));
+            else if (field == QLatin1String("shutterPhase"))
+                blur.insert(field, std::clamp(n, -360.0, 360.0));
+            else if (field == QLatin1String("samples"))
+                blur.insert(field, std::clamp(int(std::lround(n)), 2, 64));
+            else
+                return false;
+        }
+        p.raw.insert(QLatin1String("motionBlur"), blur);
+        return true;
+    });
+}
+
+int EditSession::addVectorMask(const QString &clipId, const QString &shape)
+{
+    static const QStringList shapes{"rectangle", "ellipse", "star", "polygon"};
+    if (!shapes.contains(shape))
+        return -1;
+    int index = -1;
+    edit(QStringLiteral("Add Mask"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.kind == kAudio || c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+            return false;
+        QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        QJsonObject mask = vmask::make(shape);
+        if (!masks.isEmpty()) { // a second mask starts smaller, so it shows
+            mask.insert("width", 0.3);
+            mask.insert("height", 0.3);
+            vmask::regenerate(mask);
+        }
+        index = int(masks.size());
+        masks.append(mask);
+        c.raw.insert(QLatin1String("vectorMasks"), masks);
+        return true;
+    });
+    return index;
+}
+
+bool EditSession::setVectorMask(const QString &clipId, int index, const QString &field, const QVariant &value)
+{
+    return edit(QStringLiteral("Edit Mask"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        if (index < 0 || index >= masks.size())
+            return false;
+        QJsonObject mask = masks.at(index).toObject();
+        bool shapeChanged = false;
+        if (field == QLatin1String("mode")) {
+            const QString mode = value.toString();
+            if (mode != "add" && mode != "subtract" && mode != "intersect" && mode != "difference")
+                return false;
+            mask.insert(field, mode);
+        } else if (field == QLatin1String("shape")) {
+            const QString shape = value.toString();
+            if (shape != "rectangle" && shape != "ellipse" && shape != "star" && shape != "polygon")
+                return false;
+            mask.insert(field, shape);
+            shapeChanged = true;
+        } else if (field == QLatin1String("inverted") || field == QLatin1String("fillEnabled")) {
+            mask.insert(field, value.toBool());
+        } else {
+            struct Range { const char *name; double lo, hi; bool geometry; };
+            static const Range ranges[] = {
+                {"x", -1, 2, true}, {"y", -1, 2, true}, {"width", 0.01, 4, true}, {"height", 0.01, 4, true},
+                {"corner", 0, 1, true}, {"points", 3, 24, true}, {"inner", 0.05, 1, true},
+                {"feather", 0, 1000, false}, {"expansion", -500, 500, false}, {"opacity", 0, 1, false},
+                {"offsetX", -2, 2, false}, {"offsetY", -2, 2, false}};
+            const Range *range = nullptr;
+            for (const Range &r : ranges)
+                if (field == QLatin1String(r.name))
+                    range = &r;
+            bool ok = false;
+            const double n = value.toDouble(&ok);
+            if (!range || !ok || !std::isfinite(n))
+                return false;
+            const double v = std::clamp(n, range->lo, range->hi);
+            if (field == QLatin1String("points"))
+                mask.insert(field, int(std::lround(v)));
+            else
+                mask.insert(field, v);
+            shapeChanged = range->geometry;
+        }
+        if (shapeChanged)
+            vmask::regenerate(mask);
+        masks.replace(index, mask);
+        c.raw.insert(QLatin1String("vectorMasks"), masks);
+        return true;
+    });
+}
+
+bool EditSession::removeVectorMask(const QString &clipId, int index)
+{
+    return edit(QStringLiteral("Delete Mask"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        if (index < 0 || index >= masks.size())
+            return false;
+        masks.removeAt(index);
+        if (masks.isEmpty())
+            c.raw.remove(QLatin1String("vectorMasks"));
+        else
+            c.raw.insert(QLatin1String("vectorMasks"), masks);
         return true;
     });
 }
