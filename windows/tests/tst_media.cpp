@@ -1,0 +1,506 @@
+#include "exporter.h"
+#include "mixer.h"
+#include "probe.h"
+#include "projectio.h"
+#include "renderer.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QPainter>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <cmath>
+#include <vector>
+
+using namespace moga;
+
+namespace {
+
+QString dataPath(const QString &name) { return QString::fromUtf8(MOGA_TEST_DATA) + QLatin1Char('/') + name; }
+
+Track track(const QString &id, const QString &kind)
+{
+    Track t;
+    t.id = id;
+    t.kind = kind;
+    return t;
+}
+
+// 320x180 at 30 fps with two video tracks and one audio track; the asset "a" is a test clip.
+Project emptyProject()
+{
+    Project p;
+    p.width = 320;
+    p.height = 180;
+    p.fps = 30;
+    p.videoTracks = {track("V1", "video"), track("V2", "video")};
+    p.audioTracks = {track("A1", "audio")};
+    MediaAsset a;
+    a.id = "a";
+    a.kind = "video";
+    a.name = "a_clip";
+    a.duration = 5;
+    a.hasAudio = true;
+    a.resolvedPath = dataPath("a_clip.mp4");
+    p.assets = {a};
+    return p;
+}
+
+Clip clip(const QString &id, const QString &kind, const QString &trackId, double start, double duration)
+{
+    Clip c;
+    c.id = id;
+    c.kind = kind;
+    c.trackId = trackId;
+    c.start = start;
+    c.duration = duration;
+    if (kind == "video" || kind == "audio")
+        c.assetId = "a";
+    return c;
+}
+
+QJsonObject rgb(double r, double g, double b) { return {{"r", r}, {"g", g}, {"b", b}, {"a", 1.0}}; }
+
+Clip solid(const QString &id, const QString &trackId, double start, double duration, const QJsonObject &color)
+{
+    Clip c = clip(id, "solid", trackId, start, duration);
+    c.raw["color"] = color;
+    return c;
+}
+
+QImage frame(const Project &p, double t, const QString &comp = {})
+{
+    FrameRenderer renderer;
+    return renderer.render(p, comp, t, QSize(320, 180));
+}
+
+double brightness(const QImage &image)
+{
+    double sum = 0;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            sum += qGray(image.pixel(x, y));
+    return sum / (double(image.width()) * image.height());
+}
+
+double difference(const QImage &a, const QImage &b)
+{
+    double sum = 0;
+    for (int y = 0; y < a.height(); ++y)
+        for (int x = 0; x < a.width(); ++x) {
+            const QRgb p = a.pixel(x, y), q = b.pixel(x, y);
+            sum += std::abs(qRed(p) - qRed(q)) + std::abs(qGreen(p) - qGreen(q)) + std::abs(qBlue(p) - qBlue(q));
+        }
+    return sum / (3.0 * a.width() * a.height());
+}
+
+std::vector<float> samples(const Project &p, double start, double seconds, const QString &comp = {})
+{
+    AudioMixer mixer;
+    std::vector<float> out(size_t(seconds * AudioMixer::kSampleRate) * 2);
+    mixer.mix(p, comp, start, int(out.size() / 2), out.data());
+    return out;
+}
+
+double rms(const std::vector<float> &v)
+{
+    double sum = 0;
+    for (float s : v)
+        sum += double(s) * s;
+    return v.empty() ? 0 : std::sqrt(sum / double(v.size()));
+}
+
+Project soundProject()
+{
+    Project p = emptyProject();
+    p.clips = {clip("s", "audio", "A1", 0, 3)};
+    return p;
+}
+
+// The same clip inside "sub", shown by a precomp layer on the main timeline.
+Project precompProject()
+{
+    Project p = emptyProject();
+    Composition sub;
+    sub.id = "sub";
+    sub.name = "Pre-comp 1";
+    sub.width = p.width;
+    sub.height = p.height;
+    sub.fps = p.fps;
+    sub.videoTracks = p.videoTracks;
+    sub.audioTracks = p.audioTracks;
+    sub.clips = {clip("v", "video", "V1", 0, 3), clip("s", "audio", "A1", 0, 3)};
+    p.compositions = QList<Composition>{sub};
+    Clip layer = clip("layer", "solid", "V1", 1, 2);
+    layer.precompId = "sub";
+    p.clips = {layer};
+    return p;
+}
+
+} // namespace
+
+class TestMedia : public QObject {
+    Q_OBJECT
+
+private slots:
+    void probe()
+    {
+        QString error;
+        const auto info = probeMedia(dataPath("a_clip.mp4"), &error);
+        QVERIFY2(info, qPrintable(error));
+        QCOMPARE(info->kind, QString("video"));
+        QCOMPARE(info->width, 640);
+        QCOMPARE(info->height, 360);
+        QVERIFY(std::abs(info->fps - 30) < 0.1);
+        QVERIFY(std::abs(info->duration - 5) < 0.1);
+        QVERIFY(info->hasAudio);
+
+        QTemporaryDir dir;
+        QImage picture(40, 30, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        QVERIFY(picture.save(dir.filePath("p.png")));
+        const auto still = probeMedia(dir.filePath("p.png"), &error);
+        QVERIFY2(still, qPrintable(error));
+        QCOMPARE(still->kind, QString("image"));
+        QCOMPARE(still->width, 40);
+        QCOMPARE(still->duration, 0.0);
+
+        QVERIFY(!probeMedia(dir.filePath("missing.mp4"), &error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void videoFrames()
+    {
+        Project p = emptyProject();
+        p.clips = {clip("v", "video", "V1", 0, 4)};
+        const QImage first = frame(p, 0.5);
+        QCOMPARE(first.size(), QSize(320, 180));
+        QVERIFY(brightness(first) > 10);
+        QCOMPARE(brightness(frame(p, 4.5)), 0.0);
+
+        // Sequential reads must give the same picture as a cold seek.
+        FrameRenderer renderer;
+        QImage walked;
+        for (int n = 0; n <= 75; ++n)
+            walked = renderer.render(p, {}, n / 30.0, QSize(320, 180));
+        QVERIFY(difference(walked, frame(p, 2.5)) < 0.5);
+        QVERIFY(difference(walked, first) > 0.5);
+        QVERIFY(difference(renderer.render(p, {}, 0.5, QSize(320, 180)), first) < 0.5);
+    }
+
+    void speedAndReverse()
+    {
+        Project p = emptyProject();
+        p.clips = {clip("v", "video", "V1", 0, 5)};
+        const QImage at3 = frame(p, 3.0);
+
+        p.clips[0].speed = 2;
+        p.clips[0].duration = 2.5;
+        QVERIFY(difference(frame(p, 1.5), at3) < 0.5);
+
+        p.clips[0].speed = 1;
+        p.clips[0].duration = 5;
+        p.clips[0].raw["reversed"] = true;
+        // Reversed, timeline 2 s shows the frame that ends at file time 3 s.
+        Project forward = emptyProject();
+        forward.clips = {clip("v", "video", "V1", 0, 5)};
+        QVERIFY(difference(frame(p, 2.0), frame(forward, 89 / 30.0)) < 0.5);
+
+        FrameRenderer renderer;
+        QImage walked;
+        for (int n = 0; n <= 60; ++n)
+            walked = renderer.render(p, {}, n / 30.0, QSize(320, 180));
+        QVERIFY(difference(walked, frame(p, 2.0)) < 0.5);
+    }
+
+    void transformAndOpacity()
+    {
+        Project p = emptyProject();
+        p.clips = {solid("s", "V1", 0, 2, rgb(1, 0, 0))};
+        p.clips[0].raw["transform"] = QJsonObject{{"scale", 0.5}, {"x", 0.25}, {"y", 0.0}};
+        QImage image = frame(p, 1);
+        QCOMPARE(image.pixelColor(240, 90), QColor(Qt::red));
+        QCOMPARE(image.pixelColor(20, 90), QColor(Qt::black));
+        QCOMPARE(image.pixelColor(240, 10), QColor(Qt::black));
+
+        const QJsonArray keys{QJsonObject{{"t", 0.0}, {"v", 0.0}, {"ease", "linear"}},
+                              QJsonObject{{"t", 2.0}, {"v", 1.0}}};
+        p.clips[0].raw["anim"] = QJsonObject{{"tracks", QJsonObject{{"opacity", QJsonObject{{"keys", keys}}}}}};
+        QVERIFY(std::abs(frame(p, 1).pixelColor(240, 90).red() - 128) <= 2);
+
+        p.clips = {solid("s", "V1", 0, 2, rgb(1, 1, 1))};
+        p.clips[0].fadeIn = 1;
+        QVERIFY(std::abs(frame(p, 0.5).pixelColor(160, 90).red() - 128) <= 2);
+        QCOMPARE(frame(p, 1.5).pixelColor(160, 90), QColor(Qt::white));
+
+        p.videoTracks[0].hidden = true;
+        QCOMPARE(brightness(frame(p, 1.5)), 0.0);
+    }
+
+    void blendAndGrade()
+    {
+        Project p = emptyProject();
+        p.clips = {solid("low", "V1", 0, 1, rgb(1, 1, 0)), solid("top", "V2", 0, 1, rgb(0, 1, 1))};
+        p.clips[1].raw["blend"] = "multiply";
+        QCOMPARE(frame(p, 0.5).pixelColor(160, 90), QColor(0, 255, 0));
+
+        p = emptyProject();
+        p.clips = {clip("v", "video", "V1", 0, 2)};
+        p.clips[0].raw["grade"] = QJsonObject{{"saturation", -100.0}};
+        const QImage grey = frame(p, 1);
+        for (int x = 10; x < 320; x += 50) {
+            const QColor c = grey.pixelColor(x, 90);
+            QVERIFY(std::abs(c.red() - c.green()) <= 1 && std::abs(c.green() - c.blue()) <= 1);
+        }
+        p.clips[0].raw["grade"] = QJsonObject{{"exposure", -1.0}};
+        const double darker = brightness(frame(p, 1));
+        p.clips[0].raw.remove("grade");
+        QVERIFY(darker < brightness(frame(p, 1)) * 0.7);
+    }
+
+    void transitions()
+    {
+        Project p = emptyProject();
+        p.clips = {solid("a", "V1", 0, 2, rgb(1, 0, 0)), solid("b", "V1", 2, 2, rgb(0, 0, 1))};
+        p.clips[1].transitionIn = Transition{"dissolve", 1.0, {}};
+        // Solids have unlimited footage, so the dissolve ends at the cut.
+        const QColor half = frame(p, 1.5).pixelColor(160, 90);
+        QVERIFY(std::abs(half.red() - 128) <= 3 && std::abs(half.blue() - 128) <= 3);
+        QCOMPARE(frame(p, 0.5).pixelColor(160, 90), QColor(Qt::red));
+        QCOMPARE(frame(p, 2.5).pixelColor(160, 90), QColor(Qt::blue));
+
+        p.clips[1].transitionIn->kind = "wipe";
+        QImage image = frame(p, 1.5);
+        QCOMPARE(image.pixelColor(20, 90), QColor(Qt::blue));
+        QCOMPARE(image.pixelColor(300, 90), QColor(Qt::red));
+
+        p.clips[1].transitionIn->kind = "slide";
+        image = frame(p, 1.5);
+        QCOMPARE(image.pixelColor(20, 90), QColor(Qt::red));
+        QCOMPARE(image.pixelColor(300, 90), QColor(Qt::blue));
+
+        p.clips[1].transitionIn->kind = "dipToBlack";
+        QVERIFY(brightness(frame(p, 2.0)) < 2);
+        p.clips[1].transitionIn->kind = "dipToWhite";
+        QVERIFY(brightness(frame(p, 1.999)) > 200);
+
+        // Two pieces of the same file: the middle of the dissolve differs from both sides.
+        Project v = emptyProject();
+        v.clips = {clip("a", "video", "V1", 0, 1), clip("b", "video", "V1", 1, 1)};
+        v.clips[1].sourceStart = 3;
+        v.clips[1].transitionIn = Transition{"dissolve", 0.8, {}};
+        Project left = v, right = v;
+        left.clips.removeAt(1);
+        left.clips[0].duration = 2;
+        right.clips.removeAt(0);
+        right.clips[0].start = 0;
+        right.clips[0].duration = 2;
+        right.clips[0].sourceStart = 2;
+        right.clips[0].transitionIn.reset();
+        const QImage mid = frame(v, 0.6);
+        QVERIFY(difference(mid, frame(left, 0.6)) > 0.5);
+        QVERIFY(difference(mid, frame(right, 0.6)) > 0.5);
+    }
+
+    void titles()
+    {
+        Project p = emptyProject();
+        p.clips = {clip("t", "text", "V1", 0, 1)};
+        const QJsonObject outline{{"on", true}, {"color", rgb(1, 0, 0)}, {"width", 8.0}};
+        p.clips[0].raw["text"] = QJsonObject{{"string", "MOGA"}, {"size", 300.0}, {"color", rgb(1, 1, 1)},
+                                             {"x", 0.5}, {"y", 0.5}, {"outline", outline},
+                                             {"shadow", QJsonObject{{"on", true}}}};
+        const QImage image = frame(p, 0.5);
+        QVERIFY(brightness(image) > 3);
+        QCOMPARE(image.pixelColor(2, 2), QColor(Qt::black));
+    }
+
+    void precomps()
+    {
+        const Project p = precompProject();
+        QCOMPARE(brightness(frame(p, 0.5)), 0.0);
+        const QImage through = frame(p, 1.5);
+        QVERIFY(brightness(through) > 10);
+        QVERIFY(difference(through, frame(p, 0.5, "sub")) < 1);
+
+        QCOMPARE(rms(samples(p, 0, 0.5)), 0.0);
+        QVERIFY(rms(samples(p, 1.5, 0.5)) > 0.001);
+        QVERIFY(frame(p, 0, "nope").isNull());
+
+        QString error;
+        const auto sample = loadProject(dataPath("precomp.mogaproj"), &error);
+        QVERIFY2(sample, qPrintable(error));
+        QVERIFY(brightness(frame(sample->project, 0.5)) > 5);
+    }
+
+    void audio()
+    {
+        Project p = soundProject();
+        const double full = rms(samples(p, 1, 0.5));
+        QVERIFY(full > 0.001);
+        QCOMPARE(rms(samples(p, 3.5, 0.5)), 0.0);
+
+        // Consecutive blocks equal one long read: no seeks or gaps in between.
+        AudioMixer mixer;
+        const std::vector<float> whole = samples(p, 0, 1.0);
+        std::vector<float> pieces(whole.size());
+        for (int i = 0; i < 48000; i += 1000)
+            mixer.mix(p, {}, i / 48000.0, 1000, pieces.data() + size_t(i) * 2);
+        double worst = 0;
+        for (size_t i = 0; i < whole.size(); ++i)
+            worst = std::max(worst, std::abs(double(whole[i]) - pieces[i]));
+        QVERIFY2(worst < 1e-4, qPrintable(QString::number(worst)));
+
+        p.clips[0].fadeIn = 2;
+        QVERIFY(rms(samples(p, 0, 0.25)) < full * 0.3);
+        p.clips[0].fadeIn = 0;
+        p.clips[0].fadeOut = 2;
+        QVERIFY(rms(samples(p, 2.75, 0.25)) < full * 0.3);
+        p.clips[0].fadeOut = 0;
+
+        p.clips[0].gainDB = -20;
+        QVERIFY(std::abs(rms(samples(p, 1, 0.5)) / full - 0.1) < 0.005);
+        p.clips[0].gainDB = 0;
+        p.audioTracks[0].muted = true;
+        QCOMPARE(rms(samples(p, 1, 0.5)), 0.0);
+        p.audioTracks[0].muted = false;
+        p.audioTracks.append(track("A2", "audio"));
+        p.audioTracks[1].solo = true;
+        QCOMPARE(rms(samples(p, 1, 0.5)), 0.0);
+        p.audioTracks.removeLast();
+
+        p.clips[0].speed = 1.5;
+        QVERIFY(rms(samples(p, 1, 0.5)) > 0.001);
+        p.clips[0].speed = 1;
+        p.clips[0].raw["reversed"] = true;
+        AudioMixer back;
+        std::vector<float> block(2000);
+        double heard = 0;
+        for (int i = 0; i < 96; ++i) {
+            back.mix(p, {}, i * 1000 / 48000.0, 1000, block.data());
+            heard = std::max(heard, rms(block));
+        }
+        QVERIFY(heard > 0.001);
+    }
+
+    void crossfade()
+    {
+        Project p = emptyProject();
+        p.clips = {clip("v1", "video", "V1", 0, 1), clip("v2", "video", "V1", 1, 1),
+                   clip("a1", "audio", "A1", 0, 1), clip("a2", "audio", "A1", 1, 1)};
+        p.clips[0].linkId = p.clips[2].linkId = QStringLiteral("x");
+        p.clips[1].linkId = p.clips[3].linkId = QStringLiteral("y");
+        p.clips[1].sourceStart = p.clips[3].sourceStart = 2;
+        const std::vector<float> cut = samples(p, 0.5, 0.5);
+        p.clips[1].transitionIn = Transition{"dissolve", 0.5, {}};
+        const std::vector<float> crossed = samples(p, 0.5, 0.5);
+        QVERIFY(cut != crossed);
+        QVERIFY(rms(crossed) > 0.001);
+    }
+
+    void unsupported()
+    {
+        Project p = emptyProject();
+        QVERIFY(unsupportedFeatures(p).isEmpty());
+        p.clips = {clip("v", "video", "V1", 0, 1), clip("w", "video", "V1", 1, 1)};
+        p.clips[0].raw["greenScreen"] = QJsonObject{{"on", true}};
+        p.clips[1].raw["greenScreen"] = QJsonObject{{"on", true}};
+        p.clips[1].transitionIn = Transition{"spin", 0.5, {}};
+        p.clips[0].raw["blend"] = "hue";
+        QVERIFY(unsupportedFeatures(p).isEmpty());
+        p.clips[0].raw["blend"] = "unrecognizedBlend";
+        p.clips[1].transitionIn = Transition{"unrecognizedTransition", 0.5, {}};
+        QCOMPARE(unsupportedFeatures(p).size(), 2);
+    }
+
+    void exportMp4AndMov()
+    {
+        QString error;
+        const auto sample = loadProject(dataPath("precomp.mogaproj"), &error);
+        QVERIFY2(sample, qPrintable(error));
+        const Composition comp = sample->project.view({});
+        QTemporaryDir dir;
+
+        for (const QString &name : {QStringLiteral("salida ñ.mp4"), QStringLiteral("salida.mov")}) {
+            ExportOptions options;
+            options.path = dir.filePath(name);
+            double last = -1;
+            bool ordered = true;
+            QElapsedTimer timer;
+            timer.start();
+            const bool ok = exportMovie(sample->project, {}, options, [&](double v) {
+                ordered = ordered && v >= last;
+                last = v;
+                return true;
+            }, &error);
+            QVERIFY2(ok, qPrintable(error));
+            qInfo() << name << comp.width << "x" << comp.height << comp.duration() << "s exported in"
+                    << timer.elapsed() << "ms," << QFileInfo(options.path).size() << "bytes";
+            QVERIFY(ordered);
+            QCOMPARE(last, 1.0);
+
+            const auto info = probeMedia(options.path, &error);
+            QVERIFY2(info, qPrintable(error));
+            QCOMPARE(info->width, comp.width);
+            QCOMPARE(info->height, comp.height);
+            QVERIFY(info->hasAudio);
+            QVERIFY(std::abs(info->duration - comp.duration()) < 0.15);
+            QVERIFY(std::abs(info->fps - comp.fps) < 0.1);
+
+            // Reopened as media: same picture and sound as composed.
+            Project back = emptyProject();
+            back.assets[0].resolvedPath = options.path;
+            back.assets[0].duration = info->duration;
+            back.clips = {clip("v", "video", "V1", 0, info->duration), clip("s", "audio", "A1", 0, info->duration)};
+            FrameRenderer renderer;
+            const double diff = difference(renderer.render(back, {}, 0.5, QSize(320, 180)),
+                                           renderer.render(sample->project, {}, 0.5, QSize(320, 180)));
+            qInfo() << "mean pixel difference" << diff;
+            QVERIFY(diff < 8);
+            QVERIFY(std::abs(rms(samples(back, 0.5, 0.5)) - rms(samples(sample->project, 0.5, 0.5))) < 0.02);
+        }
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 2);
+    }
+
+    void exportCancelAndFailure()
+    {
+        Project p = emptyProject();
+        p.clips = {clip("v", "video", "V1", 0, 2)};
+        QTemporaryDir dir;
+        ExportOptions options;
+        options.path = dir.filePath("out.mp4");
+        QString error;
+        QVERIFY(!exportMovie(p, {}, options, [](double v) { return v < 0.3; }, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).isEmpty());
+
+        QFile previous(options.path);
+        QVERIFY(previous.open(QIODevice::WriteOnly));
+        previous.write("keep");
+        previous.close();
+        QVERIFY(!exportMovie(p, {}, options, [](double v) { return v < 0.3; }, &error));
+        QVERIFY(previous.open(QIODevice::ReadOnly));
+        QCOMPARE(previous.readAll(), QByteArray("keep"));
+        previous.close();
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+
+        // A finished export replaces the old file.
+        QVERIFY2(exportMovie(p, {}, options, {}, &error), qPrintable(error));
+        QVERIFY(QFileInfo(options.path).size() > 1000);
+
+        options.path = dir.filePath("no/such/folder/out.mp4");
+        QVERIFY(!exportMovie(p, {}, options, {}, &error));
+        options.path = dataPath("a_clip.mp4");
+        QVERIFY(!exportMovie(p, {}, options, {}, &error));
+        options.path = dir.filePath("empty.mp4");
+        QVERIFY(!exportMovie(emptyProject(), {}, options, {}, &error));
+        QVERIFY(!QFile::exists(options.path));
+    }
+};
+
+QTEST_MAIN(TestMedia)
+
+#include "tst_media.moc"

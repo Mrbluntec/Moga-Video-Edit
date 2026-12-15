@@ -1,0 +1,276 @@
+#pragma once
+
+#include "editsession.h"
+#include "player.h"
+#include "projectio.h"
+
+#include <QColor>
+#include <QImage>
+#include <QLockFile>
+#include <QObject>
+#include <QSet>
+#include <QTimer>
+#include <QUrl>
+#include <QVariantList>
+#include <QVariantMap>
+
+#include <atomic>
+#include <memory>
+
+// Bridge between the editing session, the player and the QML panels.
+class ProjectController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY documentChanged)
+    Q_PROPERTY(QStringList tabs READ tabs NOTIFY documentChanged)
+    Q_PROPERTY(int activeTab READ activeTab NOTIFY documentChanged)
+    Q_PROPERTY(QString fileName READ fileName NOTIFY documentChanged)
+    Q_PROPERTY(bool hasPath READ hasPath NOTIFY documentChanged)
+    Q_PROPERTY(QUrl folderUrl READ folderUrl NOTIFY documentChanged)
+    Q_PROPERTY(bool dirty READ dirty NOTIFY documentChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY documentChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY documentChanged)
+    Q_PROPERTY(QVariantList media READ media NOTIFY mediaChanged)
+    Q_PROPERTY(QVariantList compositions READ compositions NOTIFY compositionsChanged)
+    Q_PROPERTY(QString currentComposition READ currentComposition NOTIFY compositionChanged)
+    Q_PROPERTY(QVariantMap composition READ composition NOTIFY compositionChanged)
+    Q_PROPERTY(QVariantList rows READ rows NOTIFY compositionChanged)
+    Q_PROPERTY(QVariantList markers READ markers NOTIFY compositionChanged)
+    Q_PROPERTY(QStringList warnings READ warnings NOTIFY compositionChanged)
+    Q_PROPERTY(QStringList selection READ selection NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantMap selected READ selected NOTIFY selectedChanged)
+    Q_PROPERTY(double playhead READ playhead WRITE setPlayhead NOTIFY playheadChanged)
+    Q_PROPERTY(QString playheadTimecode READ currentTimecode NOTIFY playheadChanged)
+    Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
+    Q_PROPERTY(double rate READ rate NOTIFY playingChanged)
+    Q_PROPERTY(QImage frame READ frame NOTIFY frameChanged)
+    Q_PROPERTY(int previewDivisor READ previewDivisor WRITE setPreviewDivisor NOTIFY previewDivisorChanged)
+    Q_PROPERTY(bool snapping READ snapping WRITE setSnapping NOTIFY snappingChanged)
+    Q_PROPERTY(bool exporting READ exporting NOTIFY exportChanged)
+    Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportChanged)
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(bool statusIsError READ statusIsError NOTIFY statusChanged)
+    Q_PROPERTY(QStringList fontFamilies READ fontFamilies CONSTANT)
+
+public:
+    explicit ProjectController(QObject *parent = nullptr);
+    ~ProjectController() override;
+
+    QString fileName() const;
+    QUrl projectUrl() const { return QUrl::fromLocalFile(m_session.filePath()); }
+    QStringList tabs() const;
+    int activeTab() const { return m_active; }
+    Q_INVOKABLE void activateTab(int index);
+    Q_INVOKABLE bool activateDirtyTab();
+    Q_INVOKABLE void closeTab();
+    bool hasPath() const { return !m_session.filePath().isEmpty(); }
+    QUrl folderUrl() const;
+    bool dirty() const { return m_session.isDirty() || m_recovered; }
+    bool canUndo() const { return m_session.canUndo(); }
+    bool canRedo() const { return m_session.canRedo(); }
+    QVariantList media() const { return m_media; }
+    QVariantList compositions() const { return m_compositions; }
+    QString currentComposition() const { return m_session.activeCompositionId(); }
+    QVariantMap composition() const;
+    QVariantList rows() const;
+    QVariantList markers() const;
+    QStringList warnings() const { return m_warnings; }
+    QStringList selection() const { return m_selection; }
+    QVariantMap selected() const; // the primary selected clip, empty when nothing is
+    double playhead() const { return m_playhead; }
+    QString currentTimecode() const { return timecode(m_playhead); }
+    bool playing() const { return m_player.isPlaying(); }
+    double rate() const { return m_player.isPlaying() ? m_player.rate() : 0; }
+    QImage frame() const { return m_frame; }
+    int previewDivisor() const { return m_divisor; }
+    bool snapping() const { return m_snapping; }
+    bool exporting() const { return m_exportThread != nullptr; }
+    double exportProgress() const { return m_exportProgress; }
+    QString status() const { return m_status; }
+    bool statusIsError() const { return m_statusIsError; }
+
+    void setPlayhead(double seconds);
+    QStringList fontFamilies() const;
+    void setPreviewDivisor(int divisor);
+    void setSnapping(bool on);
+
+    bool openFile(const QString &path);
+    bool saveFile(const QString &path);
+    const moga::EditSession &session() const { return m_session; }
+    Player &player() { return m_player; }
+    double frameTime() const { return m_frameTime; }
+
+    // Autosave and recovery. Off unless enabled (the screenshot and self-test modes leave it off).
+    void enableRecovery(const QString &folder);
+    void writeRecovery(); // also runs on a timer
+    quint64 recoveryStamp() const; // changes when any tab's unsaved work does
+
+    // --- Document ---
+    Q_INVOKABLE void newProject(int width, int height, double fps);
+    Q_INVOKABLE void open(const QUrl &url);
+    Q_INVOKABLE bool save(); // false when it needs a destination or failed
+    Q_INVOKABLE bool saveAs(const QUrl &url);
+    Q_INVOKABLE void discardChanges(); // the person chose to lose them
+    Q_INVOKABLE bool hasRecovery() const;
+    Q_INVOKABLE void recover();
+    Q_INVOKABLE void discardRecovery();
+    Q_INVOKABLE QString timecode(double seconds) const;
+
+    // --- Media and clips ---
+    Q_INVOKABLE void importUrls(const QList<QUrl> &urls);
+    Q_INVOKABLE void removeAsset(const QString &assetId);
+    Q_INVOKABLE bool addAssetToTimeline(const QString &assetId, double time, const QString &trackId = {});
+    Q_INVOKABLE void addTitle();
+    Q_INVOKABLE void addShape(const QString &preset);
+    Q_INVOKABLE void setShape(const QString &field, const QVariant &value);
+    Q_INVOKABLE void addSolid();
+
+    Q_INVOKABLE void select(const QString &clipId, bool additive);
+    Q_INVOKABLE void clearSelection();
+    Q_INVOKABLE void selectAll();
+
+    // Mouse drags on the timeline. mode: "move", "trimStart", "trimEnd". delta is the total movement
+    // since beginDrag; rowDelta counts timeline rows, positive downwards.
+    Q_INVOKABLE void beginDrag(const QString &mode, const QString &clipId);
+    Q_INVOKABLE void drag(double delta, int rowDelta, double snapThreshold);
+    Q_INVOKABLE void endDrag();
+
+    Q_INVOKABLE void splitAtPlayhead();
+    Q_INVOKABLE void splitClipAt(const QString &clipId, double time); // the cut tool
+    Q_INVOKABLE void deleteSelection(bool ripple);
+    Q_INVOKABLE void duplicateSelection();
+    Q_INVOKABLE void precomposeSelection();
+
+    // Inspector. A drag is beginEdit, any number of setClipValue, endEdit: one undo step.
+    Q_INVOKABLE void beginEdit(const QString &name);
+    Q_INVOKABLE void beginEditOnce(); // text typing: opens a step only if none is open
+    Q_PROPERTY(QVariantList effectCatalog READ effectCatalog CONSTANT)
+    QVariantList effectCatalog() const;
+    Q_INVOKABLE void changeEffect(const QString &id,const QString &action);
+    Q_PROPERTY(QStringList colorLooks READ colorLooks CONSTANT)
+    QStringList colorLooks() const;
+    Q_INVOKABLE void setLook(const QString &name);
+    Q_INVOKABLE void loadCube(const QUrl &url);
+    Q_INVOKABLE void setClipValue(const QString &key, const QVariant &value);
+    Q_INVOKABLE void setSolidColor(const QColor &color);
+    Q_INVOKABLE void endEdit();
+    Q_INVOKABLE void setTransitionKind(const QString &kind); // "" removes it
+    Q_INVOKABLE void setTransitionDuration(double seconds);
+
+    // Title style of the selected title; see EditSession::setTitleStyle. Colours may be a QColor.
+    Q_INVOKABLE void setTextStyle(const QString &key, const QVariant &value);
+
+    // Keyframes of the selected clip at the playhead. track: x, y, scale, rotation, opacity.
+    Q_INVOKABLE void toggleKey(const QString &track);
+    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
+    Q_INVOKABLE void setKeyEase(const QString &track, const QString &ease);
+    // Retimes every key of a clip at `fromLocal` seconds after its start; one undo step.
+    Q_INVOKABLE void moveClipKeys(const QString &clipId, double fromLocal, double toLocal);
+
+    // --- Compositions, tracks, markers ---
+    Q_INVOKABLE void openComposition(const QString &compId);
+    Q_INVOKABLE void renameComposition(const QString &compId, const QString &name);
+    Q_INVOKABLE void deleteComposition(const QString &compId);
+    Q_INVOKABLE void addTrack(const QString &kind);
+    Q_INVOKABLE void removeTrack(const QString &trackId);
+    Q_INVOKABLE void setDucking(const QString &trackId, const QString &voiceId, double db);
+    Q_INVOKABLE void toggleTrackFlag(const QString &trackId, const QString &flag);
+    Q_INVOKABLE void setRangePoint(bool isIn);
+    Q_INVOKABLE void clearRange();
+    Q_INVOKABLE void addMarker();
+    Q_INVOKABLE void removeMarker(const QString &markerId);
+
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+
+    // --- Transport ---
+    Q_INVOKABLE void togglePlay();
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void stop(); // pause and go back to where playback started
+    Q_INVOKABLE void step(int frames);
+    Q_INVOKABLE void shuttle(int direction); // J (-1), K (0), L (1)
+
+    // --- Export --- resolution: 0 as the composition, -2 half, otherwise the short side in pixels
+    Q_INVOKABLE bool exportTo(const QUrl &url, bool prores, int resolution, bool useRange = false,
+                              bool alpha = false);
+    Q_INVOKABLE void cancelExport();
+
+signals:
+    void documentChanged();
+    void projectActivated();
+    void mediaChanged();
+    void compositionsChanged();
+    void compositionChanged();
+    void selectionChanged();
+    void selectedChanged();
+    void playheadChanged();
+    void playingChanged();
+    void frameChanged();
+    void previewDivisorChanged();
+    void snappingChanged();
+    void exportChanged();
+    void exportFinished(bool ok);
+    void statusChanged();
+
+private:
+    void setStatus(const QString &message, bool isError);
+    void refresh(); // after anything that may have changed the project
+    void documentReplaced(); // after new, open or recover
+    void requestFrame();
+    QSize previewSize() const;
+    const moga::Clip *clip(const QString &id) const;
+    void jumpTo(double seconds); // the playhead at an exact time, without frame rounding
+    QString primary() const { return m_selection.isEmpty() ? QString() : m_selection.first(); }
+    QStringList withLinked(const QString &id) const;
+    void selectOnly(const QStringList &ids);
+    double snapped(double delta, const QList<double> &edges, double threshold) const;
+    void removeRecovery();
+
+    struct Tab {
+        moga::EditSession session;
+        QStringList selection;
+        double time = 0;
+        bool recovered = false;
+    };
+    QList<Tab> m_tabs{Tab{}};
+    int m_active = 0;
+    bool m_started = false;
+    void parkTab();
+    void restoreTab(int index);
+    void appendTab();
+    moga::EditSession m_session;
+    moga::Composition m_view; // timeline of the composition shown
+    ProjectSnapshot m_snapshot;
+    Player m_player;
+
+    QVariantList m_media;
+    QVariantList m_compositions;
+    QStringList m_warnings;
+    QStringList m_selection; // primary first
+    double m_playhead = 0;
+    double m_playStart = 0;
+    QImage m_frame;
+    double m_frameTime = -1;
+    int m_divisor = 2;
+    bool m_snapping = true;
+
+    struct Drag {
+        QString mode;
+        QString clipId;
+        moga::Composition origin;
+        QStringList moving;
+    };
+    std::optional<Drag> m_drag;
+
+    QThread *m_exportThread = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_cancelExport;
+    double m_exportProgress = 0;
+
+    QString m_recoveryDir;
+    std::unique_ptr<QLockFile> m_recoveryLock;
+    QTimer m_autosave;
+    quint64 m_recoveryRevision = 0;
+    bool m_recovered = false;
+
+    QString m_status;
+    bool m_statusIsError = false;
+};

@@ -1,0 +1,1592 @@
+#include "projectcontroller.h"
+#include "adjustments.h"
+#include "looks.h"
+#include "fxcatalog.h"
+
+#include "exporter.h"
+#include "probe.h"
+#include "renderer.h"
+#include "timeline.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+
+#include <algorithm>
+#include <cmath>
+
+using namespace moga;
+
+namespace {
+
+constexpr auto kRecoveryFile = "recovery.mogaproj";
+constexpr auto kRecoveryPathFile = "recovery.path";
+
+bool isVisual(const Clip &c)
+{
+    return c.kind != QLatin1String("audio") && c.kind != QLatin1String("camera") && c.kind != QLatin1String("light");
+}
+
+bool sameFile(const QString &a, const QString &b)
+{
+    const QFileInfo x(a), y(b);
+    if (x.exists() && y.exists())
+        return x == y;
+    return x.absoluteFilePath() == y.absoluteFilePath();
+}
+
+} // namespace
+
+ProjectController::ProjectController(QObject *parent) : QObject(parent)
+{
+    connect(&m_player, &Player::frameReady, this, [this](const QImage &frame, double time) {
+        m_frame = frame;
+        m_frameTime = time;
+        emit frameChanged();
+    });
+    const auto follow = [this](double time) {
+        const double fps = m_view.fps > 0 ? m_view.fps : 30;
+        const double quantized = std::floor(time * fps + 1e-6) / fps;
+        if (quantized == m_playhead)
+            return;
+        m_playhead = quantized;
+        emit playheadChanged();
+        emit selectedChanged();
+        requestFrame();
+    };
+    connect(&m_player, &Player::positionChanged, this, follow);
+    connect(&m_player, &Player::reachedEnd, this, [this, follow](double time) {
+        follow(time);
+        emit playingChanged();
+        requestFrame();
+    });
+    m_autosave.setInterval(15'000);
+    connect(&m_autosave, &QTimer::timeout, this, &ProjectController::writeRecovery);
+    refresh();
+}
+
+ProjectController::~ProjectController()
+{
+    if (m_exportThread) {
+        *m_cancelExport = true;
+        m_exportThread->wait();
+        delete m_exportThread;
+    }
+}
+
+void ProjectController::setStatus(const QString &message, bool isError)
+{
+    m_status = message;
+    m_statusIsError = isError;
+    emit statusChanged();
+}
+
+const Clip *ProjectController::clip(const QString &id) const
+{
+    for (const Clip &c : m_view.clips)
+        if (c.id == id)
+            return &c;
+    return nullptr;
+}
+
+void ProjectController::refresh()
+{
+    const Project &project = m_session.project();
+    m_view = m_session.activeComposition();
+    m_snapshot = std::make_shared<const Project>(project);
+    m_selection.removeIf([this](const QString &id) { return !clip(id); });
+    m_playhead = std::clamp(m_playhead, 0.0, m_view.duration());
+    m_warnings = unsupportedFeatures(project);
+
+    QVariantList media;
+    for (const MediaAsset &a : project.assets) {
+        QStringList detail;
+        if (a.width > 0 && a.height > 0)
+            detail << QStringLiteral("%1×%2").arg(a.width).arg(a.height);
+        if (a.kind == QLatin1String("video") && a.fps > 0)
+            detail << QStringLiteral("%1 fps").arg(a.fps, 0, 'g', 4);
+        if (a.kind != QLatin1String("image"))
+            detail << QStringLiteral("%1 s").arg(a.duration, 0, 'f', 2);
+        media << QVariantMap{{"id", a.id},
+                             {"name", a.name},
+                             {"url", QUrl::fromLocalFile(a.resolvedPath)},
+                             {"duration", a.duration},
+                             {"kind", a.kind},
+                             {"detail", detail.join(QStringLiteral(" · "))},
+                             {"offline", a.isOffline()}};
+    }
+    QVariantList compositions{QVariantMap{{"id", QString()}, {"name", QStringLiteral("Main Comp")}}};
+    if (project.compositions)
+        for (const Composition &c : *project.compositions)
+            compositions << QVariantMap{{"id", c.id}, {"name", c.name}};
+
+    // Lists that drive views are only re-announced when they change, so those views keep their state.
+    if (media != m_media) {
+        m_media = media;
+        emit mediaChanged();
+    }
+    if (compositions != m_compositions) {
+        m_compositions = compositions;
+        emit compositionsChanged();
+    }
+
+    m_player.setSource(m_snapshot, m_session.activeCompositionId(), m_view.fps, m_view.duration());
+    emit documentChanged();
+    emit compositionChanged();
+    emit selectionChanged();
+    emit selectedChanged();
+    emit playheadChanged();
+    requestFrame();
+}
+
+QSize ProjectController::previewSize() const
+{
+    return QSize(std::max(2, m_view.width / m_divisor), std::max(2, m_view.height / m_divisor));
+}
+
+void ProjectController::requestFrame()
+{
+    // At the very end the last frame stays on screen instead of the black past it.
+    const double last = std::max(0.0, m_view.duration() - 1.0 / std::max(1.0, m_view.fps));
+    m_player.requestFrame(std::min(m_playhead, last), previewSize());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Document
+
+void ProjectController::documentReplaced()
+{
+    pause();
+    m_drag.reset();
+    m_selection.clear();
+    m_playhead = 0;
+    m_recovered = false;
+    // Our own copy belongs to the document being left; one not yet offered to the person stays.
+    if (m_recoveryRevision)
+        removeRecovery();
+    refresh();
+    emit projectActivated();
+}
+
+void ProjectController::newProject(int width, int height, double fps)
+{
+    pause();
+    appendTab();
+    m_session.newProject(width, height, fps);
+    documentReplaced();
+    setStatus(QStringLiteral("New project %1×%2 at %3 fps").arg(width).arg(height).arg(fps), false);
+}
+
+bool ProjectController::openFile(const QString &path)
+{
+    if (!isProjectFile(path)) {
+        setStatus(QStringLiteral("Not a .mogaproj or .room project: %1").arg(QFileInfo(path).fileName()), true);
+        return false;
+    }
+    QString error;
+    pause();
+    moga::EditSession loaded;
+    if (!loaded.load(QFileInfo(path).absoluteFilePath(), &error)) {
+        // The project already open stays as it was.
+        setStatus(QStringLiteral("Could not open %1. %2").arg(QFileInfo(path).fileName(), error), true);
+        return false;
+    }
+    appendTab();
+    m_session = std::move(loaded);
+    documentReplaced();
+    const auto &assets = m_session.project().assets;
+    const auto offline = std::count_if(assets.cbegin(), assets.cend(), [](const MediaAsset &a) { return a.isOffline(); });
+    setStatus(offline ? QStringLiteral("Opened. Missing media: %1").arg(offline)
+                      : QStringLiteral("Opened: %1").arg(QDir::toNativeSeparators(m_session.filePath())),
+              offline > 0);
+    return true;
+}
+
+bool ProjectController::saveFile(const QString &path)
+{
+    m_drag.reset();
+    QString error;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const auto &other = m_tabs.at(i).session.filePath();
+        if (i != m_active && !other.isEmpty() && QFileInfo(other) == QFileInfo(path)) {
+            setStatus(QStringLiteral("That project is open in another tab."), true);
+            return false;
+        }
+    }
+    if (!m_session.save(QFileInfo(path).absoluteFilePath(), &error)) {
+        setStatus(error, true);
+        return false;
+    }
+    m_recovered = false;
+    removeRecovery();
+    setStatus(QStringLiteral("Saved: %1").arg(QDir::toNativeSeparators(m_session.filePath())), false);
+    refresh();
+    return true;
+}
+
+void ProjectController::open(const QUrl &url)
+{
+    if (url.isLocalFile()) {
+        const QFileInfo requested(url.toLocalFile());
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            const auto &session = i == m_active ? m_session : m_tabs.at(i).session;
+            if (!session.filePath().isEmpty() && QFileInfo(session.filePath()) == requested) {
+                if (i == m_active) emit projectActivated();
+                else activateTab(i);
+                return;
+            }
+        }
+        openFile(url.toLocalFile());
+    }
+    else
+        setStatus(QStringLiteral("Only local files can be opened."), true);
+}
+
+bool ProjectController::save() { return hasPath() && saveFile(m_session.filePath()); }
+
+bool ProjectController::saveAs(const QUrl &url)
+{
+    if (!url.isLocalFile()) {
+        setStatus(QStringLiteral("Only local files can be saved."), true);
+        return false;
+    }
+    QString path = url.toLocalFile();
+    if (!isProjectFile(path))
+        path += QStringLiteral(".mogaproj");
+    return saveFile(path);
+}
+
+QString ProjectController::fileName() const
+{
+    return hasPath() ? QFileInfo(m_session.filePath()).fileName() : QStringLiteral("Untitled");
+}
+
+QUrl ProjectController::folderUrl() const
+{
+    return hasPath() ? QUrl::fromLocalFile(QFileInfo(m_session.filePath()).absolutePath()) : QUrl();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Recovery
+
+void ProjectController::enableRecovery(const QString &folder)
+{
+    if (!QDir().mkpath(folder))
+        return;
+    // Only one running copy autosaves: a second one would overwrite the first one's work.
+    auto lock = std::make_unique<QLockFile>(QDir(folder).filePath(QStringLiteral("recovery.lock")));
+    lock->setStaleLockTime(0);
+    if (!lock->tryLock(100))
+        return;
+    m_recoveryLock = std::move(lock);
+    m_recoveryDir = folder;
+    m_autosave.start();
+}
+
+void ProjectController::writeRecovery()
+{
+    if (!m_recoveryLock || m_session.inGesture())
+        return;
+    // Every tab's unsaved work recovers, parked or on screen. Tabs kept clean stay out: recovery
+    // holds work the person has not saved anywhere, never projects they can reopen from recents.
+    QList<int> parked;
+    bool anyWorth = dirty();
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        if (i == m_active)
+            continue;
+        const auto &tab = m_tabs.at(i);
+        if (tab.recovered || tab.session.isDirty()) {
+            parked << i;
+            anyWorth = true;
+        }
+    }
+    if (!anyWorth) {
+        if (m_recoveryRevision)
+            removeRecovery();
+        return;
+    }
+    const quint64 stamp = recoveryStamp();
+    if (stamp == m_recoveryRevision)
+        return;
+
+    const QDir dir(m_recoveryDir);
+    // v2 lists the tabs, active first. v1 kept the one document on screen and recover() still
+    // reads that format back, so a copy written by an older build is not lost.
+    QJsonArray entries;
+    QJsonObject activeEntry;
+    activeEntry.insert("path", m_session.filePath());
+    activeEntry.insert("document",
+                       QJsonDocument::fromJson(serializeDocument(m_session.document())).object());
+    entries.append(activeEntry);
+    for (const int i : parked) {
+        const auto &tab = m_tabs.at(i);
+        QJsonObject entry;
+        entry.insert("path", tab.session.filePath());
+        entry.insert("document",
+                     QJsonDocument::fromJson(serializeDocument(tab.session.document())).object());
+        entries.append(entry);
+    }
+    QJsonObject root;
+    root.insert("version", 2);
+    root.insert("tabs", entries);
+
+    const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    const QByteArray pathBytes = m_session.filePath().toUtf8();
+    QSaveFile path(dir.filePath(QLatin1String(kRecoveryPathFile)));
+    QSaveFile data(dir.filePath(QLatin1String(kRecoveryFile)));
+    if (path.open(QIODevice::WriteOnly) && path.write(pathBytes) >= 0 && path.commit()
+        && data.open(QIODevice::WriteOnly) && data.write(json) == json.size() && data.commit())
+        m_recoveryRevision = stamp;
+    else
+        setStatus(QStringLiteral("Could not write the recovery copy."), true);
+}
+
+quint64 ProjectController::recoveryStamp() const
+{
+    quint64 stamp = m_session.revision();
+    for (int i = 0; i < m_tabs.size(); ++i)
+        if (i != m_active)
+            stamp += m_tabs.at(i).session.revision();
+    return stamp;
+}
+
+void ProjectController::removeRecovery()
+{
+    if (!m_recoveryLock)
+        return;
+    const QDir dir(m_recoveryDir);
+    QFile::remove(dir.filePath(QLatin1String(kRecoveryFile)));
+    QFile::remove(dir.filePath(QLatin1String(kRecoveryPathFile)));
+    m_recoveryRevision = 0;
+}
+
+bool ProjectController::hasRecovery() const
+{
+    return m_recoveryLock && !m_recoveryRevision
+        && QFileInfo::exists(QDir(m_recoveryDir).filePath(QLatin1String(kRecoveryFile)));
+}
+
+void ProjectController::recover()
+{
+    if (!hasRecovery())
+        return;
+    const QDir dir(m_recoveryDir);
+    QFile data(dir.filePath(QLatin1String(kRecoveryFile)));
+    QString original;
+    if (QFile path(dir.filePath(QLatin1String(kRecoveryPathFile))); path.open(QIODevice::ReadOnly))
+        original = QString::fromUtf8(path.readAll());
+    if (!data.open(QIODevice::ReadOnly)) {
+        setStatus(QStringLiteral("The recovery copy is damaged. It stays under recovery.damaged."), true);
+        return;
+    }
+    const QByteArray bytes = data.readAll();
+    const QJsonObject root = QJsonDocument::fromJson(bytes).object();
+    // v2 keeps every tab; v1 (an older build) kept only the document on screen.
+    struct RecoveredTab { QString path; std::optional<Document> document; };
+    QList<RecoveredTab> recoveredTabs;
+    QString activePath = original;
+    if (root.contains("tabs") && root.value("tabs").isArray()) {
+        const QJsonArray items = root.value("tabs").toArray();
+        QString error;
+        for (const auto &value : items) {
+            const QJsonObject entry = value.toObject();
+            const QByteArray json =
+                QJsonDocument(entry.value("document").toObject()).toJson(QJsonDocument::Compact);
+            RecoveredTab tab;
+            tab.path = entry.value("path").toString();
+            tab.document = parseDocument(json, &error);
+            if (!tab.document) {
+                recoveredTabs.clear();
+                break;
+            }
+            recoveredTabs << std::move(tab);
+        }
+        if (recoveredTabs.isEmpty()) {
+            // Left on disk under another name, so nothing is lost and it is not offered again.
+            QFile::remove(dir.filePath(QStringLiteral("recovery.damaged")));
+            QFile::rename(data.fileName(), dir.filePath(QStringLiteral("recovery.damaged")));
+            setStatus(QStringLiteral("The recovery copy is damaged. %1").arg(error), true);
+            return;
+        }
+    }
+    QString error;
+    if (recoveredTabs.isEmpty()) {
+        std::optional<Document> document = parseDocument(bytes, &error);
+        if (!document) {
+            // Left on disk under another name, so nothing is lost and it is not offered again.
+            QFile::remove(dir.filePath(QStringLiteral("recovery.damaged")));
+            QFile::rename(data.fileName(), dir.filePath(QStringLiteral("recovery.damaged")));
+            setStatus(QStringLiteral("The recovery copy is damaged. %1").arg(error), true);
+            return;
+        }
+        resolveMedia(document->project,
+                     activePath.isEmpty() ? QString() : QFileInfo(activePath).absolutePath());
+        recoveredTabs << RecoveredTab{activePath, std::move(document)};
+    }
+    pause();
+    auto first = recoveredTabs.takeFirst();
+    resolveMedia(first.document->project,
+                 first.path.isEmpty() ? QString() : QFileInfo(first.path).absolutePath());
+    m_session.setDocument(std::move(*first.document), first.path);
+    for (auto &tab : recoveredTabs) {
+        moga::EditSession session;
+        session.setDocument(std::move(*tab.document), tab.path);
+        m_tabs.append(Tab{std::move(session), {}, 0, true});
+    }
+    documentReplaced();
+    m_recovered = true;
+    m_recoveryRevision = recoveryStamp();
+    emit documentChanged();
+    setStatus(QStringLiteral("Work recovered. Save it to keep it."), false);
+}
+
+void ProjectController::discardRecovery() { removeRecovery(); }
+
+void ProjectController::discardChanges()
+{
+    m_recovered = false;
+    removeRecovery();
+}
+
+// ---------------------------------------------------------------------------------------------
+// View data
+
+QString ProjectController::timecode(double seconds) const
+{
+    const double fps = m_view.fps > 0 ? m_view.fps : 30;
+    const qint64 base = std::max<qint64>(1, std::llround(fps)); // non-drop-frame
+    const qint64 frames = std::llround(std::max(0.0, seconds) * fps);
+    const qint64 total = frames / base;
+    const auto two = [](qint64 v) { return QStringLiteral("%1").arg(v, 2, 10, QLatin1Char('0')); };
+    return two(total / 3600) + u':' + two(total / 60 % 60) + u':' + two(total % 60) + u':' + two(frames % base);
+}
+
+QVariantMap ProjectController::composition() const
+{
+    const auto &project = m_session.project();
+    const auto range = markedRange(project, m_view.duration());
+    return {{"width", m_view.width},
+            {"height", m_view.height},
+            {"fps", m_view.fps},
+            {"hasIn", project.inPoint.has_value()},
+            {"hasOut", project.outPoint.has_value()},
+            {"rangeStart", range.start},
+            {"rangeEnd", range.end},
+            {"duration", m_view.duration()},
+            {"name", m_view.name}};
+}
+
+namespace {
+
+QStringList animatableTracks(const Clip &clip)
+{
+    static const QStringList tracks{"x", "y", "scale", "rotation", "opacity", "exposure", "contrast", "saturation", "color.temp", "color.tint", "stylize.vignette", "stylize.grain", "stylize.aberration", "stylize.pixelate", "stylize.glitch"};
+    return tracks + fx::tracks(clip.raw);
+}
+
+// Times (seconds into the clip) that hold a key in any animatable property, sorted.
+QVariantList keyTimes(const Clip &c)
+{
+    const QJsonObject tracks = c.raw.value("anim").toObject().value("tracks").toObject();
+    QList<double> times;
+    for (const QString &track : animatableTracks(c))
+        for (const QJsonValue &k : tracks.value(track).toObject().value("keys").toArray())
+            times << k.toObject().value("t").toDouble();
+    std::sort(times.begin(), times.end());
+    QVariantList out;
+    double last = -1;
+    for (double t : std::as_const(times))
+        if (out.isEmpty() || t - last >= 1.0 / 120) {
+            out << t;
+            last = t;
+        }
+    return out;
+}
+
+QColor jsonColor(const QJsonValue &value, const QColor &fallback)
+{
+    const QJsonObject o = value.toObject();
+    if (o.isEmpty())
+        return fallback;
+    const auto unit = [&o](const char *name) {
+        return float(std::clamp(o.value(QLatin1String(name)).toDouble(1), 0.0, 1.0));
+    };
+    return QColor::fromRgbF(unit("r"), unit("g"), unit("b"), unit("a"));
+}
+
+} // namespace
+
+QStringList ProjectController::fontFamilies() const
+{
+    static const QStringList families = qobject_cast<QGuiApplication *>(QCoreApplication::instance())
+        ? QFontDatabase::families()
+        : QStringList();
+    return families;
+}
+
+QVariantList ProjectController::rows() const
+{
+    const Project &project = m_session.project();
+    QVariantList out;
+    const auto row = [&](const Track &track, const QString &label) {
+        QVariantList items;
+        for (const Clip &c : m_view.clips) {
+            if (c.trackId != track.id)
+                continue;
+            const bool title = c.kind == QLatin1String("text") || c.kind == QLatin1String("solid") || c.precompId;
+            items << QVariantMap{
+                {"id", c.id},
+                {"name", project.clipName(c)},
+                {"start", c.start},
+                {"duration", c.duration},
+                {"precompId", c.precompId.value_or(QString())},
+                {"assetId", c.assetId.value_or(QString())}, {"sourceStart", c.sourceStart}, {"reversed", moga::timeline::isReversed(c)}, {"speed", c.speed},
+                {"keys", keyTimes(c)},
+                {"kind", c.kind == QLatin1String("audio") ? QStringLiteral("audio")
+                         : title                          ? QStringLiteral("title")
+                                                          : QStringLiteral("video")},
+                {"transition", c.transitionIn ? std::min(c.transitionIn->duration, c.duration) : 0.0}};
+        }
+        out << QVariantMap{{"id", track.id},
+                           {"kind", track.kind},
+                           {"label", label},
+                           {"hidden", track.hidden},
+                           {"duckUnder", track.duckUnder.value_or(QString())},
+                           {"duckDB", track.duckDB},
+                           {"muted", track.muted},
+                           {"solo", track.solo},
+                           {"locked", track.locked},
+                           {"clips", items}};
+    };
+    // Top of the stack first: the highest video track, then A1 downwards.
+    for (qsizetype i = m_view.videoTracks.size() - 1; i >= 0; --i)
+        row(m_view.videoTracks.at(i), QStringLiteral("V%1").arg(i + 1));
+    for (qsizetype i = 0; i < m_view.audioTracks.size(); ++i)
+        row(m_view.audioTracks.at(i), QStringLiteral("A%1").arg(i + 1));
+    return out;
+}
+
+QVariantList ProjectController::markers() const
+{
+    QVariantList out;
+    if (m_view.markers)
+        for (const Marker &m : *m_view.markers)
+            out << QVariantMap{{"id", m.id}, {"time", m.time}, {"name", m.name}};
+    return out;
+}
+
+QVariantMap ProjectController::selected() const
+{
+    const Clip *c = clip(primary());
+    if (!c)
+        return {};
+    const auto value = [&](ClipProperty property) {
+        return m_session.clipProperty(c->id, property, m_playhead);
+    };
+    const Clip *sound = c;
+    if (c->kind != QLatin1String("audio") && c->linkId)
+        for (const Clip &other : m_view.clips)
+            if (other.linkId == c->linkId && other.kind == QLatin1String("audio"))
+                sound = &other;
+
+    QVariantMap map{{"id", c->id},
+                    {"name", m_session.project().clipName(*c)},
+                    {"kind", c->precompId ? QStringLiteral("precomp") : c->kind},
+                    {"start", timecode(c->start)},
+                    {"duration", timecode(c->duration)},
+                    {"visual", isVisual(*c)},
+                    {"hasSound", sound->kind == QLatin1String("audio")},
+                    {"soundId", sound->id},
+                    {"retimable", timeline::playsSource(*c)},
+                    {"isText", c->kind == QLatin1String("text")},
+                    {"isSolid", c->kind == QLatin1String("solid") && !c->precompId},
+                    {"fadeInCurve", c->raw.value("fadeInCurve").toString("linear")},
+                    {"fadeOutCurve", c->raw.value("fadeOutCurve").toString("linear")},
+                    {"fadeIn", c->fadeIn},
+                    {"fadeOut", c->fadeOut},
+                    {"gain", sound->gainDB},
+                    {"speed", c->speed},
+                    {"text", c->text()},
+                    {"transitionKind", c->transitionIn ? c->transitionIn->kind : QString()},
+                    {"transitionDuration", c->transitionIn ? c->transitionIn->duration : 0.5}};
+    if (isVisual(*c)) {
+        map.insert("footage", c->kind == "video" || c->kind == "image" || c->precompId.has_value());
+        for (auto it = moga::adjust::schema().begin(); it != moga::adjust::schema().end(); ++it)
+            map.insert(it.key(), c->raw.value(it.key()).toObject().toVariantMap());
+        for (const auto &track : moga::adjust::tracks().keys())
+            map.insert(track,m_session.trackValue(c->id,track,m_playhead));
+        map.insert("blend", c->raw.value("blend").toString("normal"));
+        map.insert("blendModes", moga::EditSession::blendModes());
+        map.insert("opacity", value(ClipProperty::Opacity));
+        map.insert("scale", value(ClipProperty::Scale));
+        map.insert("x", value(ClipProperty::X));
+        map.insert("y", value(ClipProperty::Y));
+        map.insert("rotation", value(ClipProperty::Rotation));
+    }
+    if (isVisual(*c)) {
+        const double local = std::clamp(m_playhead - c->start, 0.0, c->duration);
+        QVariantMap animation;
+        for (const QString &track : animatableTracks(*c)) {
+            const QJsonArray keys = m_session.keyframes(c->id, track);
+            bool onKey = false, hasPrevious = false, hasNext = false;
+            QString ease;
+            for (const QJsonValue &k : keys) {
+                const double t = k.toObject().value("t").toDouble();
+                if (std::abs(t - local) < 1.0 / 120) {
+                    onKey = true;
+                    ease = k.toObject().value("ease").toString(QStringLiteral("easeInOut"));
+                } else if (t < local) {
+                    hasPrevious = true;
+                } else {
+                    hasNext = true;
+                }
+            }
+            animation.insert(track, QVariantMap{{"animated", !keys.isEmpty()},
+                                                {"onKey", onKey},
+                                                {"ease", ease},
+                                                {"hasPrevious", hasPrevious},
+                                                {"hasNext", hasNext}});
+        }
+        map.insert("animation", animation);
+        QVariantList stack;
+        for (const auto &item:c->raw.value("fx").toArray()) {
+            const auto obj=item.toObject();
+            const auto id=obj.value("id").toString().toUpper(),kind=obj.value("kind").toString();
+            const auto *def=fx::find(kind);
+            QVariantList params;
+            if (def) for (const auto &p:def->params) {
+                const auto key="fx."+id+"."+p.key;
+                params.append(QVariantMap{{"key",key},{"label",p.label},{"low",p.low},{"high",p.high}});
+                map.insert(key,m_session.trackValue(c->id,key,m_playhead));
+            }
+            stack.append(QVariantMap{{"uid",id},{"label",def ? def->name : kind},
+                {"enabled",obj.value("on").toBool(true)},{"params",params}});
+        }
+        for (const auto &key:animatableTracks(*c))
+            if (key.startsWith("stylize.")) map.insert(key,m_session.trackValue(c->id,key,m_playhead));
+        map.insert("effects",stack);
+    }
+    if (c->kind == QLatin1String("text")) {
+        const QJsonObject style = c->raw.value("text").toObject();
+        const QJsonObject outline = style.value("outline").toObject();
+        const QJsonObject shadow = style.value("shadow").toObject();
+        if (style.value("animation").isObject())
+            map.insert("titleAnimation", style.value("animation").toObject().toVariantMap());
+        map.insert("fontName", style.value("fontName").toString());
+        map.insert("bold", style.value("bold").toBool(true));
+        map.insert("textSize", style.value("size").toDouble(110));
+        map.insert("textColor", jsonColor(style.value("color"), Qt::white));
+        map.insert("outlineOn", !outline.isEmpty() && outline.value("on").toBool(true));
+        map.insert("outlineColor", jsonColor(outline.value("color"), Qt::black));
+        map.insert("outlineWidth", outline.value("width").toDouble(6));
+        map.insert("shadowOn", !shadow.isEmpty() && shadow.value("on").toBool(true));
+        map.insert("shadowColor", jsonColor(shadow.value("color"), Qt::black));
+        map.insert("shadowOpacity", shadow.value("opacity").toDouble(0.6));
+        map.insert("shadowBlur", shadow.value("blur").toDouble(14));
+        map.insert("shadowDistance", shadow.value("distance").toDouble(5));
+    }
+    if (c->raw.value("shape").isObject()) {
+        const auto spec = c->raw.value("shape").toObject();
+        map.insert("shape",spec.toVariantMap());
+        map.insert("shapeStroke",jsonColor(spec.value("outlineColor"),Qt::white));
+    }
+    const QVariantList rgba = value(ClipProperty::Color).toList();
+    if (rgba.size() == 4)
+        map.insert("color", QColor::fromRgbF(float(std::clamp(rgba[0].toDouble(), 0.0, 1.0)),
+                                             float(std::clamp(rgba[1].toDouble(), 0.0, 1.0)),
+                                             float(std::clamp(rgba[2].toDouble(), 0.0, 1.0)),
+                                             float(std::clamp(rgba[3].toDouble(), 0.0, 1.0))));
+    return map;
+}
+
+void ProjectController::setPlayhead(double seconds)
+{
+    if (!std::isfinite(seconds))
+        return;
+    const double frame = std::round(std::clamp(seconds, 0.0, m_view.duration()) * m_view.fps) / m_view.fps;
+    if (frame == m_playhead)
+        return;
+    m_playhead = frame;
+    if (m_player.isPlaying())
+        m_player.play(m_playhead, m_player.rate());
+    emit playheadChanged();
+    emit selectedChanged();
+    requestFrame();
+}
+
+void ProjectController::setPreviewDivisor(int divisor)
+{
+    if ((divisor != 1 && divisor != 2 && divisor != 4) || divisor == m_divisor)
+        return;
+    m_divisor = divisor;
+    emit previewDivisorChanged();
+    requestFrame();
+}
+
+void ProjectController::setSnapping(bool on)
+{
+    if (on == m_snapping)
+        return;
+    m_snapping = on;
+    emit snappingChanged();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Media and clips
+
+void ProjectController::importUrls(const QList<QUrl> &urls)
+{
+    int added = 0;
+    QStringList failed;
+    for (const QUrl &url : urls) {
+        if (!url.isLocalFile())
+            continue;
+        const QFileInfo file(url.toLocalFile());
+        const QString path = file.absoluteFilePath();
+        const auto &assets = m_session.project().assets;
+        if (std::any_of(assets.cbegin(), assets.cend(),
+                        [&](const MediaAsset &a) { return !a.isOffline() && sameFile(a.resolvedPath, path); }))
+            continue;
+        QString error;
+        const std::optional<MediaInfo> info = probeMedia(path, &error);
+        MediaAsset asset;
+        if (info) {
+            asset.path = path;
+            asset.resolvedPath = path;
+            asset.name = file.completeBaseName();
+            asset.kind = info->kind;
+            asset.duration = info->duration;
+            asset.width = info->width;
+            asset.height = info->height;
+            asset.fps = info->fps;
+            asset.hasAudio = info->hasAudio;
+        }
+        if (info && !m_session.addAsset(asset).isEmpty())
+            ++added;
+        else
+            failed << file.fileName();
+    }
+    refresh();
+    if (!failed.isEmpty())
+        setStatus(QStringLiteral("Could not import: %1").arg(failed.join(QStringLiteral(", "))), true);
+    else
+        setStatus(QStringLiteral("Media imported: %1").arg(added), false);
+}
+
+void ProjectController::removeAsset(const QString &assetId)
+{
+    m_drag.reset();
+    m_session.removeAsset(assetId);
+    refresh();
+}
+
+QStringList ProjectController::withLinked(const QString &id) const
+{
+    QStringList ids{id};
+    if (const Clip *c = clip(id); c && c->linkId)
+        for (const Clip &other : m_view.clips)
+            if (other.linkId == c->linkId && other.id != id)
+                ids << other.id;
+    return ids;
+}
+
+void ProjectController::selectOnly(const QStringList &ids)
+{
+    m_selection = ids;
+    emit selectionChanged();
+    emit selectedChanged();
+}
+
+bool ProjectController::addAssetToTimeline(const QString &assetId, double time, const QString &trackId)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    QString id = m_session.addClip(assetId, trackId, time);
+    // A track of the wrong kind or a locked one: place it on a free track instead.
+    if (id.isEmpty() && !trackId.isEmpty())
+        id = m_session.addClip(assetId, {}, time);
+    if (id.isEmpty()) {
+        setStatus(QStringLiteral("Could not add the media to the timeline."), true);
+        return false;
+    }
+    refresh();
+    selectOnly(withLinked(id));
+    return true;
+}
+
+void ProjectController::addTitle()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addTitle(QStringLiteral("Title"), m_playhead);
+    refresh();
+    if (!id.isEmpty())
+        selectOnly({id});
+}
+
+void ProjectController::addShape(const QString &preset)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addShape(m_playhead, preset);
+    refresh();
+    if (!id.isEmpty())
+        selectOnly({id});
+}
+
+void ProjectController::setShape(const QString &field, const QVariant &value)
+{
+    QVariant stored = value;
+    if (field == "outlineColor") {
+        const QColor color = value.value<QColor>();
+        if (!color.isValid())
+            return;
+        stored = QVariantList{color.redF(), color.greenF(), color.blueF(), 1.};
+    }
+    if (m_session.setShape(primary(),field,stored))
+        refresh();
+}
+
+void ProjectController::addSolid()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString id = m_session.addSolid(m_playhead);
+    refresh();
+    if (!id.isEmpty())
+        selectOnly({id});
+}
+
+void ProjectController::select(const QString &clipId, bool additive)
+{
+    if (!clip(clipId))
+        return;
+    const QStringList group = withLinked(clipId);
+    QStringList next = additive ? m_selection : QStringList();
+    if (additive && m_selection.contains(clipId)) {
+        for (const QString &id : group)
+            next.removeAll(id);
+    } else {
+        for (const QString &id : group)
+            next.removeAll(id);
+        next = group + next;
+    }
+    selectOnly(next);
+}
+
+void ProjectController::clearSelection() { selectOnly({}); }
+
+void ProjectController::selectAll()
+{
+    QStringList ids;
+    for (const Clip &c : m_view.clips)
+        ids << c.id;
+    selectOnly(ids);
+}
+
+void ProjectController::beginDrag(const QString &mode, const QString &clipId)
+{
+    if (!clip(clipId))
+        return;
+    m_session.commitGesture();
+    if (!m_selection.contains(clipId))
+        select(clipId, false);
+    Drag drag{mode, clipId, m_view, {clipId}};
+    if (mode == QLatin1String("move")) {
+        for (const QString &id : std::as_const(m_selection))
+            for (const QString &each : withLinked(id))
+                if (!drag.moving.contains(each))
+                    drag.moving << each;
+    } else {
+        drag.moving = withLinked(clipId);
+    }
+    m_session.beginGesture(mode == QLatin1String("move") ? QStringLiteral("Move") : QStringLiteral("Trim"));
+    m_drag = std::move(drag);
+}
+
+double ProjectController::snapped(double delta, const QList<double> &edges, double threshold) const
+{
+    if (!m_snapping || !m_drag)
+        return delta;
+    QList<double> targets{0, m_playhead};
+    for (const Clip &c : m_drag->origin.clips)
+        if (!m_drag->moving.contains(c.id))
+            targets << c.start << c.end();
+    if (m_drag->origin.markers)
+        for (const Marker &m : *m_drag->origin.markers)
+            targets << m.time;
+    double best = threshold, result = delta;
+    for (const double edge : edges) {
+        for (const double target : std::as_const(targets)) {
+            const double distance = std::abs(edge + delta - target);
+            if (distance <= best) {
+                best = distance;
+                result = target - edge;
+            }
+        }
+    }
+    return result;
+}
+
+void ProjectController::drag(double delta, int rowDelta, double snapThreshold)
+{
+    if (!m_drag || !std::isfinite(delta))
+        return;
+    const Clip *grabbed = nullptr;
+    QList<double> edges;
+    for (const Clip &c : std::as_const(m_drag->origin.clips)) {
+        if (c.id == m_drag->clipId)
+            grabbed = &c;
+        if (m_drag->mode == QLatin1String("move") && m_drag->moving.contains(c.id))
+            edges << c.start << c.end();
+    }
+    if (!grabbed)
+        return;
+    if (m_drag->mode == QLatin1String("move")) {
+        const int tracks = grabbed->kind == QLatin1String("audio") ? rowDelta : -rowDelta;
+        m_session.moveClips(m_drag->moving, snapped(delta, edges, snapThreshold), tracks);
+    } else if (m_drag->mode == QLatin1String("trimStart")) {
+        m_session.trimStart(m_drag->clipId, grabbed->start + snapped(delta, {grabbed->start}, snapThreshold));
+    } else {
+        m_session.trimEnd(m_drag->clipId, grabbed->end() + snapped(delta, {grabbed->end()}, snapThreshold));
+    }
+    refresh();
+}
+
+void ProjectController::endDrag()
+{
+    if (!m_drag)
+        return;
+    m_drag.reset();
+    m_session.commitGesture();
+    refresh();
+}
+
+void ProjectController::splitAtPlayhead()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    QStringList under;
+    for (const QString &id : std::as_const(m_selection))
+        if (const Clip *c = clip(id); c && c->start < m_playhead && c->end() > m_playhead)
+            under << id;
+    if (m_session.splitAt(m_playhead, under).isEmpty())
+        setStatus(QStringLiteral("Nothing to split at the playhead."), false);
+    refresh();
+}
+
+void ProjectController::splitClipAt(const QString &clipId, double time)
+{
+    if (!clip(clipId) || !std::isfinite(time))
+        return;
+    m_drag.reset();
+    m_session.commitGesture();
+    const double frame = std::round(std::max(0.0, time) * m_view.fps) / m_view.fps;
+    m_session.splitAt(frame, withLinked(clipId));
+    refresh();
+}
+
+void ProjectController::deleteSelection(bool ripple)
+{
+    if (m_selection.isEmpty())
+        return;
+    m_drag.reset();
+    m_session.deleteClips(m_selection, ripple);
+    refresh();
+}
+
+void ProjectController::duplicateSelection()
+{
+    if (m_selection.isEmpty())
+        return;
+    m_drag.reset();
+    m_session.commitGesture();
+    const QStringList copies = m_session.duplicate(m_selection);
+    refresh();
+    if (!copies.isEmpty())
+        selectOnly(copies);
+}
+
+void ProjectController::precomposeSelection()
+{
+    if (m_selection.isEmpty())
+        return;
+    m_drag.reset();
+    m_session.commitGesture();
+    const QString compId = m_session.precompose(m_selection);
+    refresh();
+    if (compId.isEmpty())
+        return;
+    for (const Clip &c : std::as_const(m_view.clips))
+        if (c.precompId == compId) {
+            selectOnly({c.id});
+            break;
+        }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Inspector
+
+void ProjectController::beginEdit(const QString &name)
+{
+    m_drag.reset();
+    m_session.beginGesture(name);
+}
+
+void ProjectController::beginEditOnce()
+{
+    if (!m_session.inGesture())
+        beginEdit(QStringLiteral("Text"));
+}
+
+QVariantList ProjectController::effectCatalog() const {
+    QVariantList result;
+    for (const auto &d:fx::catalog())
+        result.append(QVariantMap{{"kind",d.kind},{"name",d.name},{"category",d.category}});
+    return result;
+}
+void ProjectController::changeEffect(const QString &id,const QString &action) {
+    if (m_session.changeEffect(primary(),id,action)) refresh();
+}
+QStringList ProjectController::colorLooks() const { return moga::looks::names(); }
+void ProjectController::loadCube(const QUrl &url)
+{
+    if (url.isLocalFile()) setLook(url.toLocalFile());
+}
+void ProjectController::setLook(const QString &name)
+{
+    if (!moga::looks::available(name)) {
+        setStatus(QStringLiteral("Invalid or unavailable 3D LUT: %1").arg(name),true);
+        return;
+    }
+    if (m_session.setLook(primary(),name)) refresh();
+}
+
+void ProjectController::setClipValue(const QString &key, const QVariant &value)
+{
+    const Clip *c = clip(primary());
+    if (!c)
+        return;
+    if (key == "blend") {
+        if (m_session.setBlendMode(c->id, value.toString()))
+            refresh();
+        return;
+    }
+    static const QHash<QString, ClipProperty> properties{
+        {"opacity", ClipProperty::Opacity}, {"scale", ClipProperty::Scale},     {"x", ClipProperty::X},
+        {"y", ClipProperty::Y},             {"rotation", ClipProperty::Rotation}, {"fadeIn", ClipProperty::FadeIn},
+        {"fadeOut", ClipProperty::FadeOut}, {"gain", ClipProperty::GainDB},     {"speed", ClipProperty::Speed},
+        {"text", ClipProperty::Text}};
+    const auto &tracks = moga::adjust::tracks();
+    if (tracks.contains(key) || key.contains('.') || key.endsWith("Curve")) {
+        bool ok = false;
+        const double n = value.toDouble(&ok);
+        if (!ok || !std::isfinite(n)) return;
+        if ((tracks.contains(key) || key.startsWith("fx.") || key.startsWith("stylize."))
+            && !m_session.keyframes(c->id,key).isEmpty())
+            m_session.setKeyframe(c->id,key,m_playhead,n);
+        else if (key.startsWith("fx."))
+            m_session.changeEffect(c->id,key.section('.',1,1),key.section('.',2),n);
+        else if (tracks.contains(key))
+            m_session.setAdjustment(c->id,"grade."+tracks.value(key),n*moga::adjust::scale(key));
+        else
+            m_session.setAdjustment(c->id,key,n);
+        refresh();
+        return;
+    }
+    const auto property = properties.constFind(key);
+    if (property == properties.constEnd())
+        return;
+    // A video's sound lives in its linked audio clip.
+    const QString target = *property == ClipProperty::GainDB ? selected().value("soundId").toString() : c->id;
+    m_session.setClipProperty(target, *property, value, m_playhead);
+    refresh();
+}
+
+void ProjectController::setSolidColor(const QColor &color)
+{
+    if (!color.isValid() || primary().isEmpty())
+        return;
+    m_session.setClipProperty(primary(), ClipProperty::Color,
+                              QVariantList{color.redF(), color.greenF(), color.blueF(), color.alphaF()});
+    refresh();
+}
+
+void ProjectController::endEdit()
+{
+    m_session.commitGesture();
+    refresh();
+}
+
+void ProjectController::setTransitionKind(const QString &kind)
+{
+    const Clip *c = clip(primary());
+    if (!c)
+        return;
+    if (kind.isEmpty())
+        m_session.removeTransition(c->id);
+    else if (kind != QLatin1String("dipToWhite")) // the Mac app cannot reopen it
+        m_session.setTransition(c->id, kind, c->transitionIn ? c->transitionIn->duration : 0.5);
+    refresh();
+}
+
+void ProjectController::setTransitionDuration(double seconds)
+{
+    const Clip *c = clip(primary());
+    if (!c || !c->transitionIn)
+        return;
+    m_session.setTransition(c->id, c->transitionIn->kind, std::clamp(seconds, 0.05, 10.0));
+    refresh();
+}
+
+void ProjectController::setTextStyle(const QString &key, const QVariant &value)
+{
+    if (primary().isEmpty())
+        return;
+    QVariant stored = value;
+    if (value.metaType() == QMetaType::fromType<QColor>()) {
+        const QColor c = value.value<QColor>();
+        stored = QVariantList{c.redF(), c.greenF(), c.blueF(), c.alphaF()};
+    }
+    m_session.setTitleStyle(primary(), {{key, stored}});
+    refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyframes
+
+void ProjectController::jumpTo(double seconds)
+{
+    const double time = std::clamp(seconds, 0.0, m_view.duration());
+    if (time == m_playhead)
+        return;
+    m_playhead = time;
+    if (m_player.isPlaying())
+        m_player.play(m_playhead, m_player.rate());
+    emit playheadChanged();
+    emit selectedChanged();
+    requestFrame();
+}
+
+void ProjectController::toggleKey(const QString &track)
+{
+    if (primary().isEmpty())
+        return;
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.toggleKeyframe(primary(), track, m_playhead);
+    refresh();
+}
+
+void ProjectController::stepKey(const QString &track, int direction)
+{
+    const Clip *c = clip(primary());
+    if (!c)
+        return;
+    const double local = m_playhead - c->start;
+    const QJsonArray keys = m_session.keyframes(c->id, track);
+    std::optional<double> target;
+    for (const QJsonValue &k : keys) {
+        const double t = k.toObject().value("t").toDouble();
+        if (direction < 0 && t < local - 1.0 / 120)
+            target = t; // the last one before
+        else if (direction > 0 && t > local + 1.0 / 120) {
+            target = t;
+            break;
+        }
+    }
+    if (target)
+        jumpTo(c->start + *target);
+}
+
+void ProjectController::setKeyEase(const QString &track, const QString &ease)
+{
+    if (primary().isEmpty())
+        return;
+    m_session.setKeyframeEase(primary(), track, m_playhead, ease);
+    refresh();
+}
+
+void ProjectController::moveClipKeys(const QString &clipId, double fromLocal, double toLocal)
+{
+    const Clip *c = clip(clipId);
+    if (!c || !std::isfinite(fromLocal) || !std::isfinite(toLocal))
+        return;
+    const double start = c->start;
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.beginGesture(QStringLiteral("Move Keyframe"));
+    for (const QString &track : animatableTracks(*c))
+        m_session.moveKeyframe(clipId, track, start + fromLocal, start + toLocal);
+    m_session.commitGesture();
+    refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Compositions, tracks, markers, history
+
+void ProjectController::openComposition(const QString &compId)
+{
+    if (compId == m_session.activeCompositionId())
+        return;
+    pause();
+    m_drag.reset();
+    if (!m_session.setActiveComposition(compId))
+        return;
+    m_selection.clear();
+    m_playhead = 0;
+    refresh();
+}
+
+void ProjectController::renameComposition(const QString &compId, const QString &name)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.renameComposition(compId, name);
+    refresh();
+}
+
+void ProjectController::deleteComposition(const QString &compId)
+{
+    pause();
+    m_drag.reset();
+    m_session.commitGesture();
+    if (!m_session.deleteComposition(compId))
+        setStatus(QStringLiteral("Could not delete the composition."), true);
+    refresh();
+}
+
+void ProjectController::addTrack(const QString &kind)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.addTrack(kind);
+    refresh();
+}
+
+void ProjectController::removeTrack(const QString &trackId)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.removeTrack(trackId);
+    refresh();
+}
+
+void ProjectController::setDucking(const QString &trackId, const QString &voiceId, double db)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_session.setDucking(trackId, voiceId, db)) refresh();
+}
+
+void ProjectController::toggleTrackFlag(const QString &trackId, const QString &flag)
+{
+    for (const QList<Track> *list : {&std::as_const(m_view).videoTracks, &std::as_const(m_view).audioTracks}) {
+        for (const Track &t : *list) {
+            if (t.id != trackId)
+                continue;
+            const bool on = flag == QLatin1String("hidden")  ? t.hidden
+                            : flag == QLatin1String("muted") ? t.muted
+                            : flag == QLatin1String("solo")  ? t.solo
+                                                             : t.locked;
+            const TrackFlag which = flag == QLatin1String("hidden")  ? TrackFlag::Hidden
+                                    : flag == QLatin1String("muted") ? TrackFlag::Muted
+                                    : flag == QLatin1String("solo")  ? TrackFlag::Solo
+                                                                     : TrackFlag::Locked;
+            m_drag.reset();
+            m_session.commitGesture();
+            m_session.setTrackFlag(trackId, which, !on);
+            refresh();
+            return;
+        }
+    }
+}
+
+void ProjectController::setRangePoint(bool isIn)
+{
+    m_session.commitGesture();
+    using Action = moga::EditSession::RangeAction;
+    if (m_session.markRange(isIn ? Action::SetIn : Action::SetOut, m_playhead))
+        refresh();
+}
+
+void ProjectController::clearRange()
+{
+    m_session.commitGesture();
+    if (m_session.markRange(moga::EditSession::RangeAction::Clear))
+        refresh();
+}
+
+void ProjectController::addMarker()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.addMarker(m_playhead);
+    refresh();
+}
+
+void ProjectController::removeMarker(const QString &markerId)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.removeMarker(markerId);
+    refresh();
+}
+
+void ProjectController::undo()
+{
+    m_drag.reset();
+    if (m_session.undo())
+        refresh();
+}
+
+void ProjectController::redo()
+{
+    m_drag.reset();
+    if (m_session.redo())
+        refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transport
+
+void ProjectController::togglePlay()
+{
+    if (m_player.isPlaying()) {
+        pause();
+        return;
+    }
+    if (m_view.duration() <= 0)
+        return;
+    if (m_playhead >= m_view.duration() - 0.5 / m_view.fps)
+        setPlayhead(0);
+    m_playStart = m_playhead;
+    m_player.play(m_playhead, 1);
+    emit playingChanged();
+}
+
+void ProjectController::pause()
+{
+    if (!m_player.isPlaying())
+        return;
+    m_player.pause();
+    emit playingChanged();
+}
+
+void ProjectController::stop()
+{
+    if (!m_player.isPlaying())
+        return;
+    pause();
+    setPlayhead(m_playStart);
+}
+
+void ProjectController::step(int frames)
+{
+    pause();
+    setPlayhead(m_playhead + frames / std::max(1.0, m_view.fps));
+}
+
+void ProjectController::shuttle(int direction)
+{
+    if (direction == 0) {
+        pause();
+        return;
+    }
+    const double current = rate();
+    const double next = current * direction > 0 ? direction * std::min(8.0, std::abs(current) * 2) : direction;
+    if (!m_player.isPlaying())
+        m_playStart = m_playhead;
+    m_player.play(m_playhead, next);
+    emit playingChanged();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Export
+
+bool ProjectController::exportTo(const QUrl &url, bool prores, int resolution, bool useRange, bool alpha)
+{
+    if (m_exportThread || !url.isLocalFile())
+        return false;
+    pause();
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_view.duration() <= 0) {
+        setStatus(QStringLiteral("The composition is empty: there is nothing to export."), true);
+        return false;
+    }
+
+    const auto range = markedRange(m_session.project(), m_view.duration());
+    if (useRange && !range.valid()) {
+        setStatus(QStringLiteral("Set Out after In before exporting."), true);
+        return false;
+    }
+
+    ExportOptions options;
+    if (useRange) {
+        options.start = range.start;
+        options.end = range.end;
+    }
+    if (alpha && !prores) {
+        setStatus(QStringLiteral("Alpha requires ProRes 4444."), true);
+        return false;
+    }
+    options.alpha = alpha;
+    options.path = url.toLocalFile();
+    const QString suffix = prores ? QStringLiteral(".mov") : QStringLiteral(".mp4");
+    if (!options.path.endsWith(suffix, Qt::CaseInsensitive)) {
+        options.path += suffix;
+        // The dialog asked about replacing the name as typed, not this one.
+        if (QFileInfo::exists(options.path)) {
+            setStatus(QStringLiteral("%1 already exists: choose another name.").arg(QFileInfo(options.path).fileName()), true);
+            return false;
+        }
+    }
+    for (const MediaAsset &a : m_session.project().assets)
+        if (!a.isOffline() && sameFile(a.resolvedPath, options.path)) {
+            setStatus(QStringLiteral("Cannot export over one of the project's media files."), true);
+            return false;
+        }
+
+    double scale = 1;
+    if (resolution == -2)
+        scale = 0.5;
+    else if (resolution > 0)
+        scale = double(resolution) / std::min(m_view.width, m_view.height);
+    options.width = std::max(2, int(std::lround(m_view.width * scale)) & ~1);
+    options.height = std::max(2, int(std::lround(m_view.height * scale)) & ~1);
+
+    struct Result {
+        bool ok = false;
+        QString error;
+    };
+    auto result = std::make_shared<Result>();
+    m_cancelExport = std::make_shared<std::atomic<bool>>(false);
+    m_exportProgress = 0;
+    m_exportThread = QThread::create([this, project = m_snapshot, compId = m_session.activeCompositionId(), options,
+                                      result, cancel = m_cancelExport] {
+        double announced = 0;
+        result->ok = exportMovie(*project, compId, options,
+                                 [&](double progress) {
+                                     if (progress - announced >= 0.005) {
+                                         announced = progress;
+                                         QMetaObject::invokeMethod(this, [this, progress] {
+                                             m_exportProgress = progress;
+                                             emit exportChanged();
+                                         });
+                                     }
+                                     return !cancel->load();
+                                 },
+                                 &result->error);
+    });
+    connect(m_exportThread, &QThread::finished, this, [this, result, path = options.path] {
+        m_exportThread->wait();
+        m_exportThread->deleteLater();
+        m_exportThread = nullptr;
+        if (result->ok)
+            setStatus(QStringLiteral("Exported: %1").arg(QDir::toNativeSeparators(path)), false);
+        else if (m_cancelExport->load())
+            setStatus(QStringLiteral("Export cancelled."), false);
+        else
+            setStatus(QStringLiteral("Export failed: %1").arg(result->error), true);
+        emit exportChanged();
+        emit exportFinished(result->ok);
+    });
+    m_exportThread->start();
+    emit exportChanged();
+    return true;
+}
+
+void ProjectController::cancelExport()
+{
+    if (m_cancelExport)
+        *m_cancelExport = true;
+}
+
+QStringList ProjectController::tabs() const
+{
+    QStringList names;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const auto &tab = m_tabs.at(i);
+        const auto &session = i == m_active ? m_session : tab.session;
+        QString name = QFileInfo(session.filePath()).fileName();
+        if (name.isEmpty()) name = QStringLiteral("Untitled");
+        if (session.isDirty() || (i == m_active ? m_recovered : tab.recovered))
+            name += QStringLiteral(" ?");
+        names << name;
+    }
+    return names;
+}
+
+void ProjectController::parkTab()
+{
+    pause();
+    m_drag.reset();
+    m_session.commitGesture();
+    m_tabs[m_active] = Tab{std::move(m_session), m_selection, m_playhead, m_recovered};
+}
+
+void ProjectController::appendTab()
+{
+    if (m_started || dirty() || hasPath()) {
+        parkTab();
+        m_active = int(m_tabs.size());
+        m_tabs.append(Tab{});
+        m_session = moga::EditSession{};
+    }
+    m_started = true;
+}
+
+void ProjectController::restoreTab(int index)
+{
+    m_active = index;
+    auto &tab = m_tabs[index];
+    m_session = std::move(tab.session);
+    m_selection = std::move(tab.selection);
+    m_playhead = m_playStart = tab.time;
+    m_recovered = tab.recovered;
+    m_recoveryRevision = 0;
+    setStatus(QString(), false);
+    refresh();
+    writeRecovery();
+    emit projectActivated();
+}
+
+void ProjectController::activateTab(int index)
+{
+    if (index < 0 || index >= m_tabs.size() || index == m_active) return;
+    parkTab();
+    restoreTab(index);
+}
+
+bool ProjectController::activateDirtyTab()
+{
+    if (dirty()) return true;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const auto &tab = m_tabs.at(i);
+        if (i != m_active && (tab.recovered || tab.session.isDirty())) {
+            activateTab(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+void ProjectController::closeTab()
+{
+    pause();
+    m_drag.reset();
+    if (m_tabs.size() == 1) {
+        m_started = false;
+        m_session = moga::EditSession{};
+        documentReplaced();
+        return;
+    }
+    m_tabs.removeAt(m_active);
+    restoreTab(std::min(m_active, int(m_tabs.size()) - 1));
+}

@@ -1,0 +1,102 @@
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+
+      # LGPL shared build (no GPL encoders), pinned to a month-end release and checked by hash.
+      - name: Download FFmpeg
+        shell: pwsh
+        env:
+          FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-lgpl-shared-8.1.zip
+          FFMPEG_SHA256: ee25bbe9f737686b2184ff119cada3f3db3371e73d9a5839c63feaee84537d4e
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($hash -ne $env:FFMPEG_SHA256) { throw "FFmpeg checksum mismatch: $hash" }
+          $unpacked = Join-Path $env:RUNNER_TEMP "ffmpeg-unpacked"
+          Expand-Archive -Path $zip -DestinationPath $unpacked
+          $root = (Get-ChildItem $unpacked -Directory | Select-Object -First 1).FullName
+          "FFMPEG_ROOT=$root" >> $env:GITHUB_ENV
+
+      - name: Configure
+        run: cmake -S windows -B build "-DFFMPEG_ROOT=$env:FFMPEG_ROOT"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        shell: pwsh
+        env:
+          QT_QPA_FONTDIR: C:\Windows\Fonts
+        run: |
+          $env:PATH = "$env:FFMPEG_ROOT\bin;$env:PATH"
+          ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Package portable folder
+        shell: pwsh
+        run: |
+          cmake --install build --config Release --prefix dist
+          windeployqt --release --qmldir windows/src/app/qml dist/moga_video_edit.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($lib in "avformat", "avcodec", "avutil", "swscale", "swresample") {
+            Copy-Item "$env:FFMPEG_ROOT/bin/$lib-*.dll" dist/
+          }
+          Copy-Item "$env:FFMPEG_ROOT/LICENSE.txt" dist/FFmpeg-LICENSE.txt
+          Copy-Item LICENSE dist/LICENSE.txt
+
+      # A deployment with a missing DLL or QML module fails here rather than on someone's machine.
+      - name: Smoke test the packaged app
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+          QT_QUICK_BACKEND: software
+        run: |
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\Qt\\' }) -join ';'
+          Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
+          $sample = (Resolve-Path windows/tests/data/precomp.mogaproj).Path
+          $shot = Join-Path $PWD "screenshot.png"
+          $app = Start-Process dist/moga_video_edit.exe -ArgumentList "--screenshot", "`"$shot`"", "`"$sample`"" -PassThru
+          if (-not $app.WaitForExit(60000)) { $app.Kill(); throw "The app did not exit" }
+          if ($app.ExitCode -ne 0) { throw "The app exited with code $($app.ExitCode)" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MogaVideoEdit-windows-x64-portable
+          path: dist/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MogaVideoEdit-windows-screenshot
+          path: screenshot.png
+          if-no-files-found: warn

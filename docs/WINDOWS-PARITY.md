@@ -1,0 +1,48 @@
+# Paridad Mac → Windows
+
+Objetivo (2026-12-15): la app de `windows/` debe tener las mismas funciones y la misma UI/UX que la de Mac.
+Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la primera tabla).
+
+## Datos que condicionan el port
+
+- La app Mac tiene 59 efectos (47 en `FXLibrary`, 12 en `FXLibraryDeathcore`), 42 transiciones y 17 modos de fusión.
+- Casi todos los tipos usan `Codable` sintetizado: toda clave no opcional es obligatoria al escribir
+  `.mogaproj` (p. ej. `outline{on,color,width}`, `shadow{on,color,opacity,blur,distance}`).
+- La UI de Mac está en inglés; la de Windows está en inglés también.
+- El compositor actual (QPainter + bucles en CPU) renderiza 59/59 efectos, ~20 transiciones
+  (13 GPU-style + dissolve/dip/wipe/slide/push directos) y las formas, pero no motion blur,
+  partículas, mattes ni 3D: la fase 4 (GPU, QRhi/shaders) es la puerta de esas piezas.
+
+## Fases
+
+| # | Contenido | Estado |
+|---|---|---|
+| 1 | UI/UX base: menús, atajos, barra de título, paneles, visor, inspector, timeline | hecho: inicio, recientes, pestañas, 3 workspaces, docks, Source Monitor, miniaturas, export en 2 columnas. **Pendientes:** waveform en timeline, rampa UI, proxies |
+| 2 | Títulos, keyframes (rombos U/P/S/R/T + color + parámetros de FX) | hecho (`tst_edit`, keys de ajustes en `adjustments.h`, keys FX en `tst_fx`) |
+| 3 | Text-anim (6 presets × unidades, stagger), export por rango, marcadores, ducking, curvas de fundido, rampa | hecho: text-anim, rango, marcadores, ducking, fades. **Pendientes:** rampa sin UI (`timeline.cpp:103` motor listo), waveform dentro de los clips (`thumbnail.cpp:33 mediaWaveform` sin llamador), proxies (0 hits) |
+| 4 | Compositor GPU | pendiente: hoy CPU/QPainter (`renderer.cpp`); sin QRhi/shaders |
+| 5 | Blend (17), looks (6) + LUT `.cube`, Hue/Sat, Levels, chroma, sombra, **formas**, máscaras, mattes | hecho: blend 17, looks + `.cube` (UI `InspectorPanel.qml:908`), chroma, sombra, máscara rectangular, **formas dibujadas** (`renderer.cpp shapeImage`, 2026-12-15, selftest por píxel). **Pendientes:** mattes, máscaras vectoriales |
+| 6 | 59 efectos (render 59/59), transiciones (42 en UI, ~20 dibujadas), motion blur, partículas, parenting | **Pendientes:** las transiciones sin kernel propio caen a dissolve (`transitions.cpp`), motion blur, partículas, parenting |
+| 7 | 3D: capas, cámara, luces, extrusión, modelos | pendiente (solo round-trip JSON; el JSON se conserva `editsession.cpp:829`) |
+| 8 | Export H.264/ProRes 4444 alfa + audio WAV/FLAC/AAC | hecho lo básico; **Pendientes:** FFV1, loudness, pitch, transcripción/SRT |
+| 9 | MCP (87 herramientas), tracking, análisis de medios, Magic, HDR | pendiente: sin servidor (0 hits QTcpServer) |
+
+## Hecho el 15 de diciembre de 2026 (relevo de la sesión de Codex)
+
+- `recover()` y `writeRecovery()` soportan **todas las pestañas** (formato v2, activa primero,
+  con lectura del formato v1 de una pestaña; dañada va a `recovery.damaged`).
+  4 comprobaciones nuevas en el selftest.
+- **Vector shapes dibujadas de verdad** (`renderer.cpp::shapeImage`, portado 1:1 de
+  `ShapeRenderer.swift` + `Shape.swift`: caja del lado corto, esquinas, polígono/estrella
+  estirados, contorno a 1080; caché de 16). Fuera del aviso "Vector shapes" en
+  `unsupportedFeatures`. 3 comprobaciones por píxel nuevas.
+- Import ya es síncrono (`probeMedia` en bucle, como pedía el checkpoint).
+- DLLs de FFmpeg copiadas junto a los exes del taller (`moga-win-build`), para correr sin PATH.
+- Arnés: 107 comprobaciones OK; `ctest` 11/11.
+
+## Peculiaridades de Mac a decidir
+
+- Keyframes de x/y en títulos: el render los suma a `text.x/y`, pero la edición toma como base
+  `text.x-0.5`, y el desplazamiento parece duplicarse. Windows renderiza igual que Mac (aditivo).
+- Exposure/contrast/saturation animados parecen aplicarse dos veces si el grade estático no es cero.
+- Exposición: Windows usa `2^(EV/2.2)`; Mac probablemente `2^EV`. Falta comparar píxeles.

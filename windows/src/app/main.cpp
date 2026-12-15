@@ -1,0 +1,148 @@
+#include <QFontDatabase>
+#include "recentprojects.h"
+#include "thumbnailprovider.h"
+#include "projectcontroller.h"
+#include "selftest.h"
+
+#include <QCommandLineParser>
+#include <QDeadlineTimer>
+#include <QDir>
+#include <QGuiApplication>
+#include <QImage>
+#include <QQmlApplicationEngine>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QTimer>
+
+#include <cstdio>
+
+namespace {
+
+void printError(const QString &message)
+{
+    std::fprintf(stderr, "moga_video_edit: %s\n", qPrintable(message));
+}
+
+bool writePng(const QImage &image, const QString &path)
+{
+    QSaveFile file(path);
+    return !image.isNull() && file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit();
+}
+
+QStringList qmlWarnings;
+QtMessageHandler previousHandler = nullptr;
+
+void collectWarnings(QtMsgType type, const QMessageLogContext &context, const QString &message)
+{
+    const QString file = QString::fromUtf8(context.file);
+    if (type != QtDebugMsg && type != QtInfoMsg
+        && (message.contains(QLatin1String("qrc:")) || message.contains(QLatin1String("QML"))
+            || file.endsWith(QLatin1String(".qml"))))
+        qmlWarnings << message;
+    previousHandler(type, context, message);
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+    QGuiApplication app(argc, argv);
+    QGuiApplication::setApplicationName(QStringLiteral("Moga Video Edit"));
+    QGuiApplication::setOrganizationName(QStringLiteral("MogaGod"));
+    QGuiApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+
+    QCommandLineParser parser;
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addPositionalArgument(QStringLiteral("project"),
+                                 QStringLiteral(".mogaproj or .room project (with --selftest: media folder)."));
+    const QCommandLineOption screenshot(QStringLiteral("screenshot"),
+                                        QStringLiteral("Capture the window into <png> and quit."),
+                                        QStringLiteral("png"));
+    const QCommandLineOption selftest(QStringLiteral("selftest"),
+                                      QStringLiteral("Test the application end to end in <folder> and quit."),
+                                      QStringLiteral("folder"));
+    parser.addOptions({screenshot, selftest});
+    parser.process(app);
+
+    const QStringList files = parser.positionalArguments();
+    const bool capture = parser.isSet(screenshot);
+    const bool testing = parser.isSet(selftest);
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == "offscreen") {
+        const auto fonts = qEnvironmentVariable("WINDIR") + "/Fonts/";
+        for (const auto *file : {"segoeui.ttf", "segoeuib.ttf", "seguisb.ttf", "consola.ttf"})
+            QFontDatabase::addApplicationFont(fonts + file);
+        app.setFont(QFont("Segoe UI", 9));
+    }
+#endif
+    if (testing) {
+        if (files.isEmpty()) {
+            printError(QStringLiteral("--selftest needs the test media folder."));
+            return 2;
+        }
+        previousHandler = qInstallMessageHandler(collectWarnings);
+    }
+
+    ProjectController controller;
+    bool opened = true;
+    if (!files.isEmpty() && !testing) {
+        opened = controller.openFile(QDir::current().absoluteFilePath(files.first()));
+        if (!opened)
+            printError(controller.status());
+    }
+    if (capture && (files.isEmpty() || !opened)) {
+        if (files.isEmpty())
+            printError(QStringLiteral("--screenshot needs a project."));
+        return 2;
+    }
+    if (testing)
+        controller.player().setVolume(0);
+    else if (!capture)
+        controller.enableRecovery(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+
+    RecentProjects history(!testing && !capture);
+    QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
+    engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}, {"history", QVariant::fromValue(&history)}, {"showHome", !testing && !capture && (files.isEmpty() || !opened)}});
+    engine.loadFromModule("MogaVideoEdit", "Main");
+    if (engine.rootObjects().isEmpty()) {
+        for (const auto &message : qmlWarnings) printError(message);
+        return 1;
+    }
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    if (!window)
+        return 1;
+
+    if (testing) {
+        const QString out = QDir::current().absoluteFilePath(parser.value(selftest));
+        const QString media = QDir::current().absoluteFilePath(files.first());
+        QTimer::singleShot(0, window, [&controller, window, out, media] {
+            QCoreApplication::exit(runSelfTest(controller, window, out, media, qmlWarnings) ? 1 : 0);
+        });
+    } else if (capture) {
+        const QString target = QDir::current().absoluteFilePath(parser.value(screenshot));
+        // Wait for the first preview frame, then give layouts and fonts time to settle.
+        auto *poll = new QTimer(window);
+        QObject::connect(poll, &QTimer::timeout, window,
+                         [&controller, window, target, poll, deadline = QDeadlineTimer(15'000)] {
+                             const bool ready = controller.composition().value("duration").toDouble() <= 0
+                                 || !controller.frame().isNull();
+                             if (!ready && !deadline.hasExpired())
+                                 return;
+                             poll->stop();
+                             QTimer::singleShot(800, window, [window, target] {
+                                 const bool saved = writePng(window->grabWindow(), target);
+                                 if (!saved)
+                                     printError(QStringLiteral("Could not write the capture to %1").arg(target));
+                                 QCoreApplication::exit(saved ? 0 : 3);
+                             });
+                         });
+        poll->start(50);
+    }
+    return app.exec();
+}
+

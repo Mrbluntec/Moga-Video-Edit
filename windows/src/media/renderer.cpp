@@ -1,0 +1,891 @@
+#include "renderer.h"
+#include "clipfx.h"
+#include "looks.h"
+#include "fxstack.h"
+#include "fxcatalog.h"
+#include "blend.h"
+
+#include "timeline.h"
+#include "transitions.h"
+#include "textanimation.h"
+#include "videosource.h"
+
+#include <QFont>
+#include <QFontMetricsF>
+#include <QGuiApplication>
+#include <QHash>
+#include <QImageReader>
+#include <QJsonDocument>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <QTextLayout>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <vector>
+
+namespace moga {
+namespace {
+
+constexpr int kMaxDecoders = 8;
+constexpr qint64 kMaxStillBytes = 256 * 1024 * 1024;
+
+double number(const QJsonObject &o, const char *key, double fallback = 0)
+{
+    return o.value(QLatin1String(key)).toDouble(fallback);
+}
+
+QColor color(const QJsonObject &o, const QColor &fallback)
+{
+    if (o.isEmpty())
+        return fallback;
+    const auto channel = [&o](const char *key) { return float(std::clamp(number(o, key), 0.0, 1.0)); };
+    return QColor::fromRgbF(channel("r"), channel("g"), channel("b"), channel("a"));
+}
+
+QPainter::CompositionMode blendMode(const QString &name)
+{
+    static const QHash<QString, QPainter::CompositionMode> modes{
+        {QStringLiteral("darken"), QPainter::CompositionMode_Darken},
+        {QStringLiteral("multiply"), QPainter::CompositionMode_Multiply},
+        {QStringLiteral("colorBurn"), QPainter::CompositionMode_ColorBurn},
+        {QStringLiteral("lighten"), QPainter::CompositionMode_Lighten},
+        {QStringLiteral("screen"), QPainter::CompositionMode_Screen},
+        {QStringLiteral("colorDodge"), QPainter::CompositionMode_ColorDodge},
+        {QStringLiteral("add"), QPainter::CompositionMode_Plus},
+        {QStringLiteral("overlay"), QPainter::CompositionMode_Overlay},
+        {QStringLiteral("softLight"), QPainter::CompositionMode_SoftLight},
+        {QStringLiteral("hardLight"), QPainter::CompositionMode_HardLight},
+        {QStringLiteral("difference"), QPainter::CompositionMode_Difference},
+        {QStringLiteral("exclusion"), QPainter::CompositionMode_Exclusion},
+    };
+    return modes.value(name, QPainter::CompositionMode_SourceOver);
+}
+
+// MOGA: a vector shape (ShapeSpec) is drawn as a full-frame image, transparent outside the
+// shape, like the Mac's ShapeRenderer. width/height are fractions of the frame's short side;
+// star and polygon vertices follow Shape.swift's unitVertices (radius 1, first tip up) stretched
+// so the drawn bounds are the requested size; the outline is pixels of a 1080-high frame. Shapes
+// do not change between frames, so results are cached briefly.
+QImage shapeImage(const QJsonObject &spec, const QColor &fill, const QSize &canvas)
+{
+    static QMutex mutex;
+    static QHash<QString, QImage> cache;
+    const QString key = QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact).toHex())
+        + QStringLiteral("|%1|%2x%3").arg(fill.rgba()).arg(canvas.width()).arg(canvas.height());
+    QMutexLocker lock(&mutex);
+    if (const auto hit = cache.constFind(key); hit != cache.constEnd())
+        return hit.value();
+
+    const int w = canvas.width(), h = canvas.height();
+    if (w <= 0 || h <= 0)
+        return {};
+    const auto kind = spec.value(QLatin1String("kind")).toString(QLatin1String("rectangle"));
+    const bool rectangle = kind == QLatin1String("rectangle");
+    const bool ellipse = kind == QLatin1String("ellipse");
+    const bool pointy = kind == QLatin1String("triangle") || kind == QLatin1String("polygon")
+        || kind == QLatin1String("star");
+    if (!rectangle && !ellipse && !pointy)
+        return {}; // the caller keeps a plain solid on the track, like an unknown spec on the Mac
+
+    const double shortSide = std::min(w, h);
+    const double hw = std::max(0.5, number(spec, "width", 0.5) * shortSide / 2.0);
+    const double hh = std::max(0.5, number(spec, "height", 0.5) * shortSide / 2.0);
+    const double cx = w / 2.0, cy = h / 2.0;
+    const QRectF box(cx - hw, cy - hh, hw * 2, hh * 2);
+
+    QPainterPath path;
+    if (rectangle) {
+        const double r = std::min(hw, hh) * std::clamp(number(spec, "corner", 0.0), 0.0, 100.0) / 100.0;
+        if (r > 0.5)
+            path.addRoundedRect(box, r, r);
+        else
+            path.addRect(box);
+    } else if (ellipse) {
+        path.addEllipse(box);
+    } else {
+        // Regular polygon or star on the unit circle, first tip up, stretched into the box. The
+        // Mac draws these on a Core Graphics canvas whose y grows up, and Core Image flips that
+        // back; here the same figure lands on screen, so the sign flips once.
+        int n = std::clamp(int(number(spec, "points", 5.0)), 3, 12);
+        const bool star = kind == QLatin1String("star");
+        if (star)
+            n *= 2;
+        const double inner = std::clamp(number(spec, "inner", 45.0), 10.0, 90.0) / 100.0;
+        std::vector<QPointF> unit;
+        unit.reserve(n);
+        double minX = 1, minY = 1, maxX = -1, maxY = -1;
+        for (int i = 0; i < n; ++i) {
+            const double a = std::numbers::pi / 2 + i * 2 * std::numbers::pi / n;
+            const double radius = star && i % 2 == 1 ? inner : 1.0;
+            const QPointF v(std::cos(a) * radius, std::sin(a) * radius);
+            minX = std::min(minX, v.x()), maxX = std::max(maxX, v.x());
+            minY = std::min(minY, v.y()), maxY = std::max(maxY, v.y());
+            unit.push_back(v);
+        }
+        const double spanX = maxX - minX, spanY = maxY - minY;
+        const double stretchX = spanX > 1e-9 ? hw * 2 / spanX : hw;
+        const double stretchY = spanY > 1e-9 ? hh * 2 / spanY : hh;
+        for (int i = 0; i < n; ++i) {
+            const double x = cx - hw + (unit[size_t(i)].x() - minX) * stretchX;
+            const double y = cy - hh + (maxY - unit[size_t(i)].y()) * stretchY;
+            if (i == 0)
+                path.moveTo(x, y);
+            else
+                path.lineTo(x, y);
+        }
+        path.closeSubpath();
+    }
+
+    QImage image(w, h, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillPath(path, fill);
+    const double outline = number(spec, "outline", 0.0);
+    if (outline > 0.01) {
+        QPen pen(color(spec.value(QLatin1String("outlineColor")).toObject(), QColor(Qt::white)));
+        pen.setWidthF(std::max(1.0, outline * h / 1080.0));
+        pen.setJoinStyle(Qt::MiterJoin);
+        painter.setPen(pen);
+        painter.drawPath(path);
+    }
+    painter.end();
+
+    if (cache.size() > 16)
+        cache.clear();
+    cache.insert(key, image);
+    return image;
+}
+
+// Basic colour correction: the grade's sliders and wheels (GradeRecipe.apply), then the keyframed
+// exposure, contrast and saturation.
+struct Grade {
+    double gain = 1, temperature = 0, tint = 0, contrast = 1, saturation = 1;
+    double range[3][3] = {}; // shadows, midtones, highlights
+    bool active = false;
+
+
+    static Grade of(const Clip &clip, double u)
+    {
+        Grade g;
+        const QJsonObject o = clip.raw.value(QLatin1String("grade")).toObject();
+        if (!o.value(QLatin1String("off")).toBool()) {
+            // Animated channels replace their static base. Never apply an exposure twice.
+            const auto channel = [&](const QString &name, const char *field, double divisor=1.) {
+                return timeline::animValue(clip,name,u).value_or(number(o,field)/divisor);
+            };
+            g.gain = std::exp2(channel("exposure","exposure"));
+            g.temperature = channel("color.temp","temperature") / 50 * 0.12;
+            g.tint = channel("color.tint","tint") / 50 * 0.1;
+            g.contrast = 1 + channel("contrast","contrast",50) * 0.6;
+            g.saturation = 1 + channel("saturation","saturation",100);
+            const char *wheels[3] = {"shadows", "midtones", "highlights"};
+            const char *levels[3] = {"shadowsLevel", "midtonesLevel", "highlightsLevel"};
+            bool wheeled = false;
+            for (int i = 0; i < 3; ++i) {
+                const QJsonObject w = o.value(QLatin1String(wheels[i])).toObject();
+                const double x = number(w, "x"), y = number(w, "y");
+                const double m = std::min(1.0, std::hypot(x, y)) * 0.22;
+                const double a = std::atan2(y, x), third = 2 * std::numbers::pi / 3;
+                const double level = std::clamp(number(o, levels[i]), -100.0, 100.0) / 100 * 0.2;
+                for (int c = 0; c < 3; ++c) {
+                    g.range[i][c] = (m > 0 ? std::cos(a - c * third) * m : 0) + level;
+                    wheeled = wheeled || g.range[i][c] != 0;
+                }
+            }
+            g.active = wheeled || g.gain != 1 || g.temperature != 0 || g.tint != 0 || g.contrast != 1 || g.saturation != 1;
+        }
+        return g;
+    }
+
+    void apply(QImage &image) const
+    {
+        if (!active)
+            return;
+        image = image.convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < image.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                const QRgb p = line[x];
+                double r = qRed(p) / 255.0, g = qGreen(p) / 255.0, b = qBlue(p) / 255.0;
+                if (active) {
+                    r = r * gain + temperature;
+                    g = g * gain - tint;
+                    b = b * gain - temperature;
+                    const double l = std::clamp(0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0, 1.0);
+                    const double sh = 1 - l, mid = 4 * l * (1 - l);
+                    r += range[0][0] * sh + range[1][0] * mid + range[2][0] * l;
+                    g += range[0][1] * sh + range[1][1] * mid + range[2][1] * l;
+                    b += range[0][2] * sh + range[1][2] * mid + range[2][2] * l;
+                    r = (r - 0.5) * contrast + 0.5;
+                    g = (g - 0.5) * contrast + 0.5;
+                    b = (b - 0.5) * contrast + 0.5;
+                    const double l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    r = l2 + (r - l2) * saturation;
+                    g = l2 + (g - l2) * saturation;
+                    b = l2 + (b - l2) * saturation;
+                }
+
+                line[x] = qRgba(int(std::clamp(r, 0.0, 1.0) * 255 + 0.5), int(std::clamp(g, 0.0, 1.0) * 255 + 0.5),
+                                int(std::clamp(b, 0.0, 1.0) * 255 + 0.5), qAlpha(p));
+            }
+        }
+    }
+};
+
+// Three box blurs of the alpha channel, close to a Gaussian.
+void blurAlpha(std::vector<uint8_t> &alpha, int w, int h, int radius)
+{
+    if (radius < 1)
+        return;
+    std::vector<uint8_t> line(size_t(std::max(w, h)));
+    const auto pass = [&](uint8_t *start, int count, int step) {
+        int sum = 0;
+        const int size = 2 * radius + 1;
+        for (int i = 0; i < count; ++i)
+            line[size_t(i)] = start[i * step];
+        for (int i = 0; i <= radius && i < count; ++i)
+            sum += line[size_t(i)];
+        for (int i = 0; i < count; ++i) {
+            start[i * step] = uint8_t(sum / size);
+            if (i + radius + 1 < count)
+                sum += line[size_t(i + radius + 1)];
+            if (i - radius >= 0)
+                sum -= line[size_t(i - radius)];
+        }
+    };
+    for (int n = 0; n < 3; ++n) {
+        for (int y = 0; y < h; ++y)
+            pass(alpha.data() + size_t(y) * size_t(w), w, 1);
+        for (int x = 0; x < w; ++x)
+            pass(alpha.data() + x, h, w);
+    }
+}
+
+void finishLayer(QImage &layer, const QJsonObject &raw)
+{
+    const int w=layer.width(), h=layer.height();
+    const double k=h/1080.;
+    QJsonObject shadow=raw.value("dropShadow").toObject();
+    std::vector<uint8_t> alpha(size_t(w)*size_t(h));
+    auto soften = [&](const QImage &image,double blur) {
+        for (int y=0;y<h;++y) {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x=0;x<w;++x) alpha[size_t(y)*w+x]=uint8_t(qAlpha(line[x]));
+        }
+        blurAlpha(alpha,w,h,qRound(std::clamp(blur,0.,300.)*k/3));
+    };
+    if (clipfx::enabled(raw,"mask")) {
+        const auto m=raw.value("mask").toObject();
+        QImage matte(layer.size(),QImage::Format_ARGB32_Premultiplied);
+        const bool invert=m.value("keepOutside").toBool();
+        matte.fill(invert ? Qt::white : Qt::transparent);
+        const double mw=std::max(1.,number(m,"width",.6)*w), mh=std::max(1.,number(m,"height",.6)*h);
+        const auto r=std::min(mw,mh)*std::clamp(number(m,"corners"),0.,100.)/200;
+        {
+            QPainter p(&matte);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.translate(number(m,"x",.5)*w,number(m,"y",.5)*h);
+            p.rotate(number(m,"rotation"));
+            if (invert) p.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawRoundedRect(QRectF(-mw/2,-mh/2,mw,mh),r,r);
+        }
+        if (number(m,"feather")>0) {
+            soften(matte,number(m,"feather"));
+            for (int y=0;y<h;++y) {
+                auto *row=reinterpret_cast<QRgb *>(matte.scanLine(y));
+                for (int x=0;x<w;++x) row[x]=qRgba(0,0,0,alpha[size_t(y)*w+x]);
+            }
+        }
+        QPainter cut(&layer);
+        cut.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        cut.drawImage(0,0,matte);
+        const double strength=std::clamp(number(m,"shadow")/100,0.,1.);
+        if (strength>0 && !shadow.value("on").toBool())
+            shadow={{"on",true},{"opacity",.8*strength},{"blur",12+48*strength},{"distance",4+14*strength}};
+    }
+    if (!shadow.value("on").toBool()) return;
+    soften(layer,number(shadow,"blur",14));
+    const auto tone=color(shadow.value("color").toObject(),Qt::black);
+    const auto opacity=std::clamp(number(shadow,"opacity",.6),0.,1.);
+    QImage under(layer.size(),QImage::Format_ARGB32_Premultiplied);
+    for (int y=0;y<h;++y) {
+        auto *row=reinterpret_cast<QRgb *>(under.scanLine(y));
+        for (int x=0;x<w;++x)
+            row[x]=qPremultiply(qRgba(tone.red(),tone.green(),tone.blue(),qRound(alpha[size_t(y)*w+x]*opacity)));
+    }
+    QPainter p(&layer);
+    p.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+    p.drawImage(0,qRound(std::clamp(number(shadow,"distance",5),-500.,500.)*k),under);
+}
+
+QString substituteFamily(const QString &family)
+{
+    static const QHash<QString, QString> substitutes{
+        {"Helvetica", "Arial"},          {"Helvetica Neue", "Arial"},   {"SF Pro", "Segoe UI"},
+        {"SF Pro Display", "Segoe UI"},  {"SF Pro Text", "Segoe UI"},   {".AppleSystemUIFont", "Segoe UI"},
+        {"Avenir", "Segoe UI"},          {"Avenir Next", "Segoe UI"},   {"Menlo", "Consolas"},
+        {"Monaco", "Consolas"},          {"SF Mono", "Consolas"},       {"Courier", "Courier New"},
+        {"Times", "Times New Roman"},    {"Futura", "Century Gothic"},  {"Optima", "Candara"},
+        {"Gill Sans", "Gill Sans MT"},   {"Baskerville", "Baskerville Old Face"}};
+    return substitutes.value(family, QStringLiteral("Segoe UI"));
+}
+
+// A title with its outline and shadow, on a picture padded around the text's box.
+QImage titleImage(const QJsonObject &style, QSize canvas, double time = 0, double length = 0)
+{
+    const QString text = style.value(QLatin1String("string")).toString();
+    if (text.isEmpty() || !qobject_cast<QGuiApplication *>(QCoreApplication::instance()))
+        return {};
+    const double k = canvas.height() / 1080.0;
+    const double size = std::clamp(number(style, "size", 110) * k, 1.0, 4000.0);
+    // "" is the system font; Mac families missing here get the closest Windows one. The project
+    // keeps the name it has.
+    QFont font = QGuiApplication::font();
+    const QString family = style.value(QLatin1String("fontName")).toString();
+    if (!family.isEmpty())
+        font.setFamilies({family, substituteFamily(family), QStringLiteral("Arial")});
+    font.setPixelSize(std::max(1, int(std::lround(size))));
+    font.setBold(style.value(QLatin1String("bold")).toBool(true));
+
+    QString wrapped = text;
+    wrapped.replace(QLatin1Char('\n'), QChar::LineSeparator);
+    QTextLayout layout(wrapped, font);
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+    const double limit = canvas.width() * 0.94;
+    double widest = 0, height = 0;
+    layout.beginLayout();
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+        line.setLineWidth(limit);
+        line.setPosition(QPointF(0, height));
+        height += line.height();
+        widest = std::max(widest, line.naturalTextWidth());
+    }
+    layout.endLayout();
+
+    const QJsonObject outline = style.value(QLatin1String("outline")).toObject();
+    const QJsonObject shadow = style.value(QLatin1String("shadow")).toObject();
+    const double outlineWidth = !outline.isEmpty() && outline.value(QLatin1String("on")).toBool(true)
+        ? std::max(0.0, number(outline, "width", 6)) * k : 0;
+    const bool shadowed = !shadow.isEmpty() && shadow.value(QLatin1String("on")).toBool(true);
+    const double blur = shadowed ? std::max(0.0, number(shadow, "blur", 14)) * k : 0;
+    const double distance = shadowed ? number(shadow, "distance", 5) * k : 0;
+    const bool animated = style.value("animation").isObject();
+    const TextAnimation motion(style.value("animation").toObject());
+    const double margin = !animated ? 0 : motion.preset == "pop" ? .1*std::max(widest,height)
+        : motion.preset == "slide" || motion.preset == "rise" || motion.preset == "drop" ? motion.distance*k : 0;
+    const double pad = std::ceil(margin + size * 0.25 + outlineWidth + blur * 1.5 + std::abs(distance));
+    const int w = int(std::ceil(widest) + pad * 2), h = int(std::ceil(height) + pad * 2);
+    if (w <= 0 || h <= 0 || w >= 16384 || h >= 16384)
+        return {};
+
+    QImage letters(w, h, QImage::Format_ARGB32_Premultiplied);
+    letters.fill(Qt::transparent);
+    {
+        QPainter painter(&letters);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QColor fill = color(style.value(QLatin1String("color")).toObject(), Qt::white);
+        const auto draw = [&](const QPainterPath &path) {
+            if (outlineWidth > 0) {
+                const QColor edge = color(outline.value(QLatin1String("color")).toObject(), Qt::black);
+                painter.strokePath(path, QPen(edge, outlineWidth * 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            }
+            painter.fillPath(path, fill);
+        };
+        if (animated)
+            motion.paint(painter,layout,wrapped,widest,pad,k,time,length,draw);
+        else {
+            QPainterPath path;
+            for (int i = 0; i < layout.lineCount(); ++i) {
+                const QTextLine line = layout.lineAt(i);
+                const QString part = wrapped.mid(line.textStart(), line.textLength()).remove(QChar::LineSeparator);
+                const double x = pad + (widest - line.naturalTextWidth()) / 2;
+                path.addText(QPointF(x, pad + line.y() + line.ascent()), font, part);
+            }
+            path.setFillRule(Qt::WindingFill);
+            draw(path);
+        }
+    }
+    if (!shadowed)
+        return letters;
+
+    std::vector<uint8_t> mask(size_t(w) * size_t(h));
+    for (int y = 0; y < h; ++y) {
+        const QRgb *line = reinterpret_cast<const QRgb *>(letters.constScanLine(y));
+        for (int x = 0; x < w; ++x)
+            mask[size_t(y) * size_t(w) + size_t(x)] = uint8_t(qAlpha(line[x]));
+    }
+    blurAlpha(mask, w, h, int(std::lround(blur / 3)));
+    const QColor tone = color(shadow.value(QLatin1String("color")).toObject(), Qt::black);
+    const double opacity = std::clamp(number(shadow, "opacity", 0.6), 0.0, 1.0);
+    QImage under(w, h, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < h; ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(under.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const int a = int(mask[size_t(y) * size_t(w) + size_t(x)] * opacity);
+            line[x] = qPremultiply(qRgba(tone.red(), tone.green(), tone.blue(), a));
+        }
+    }
+    QImage out(w, h, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::transparent);
+    QPainter painter(&out);
+    painter.drawImage(QPointF(0, distance), under);
+    painter.drawImage(0, 0, letters);
+    painter.end();
+    return out;
+}
+
+// Keeps the left part of a canvas-sized layer, with the soft edge and faint glow of the Mac wipe.
+void wipe(QImage &layer, double raw)
+{
+    const double p = raw * raw * (3 - 2 * raw);
+    const double glowStrength = 0.35 * std::sin(raw * std::numbers::pi);
+    const auto smoothstep = [](double a, double b, double x) {
+        const double k = std::clamp((x - a) / (b - a), 0.0, 1.0);
+        return k * k * (3 - 2 * k);
+    };
+    const int w = layer.width();
+    std::vector<double> keep(static_cast<size_t>(w)), glow(static_cast<size_t>(w));
+    for (int x = 0; x < w; ++x) {
+        const double u = (x + 0.5) / w;
+        keep[size_t(x)] = raw >= 1 ? 1 : raw <= 0 ? 0 : smoothstep(p + 0.02, p - 0.02, u);
+        glow[size_t(x)] = smoothstep(0.04, 0, std::abs(u - p)) * glowStrength;
+    }
+    for (int y = 0; y < layer.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(layer.scanLine(y));
+        for (int x = 0; x < w; ++x) {
+            const QRgb c = line[x];
+            const int a = qAlpha(c);
+            const double g = glow[size_t(x)], m = keep[size_t(x)];
+            const auto mix = [a, g, m](int v) { return int((v + (a - v) * g) * m + 0.5); };
+            line[x] = qRgba(mix(qRed(c)), mix(qGreen(c)), mix(qBlue(c)), int(a * m + 0.5));
+        }
+    }
+}
+
+} // namespace
+
+struct FrameRenderer::Impl {
+    struct Decoder {
+        QString path;
+        std::unique_ptr<VideoSource> source;
+        quint64 usedInFrame = 0;
+    };
+
+    std::vector<Decoder> decoders;
+    QHash<QString, QImage> stills;
+    QHash<QByteArray, QImage> titles;
+    qint64 stillBytes = 0;
+    quint64 frame = 0;
+
+    // A decoder for `path` not yet used in this frame, preferring the one that reaches `seconds`
+    // without seeking: two clips of one file in a transition each keep their own.
+    VideoSource *decoder(const QString &path, double seconds)
+    {
+        Decoder *best = nullptr;
+        double bestReach = 0;
+        for (Decoder &d : decoders) {
+            if (d.path != path || d.usedInFrame == frame)
+                continue;
+            const double reach = d.source->reach(seconds);
+            const double score = reach < 0 ? 1e12 : reach;
+            if (!best || score < bestReach) {
+                best = &d;
+                bestReach = score;
+            }
+        }
+        if (!best) {
+            auto source = std::make_unique<VideoSource>();
+            if (!source->open(path))
+                return nullptr;
+            if (int(decoders.size()) >= kMaxDecoders) {
+                const auto oldest = std::min_element(decoders.begin(), decoders.end(),
+                    [](const Decoder &a, const Decoder &b) { return a.usedInFrame < b.usedInFrame; });
+                decoders.erase(oldest);
+            }
+            decoders.push_back({path, std::move(source), 0});
+            best = &decoders.back();
+        }
+        best->usedInFrame = frame;
+        return best->source.get();
+    }
+
+    QImage still(const QString &path)
+    {
+        if (const auto it = stills.constFind(path); it != stills.constEnd())
+            return *it;
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        QImage image = reader.read();
+        if (image.isNull()) { // formats Qt has no plugin for
+            VideoSource source;
+            if (source.open(path))
+                image = source.frameAt(0, QSize(16384, 16384));
+        }
+        if (!image.isNull())
+            image = image.convertToFormat(image.hasAlphaChannel() ? QImage::Format_ARGB32_Premultiplied
+                                                                  : QImage::Format_RGB32);
+        if (stillBytes + image.sizeInBytes() > kMaxStillBytes) {
+            stills.clear();
+            stillBytes = 0;
+        }
+        stillBytes += image.sizeInBytes();
+        stills.insert(path, image);
+        return image;
+    }
+
+    QImage title(const QJsonObject &style, QSize canvas)
+    {
+        const QByteArray key = QJsonDocument(style).toJson(QJsonDocument::Compact)
+            + QByteArray::number(canvas.width()) + 'x' + QByteArray::number(canvas.height());
+        if (const auto it = titles.constFind(key); it != titles.constEnd())
+            return *it;
+        if (titles.size() > 64)
+            titles.clear();
+        const QImage image = titleImage(style, canvas);
+        titles.insert(key, image);
+        return image;
+    }
+
+    // Draws a composition at `time` over `target` (the canvas).
+    void compose(const Project &project, const Composition &comp, double time, QImage &target, int depth)
+    {
+        QList<QString> mattes;
+        for (const Clip &c : comp.clips) {
+            const QString matte = c.raw.value(QLatin1String("matteClipID")).toString();
+            if (!matte.isEmpty())
+                mattes.append(matte);
+        }
+        for (const Track &track : comp.videoTracks) {
+            if (track.hidden)
+                continue;
+            const QList<const Clip *> clips = timeline::trackClips(comp, track.id);
+            for (qsizetype i = 0; i < clips.size(); ++i) {
+                const Clip &clip = *clips.at(i);
+                // A transition reaches at most its own length past a clip's edges.
+                const double margin = std::max(
+                    clip.transitionIn ? clip.transitionIn->duration : 0.0,
+                    i + 1 < clips.size() && clips.at(i + 1)->transitionIn ? clips.at(i + 1)->transitionIn->duration : 0.0);
+                if (time < clip.start - margin || time >= clip.end() + margin || mattes.contains(clip.id))
+                    continue;
+                const timeline::Plan plan = timeline::transitionPlan(project, comp.fps, clips, i);
+                if (time < clip.start - plan.leadIn - 1e-9 || time >= clip.end() + plan.tailOut - 1e-9)
+                    continue;
+                drawClip(project, clip, plan, time, target, depth);
+            }
+        }
+    }
+
+    void drawClip(const Project &project, const Clip &clip, const timeline::Plan &plan, double time,
+                  QImage &target, int depth)
+    {
+        // In the extra a transition shows, fades and keyframes hold their value at that end.
+        const double held = std::clamp(time, clip.start, clip.end());
+        const double u = held - clip.start;
+        double opacity = timeline::fadeGain(clip, held);
+
+        bool extraTransition = false;
+        double wipeAt = -1, slideAt = -1, white = 0;
+        if (plan.reveal && time < plan.reveal->end) {
+            const double p = plan.reveal->progress(time);
+            const QString &kind = plan.reveal->kind;
+            if (kind == QLatin1String("wipe"))
+                wipeAt = p;
+            else if (transitions::supports(kind))
+                extraTransition = true;
+            else if (kind == QLatin1String("push"))
+                slideAt = p * p * (3 - 2 * p);
+            else if (kind == QLatin1String("dipToWhite"))
+                white = 1 - p;
+            else
+                opacity *= p; // dissolve, dip to black, and the kinds drawn as a dissolve
+        }
+        if (plan.conceal && time >= plan.conceal->start) {
+            const double p = plan.conceal->progress(time);
+            if (plan.conceal->kind == QLatin1String("dipToWhite"))
+                white = std::max(white, p);
+            else
+                opacity *= 1 - p;
+        }
+        if (const auto k = timeline::animValue(clip, QStringLiteral("opacity"), u))
+            opacity *= std::clamp(*k, 0.0, 1.0);
+        if (opacity <= 0.0005)
+            return;
+
+        const QSize canvas = target.size();
+        const timeline::Framing f = timeline::framing(clip, u);
+        QImage source;
+        QRectF rect(QPointF(0, 0), QSizeF(canvas));
+        QColor solid;
+        const auto fit = [&canvas](QSizeF size) {
+            const double s = std::min(canvas.width() / size.width(), canvas.height() / size.height());
+            const QSizeF fitted = size * s;
+            return QRectF(QPointF((canvas.width() - fitted.width()) / 2, (canvas.height() - fitted.height()) / 2), fitted);
+        };
+        const MediaAsset *asset = clip.assetId ? project.asset(*clip.assetId) : nullptr;
+
+        if (clip.kind == QLatin1String("video")) {
+            if (!asset || asset->resolvedPath.isEmpty())
+                return;
+            double seconds = timeline::sourceTime(clip, time);
+            if (timeline::isReversed(clip)) {
+                // Source time s of a reversed clip is time length - s in the file.
+                seconds = asset->duration - seconds;
+                if (!timeline::isFreeze(clip))
+                    seconds -= 2e-3;
+            }
+            VideoSource *video = decoder(asset->resolvedPath, seconds);
+            if (!video)
+                return;
+            const double zoom = std::clamp(f.scale, 1.0, 4.0);
+            source = video->frameAt(seconds, QSize(int(std::ceil(canvas.width() * zoom)), int(std::ceil(canvas.height() * zoom))));
+            if (source.isNull())
+                return;
+            rect = fit(source.size());
+        } else if (clip.kind == QLatin1String("image")) {
+            if (!asset || asset->resolvedPath.isEmpty())
+                return;
+            source = still(asset->resolvedPath);
+            if (source.isNull())
+                return;
+            rect = fit(source.size());
+        } else if (clip.kind == QLatin1String("text")) {
+            const QJsonObject style = clip.raw.value(QLatin1String("text")).toObject();
+            source = style.value("animation").isObject() ? titleImage(style,canvas,u,clip.duration) : title(style,canvas);
+            if (source.isNull())
+                return;
+            rect = QRectF(std::round(number(style, "x", 0.5) * canvas.width() - source.width() / 2.0),
+                          std::round(number(style, "y", 0.5) * canvas.height() - source.height() / 2.0),
+                          source.width(), source.height());
+        } else if (clip.kind == QLatin1String("solid")) {
+            const Composition *sub = clip.precompId ? project.composition(*clip.precompId) : nullptr;
+            if (sub) {
+                if (depth >= timeline::kMaxPrecompDepth)
+                    return;
+                source = QImage(canvas, QImage::Format_ARGB32_Premultiplied);
+                source.fill(Qt::transparent);
+                const Composition inner = project.view(sub->id);
+                compose(project, inner, time - clip.start + clip.sourceStart, source, depth + 1);
+            } else {
+                // Particles and vector masks are not drawn yet; a full-frame block would hide what
+                // is below.
+                if (clip.raw.value(QLatin1String("particles")).isObject()
+                    || !clip.raw.value(QLatin1String("vectorMasks")).toArray().isEmpty())
+                    return;
+                // A vector shape is drawn in place of the plain colour: its fill is that colour,
+                // and masks, effects and blends compose over it like over any image.
+                if (clip.raw.value(QLatin1String("shape")).isObject()) {
+                    source = shapeImage(clip.raw.value(QLatin1String("shape")).toObject(),
+                                        color(clip.raw.value(QLatin1String("color")).toObject(),
+                                              QColor::fromRgbF(0.16f, 0.16f, 0.2f)),
+                                        canvas);
+                    if (source.isNull())
+                        solid = color(clip.raw.value(QLatin1String("color")).toObject(),
+                                      QColor::fromRgbF(0.16f, 0.16f, 0.2f));
+                } else {
+                    solid = color(clip.raw.value(QLatin1String("color")).toObject(),
+                                  QColor::fromRgbF(0.16f, 0.16f, 0.2f));
+                }
+            }
+        } else {
+            return; // camera, light, model3D
+        }
+
+        // Titles and solids are not graded: their colour is what is set.
+        if (clip.kind != QLatin1String("text") && !solid.isValid()
+            && !clip.raw.value(QLatin1String("shape")).isObject())
+        {
+            looks::apply(source,clip.raw.value("grade").toObject());
+            Grade::of(clip, u).apply(source);
+            clipfx::adjustPixels(source,clip.raw);
+        }
+
+        QTransform transform;
+        const double px = canvas.width() * (0.5 + f.anchorX), py = canvas.height() * (0.5 + f.anchorY);
+        transform.translate(px + f.x * canvas.width(), py + f.y * canvas.height());
+        transform.rotate(f.rotation);
+        transform.scale(f.scale, f.scale);
+        transform.translate(-px, -py);
+        if (slideAt >= 0)
+            transform *= QTransform::fromTranslate((1 - slideAt) * canvas.width(), 0);
+
+        const auto paint = [&](QPainter &painter) {
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.setRenderHint(QPainter::Antialiasing, f.rotation != 0);
+            painter.setTransform(transform);
+            if (solid.isValid())
+                painter.fillRect(rect, solid);
+            else
+                painter.drawImage(rect, source);
+        };
+        const QString blendKey = clip.raw.value(QLatin1String("blend")).toString();
+        const auto customMode = blend::modeFor(blendKey);
+        const QPainter::CompositionMode mode = blendMode(blendKey);
+
+        const bool effects = !clip.raw.value("fx").toArray().isEmpty() || clip.raw.value("stylize").isObject();
+        const bool finish = clipfx::enabled(clip.raw,"mask") || clipfx::enabled(clip.raw,"dropShadow");
+        if (!effects && !finish && wipeAt < 0 && white <= 0 && !extraTransition && customMode == blend::Mode::Native) {
+            QPainter painter(&target);
+            painter.setOpacity(opacity);
+            painter.setCompositionMode(mode);
+            paint(painter);
+            return;
+        }
+        QImage layer(canvas, QImage::Format_ARGB32_Premultiplied);
+        layer.fill(Qt::transparent);
+        {
+            QPainter painter(&layer);
+            paint(painter);
+        }
+        if (effects) fx::render(layer,clip,u,time);
+        if (finish) finishLayer(layer,clip.raw);
+        if (extraTransition)
+            transitions::apply(layer, plan.reveal->kind, plan.reveal->progress(time));
+        if (wipeAt >= 0)
+            wipe(layer, wipeAt);
+        if (white > 0) {
+            QPainter painter(&layer);
+            painter.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+            painter.fillRect(layer.rect(), QColor::fromRgbF(1, 1, 1, float(white)));
+        }
+        if (customMode != blend::Mode::Native) {
+            blend::composite(target, layer, customMode, opacity);
+            return;
+        }
+        QPainter painter(&target);
+        painter.setOpacity(opacity);
+        painter.setCompositionMode(mode);
+        painter.drawImage(0, 0, layer);
+    }
+};
+
+FrameRenderer::FrameRenderer() : d(std::make_unique<Impl>()) {}
+
+FrameRenderer::~FrameRenderer() = default;
+
+void FrameRenderer::clearCache()
+{
+    d->decoders.clear();
+    d->stills.clear();
+    d->titles.clear();
+    d->stillBytes = 0;
+}
+
+QImage FrameRenderer::render(const Project &project, const QString &compId, double time, QSize size, bool transparent)
+{
+    if (size.isEmpty() || (!compId.isEmpty() && compId != project.activeCompId.value_or(QString())
+                           && !project.composition(compId)))
+        return {};
+    const Composition comp = project.view(compId);
+    if (comp.width <= 0 || comp.height <= 0)
+        return {};
+    ++d->frame;
+
+    const double s = std::min(double(size.width()) / comp.width, double(size.height()) / comp.height);
+    const QSize canvasSize(std::clamp(int(std::lround(comp.width * s)), 1, size.width()),
+                           std::clamp(int(std::lround(comp.height * s)), 1, size.height()));
+    QImage canvas(canvasSize, QImage::Format_ARGB32_Premultiplied);
+    if (canvas.isNull())
+        return {};
+    canvas.fill(transparent ? Qt::transparent : Qt::black);
+    d->compose(project, comp, time, canvas, 0);
+    if (canvasSize == size)
+        return canvas;
+
+    QImage framed(size, QImage::Format_ARGB32_Premultiplied);
+    framed.fill(transparent ? Qt::transparent : Qt::black);
+    QPainter painter(&framed);
+    painter.drawImage((size.width() - canvasSize.width()) / 2, (size.height() - canvasSize.height()) / 2, canvas);
+    painter.end();
+    return framed;
+}
+
+QStringList unsupportedFeatures(const Project &project)
+{
+    QStringList out;
+    const auto add = [&out](const QString &line) {
+        if (!out.contains(line))
+            out.append(line);
+    };
+    const auto isOn = [](const QJsonValue &v) {
+        return v.isObject() && v.toObject().value(QLatin1String("on")).toBool(true);
+    };
+
+    const auto scan = [&](const QList<Clip> &clips) {
+        for (const Clip &c : clips) {
+            const QJsonObject &o = c.raw;
+            const auto has = [&o](const char *key) { return o.value(QLatin1String(key)).isObject(); };
+            const auto hasList = [&o](const char *key) { return !o.value(QLatin1String(key)).toArray().isEmpty(); };
+            if (c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+                add(QStringLiteral("3D cameras and lights"));
+            if (c.kind == QLatin1String("model3D"))
+                add(QStringLiteral("3D models"));
+            if (hasList("vectorMasks"))
+                add(QStringLiteral("Masks"));
+            if (has("particles"))
+                add(QStringLiteral("Particles"));
+            if (!o.value(QLatin1String("matteClipID")).toString().isEmpty())
+                add(QStringLiteral("Track mattes"));
+            if (has("layer3D"))
+                add(QStringLiteral("3D layers and parenting"));
+            if (isOn(o.value(QLatin1String("voiceIsolation"))))
+                add(QStringLiteral("Voice isolation"));
+            for (const auto &item:o.value("fx").toArray()) {
+                const auto obj=item.toObject();
+                if (obj.value("on").toBool(true) && !fx::find(obj.value("kind").toString()))
+                    add("Unknown effect: "+obj.value("kind").toString());
+            }
+            if (has("track"))
+                add(QStringLiteral("Motion tracking"));
+            if (o.value(QLatin1String("motionBlur")).toBool())
+                add(QStringLiteral("Motion blur"));
+            if (!looks::available(o.value("grade").toObject().value("look").toString()))
+                add(QStringLiteral("Color looks (LUT)"));
+            const QString blend = o.value(QLatin1String("blend")).toString();
+            if (!blend.isEmpty() && blend != QLatin1String("normal") && moga::blend::modeFor(blend) == moga::blend::Mode::Native
+                && blendMode(blend) == QPainter::CompositionMode_SourceOver)
+                add(QStringLiteral("Blend mode %1 (shown as normal)").arg(blend));
+            if (c.transitionIn) {
+                static const QStringList drawn{QStringLiteral("dissolve"), QStringLiteral("dipToBlack"),
+                                               QStringLiteral("dipToWhite"), QStringLiteral("wipe"),
+                                               QStringLiteral("slide"), QStringLiteral("push")};
+                if (!drawn.contains(c.transitionIn->kind) && !transitions::supports(c.transitionIn->kind))
+                    add(QStringLiteral("Transition %1 (shown as dissolve)").arg(c.transitionIn->kind));
+            }
+            const QJsonObject tracks = o.value(QLatin1String("anim")).toObject().value(QLatin1String("tracks")).toObject();
+            static const QStringList animated{QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("scale"),
+                                              QStringLiteral("rotation"), QStringLiteral("opacity"),
+                                              QStringLiteral("exposure"), QStringLiteral("contrast"),
+                                              QStringLiteral("saturation"), QStringLiteral("color.temp"), QStringLiteral("color.tint")};
+            const auto fxTracks=fx::tracks(o);
+            for (const QString &key : tracks.keys())
+                if (!animated.contains(key) && !fxTracks.contains(key) && !key.startsWith("stylize."))
+                    add(QStringLiteral("Keyframes on %1").arg(key.startsWith(QLatin1String("fx.")) ? QStringLiteral("effects") : key));
+            if (c.kind == QLatin1String("audio") && (std::abs(c.speed - 1) > 1e-6 || o.value(QLatin1String("ramp")).isObject()))
+                add(QStringLiteral("Pitch correction on retimed audio (pitch follows speed)"));
+        }
+    };
+
+    scan(project.clips);
+    if (project.compositions)
+        for (const Composition &c : *project.compositions)
+            scan(c.clips);
+    if (project.mainCompSnapshot)
+        scan(project.mainCompSnapshot->clips);
+    if (project.raw.value(QLatin1String("captions")).isObject())
+        add(QStringLiteral("Captions"));
+    if (project.hdr.value_or(false))
+        add(QStringLiteral("HDR (rendered as SDR)"));
+    return out;
+}
+
+} // namespace moga

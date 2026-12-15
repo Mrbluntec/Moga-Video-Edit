@@ -1,0 +1,623 @@
+#include "selftest.h"
+
+#include "probe.h"
+#include "projectcontroller.h"
+
+#include <QDeadlineTimer>
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QQuickItem>
+#include <QQuickWindow>
+
+#include <cmath>
+#include <cstdio>
+#include <functional>
+
+using namespace moga;
+
+namespace {
+
+int failures = 0;
+
+bool check(bool ok, const char *what)
+{
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    std::fflush(stdout);
+    failures += ok ? 0 : 1;
+    return ok;
+}
+
+bool near(double a, double b, double tolerance = 0.05) { return std::abs(a - b) <= tolerance; }
+
+void spin(int ms)
+{
+    const QDeadlineTimer deadline(ms);
+    while (!deadline.hasExpired())
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 10);
+}
+
+bool waitFor(const std::function<bool()> &done, int ms)
+{
+    const QDeadlineTimer deadline(ms);
+    while (!done() && !deadline.hasExpired())
+        spin(10);
+    return done();
+}
+
+QQuickItem *find(QQuickItem *item, const QString &name)
+{
+    if (item->objectName() == name)
+        return item;
+    for (QQuickItem *child : item->childItems())
+        if (QQuickItem *found = find(child, name))
+            return found;
+    return nullptr;
+}
+
+struct Input {
+    QQuickWindow *window;
+    quint64 time = 0;
+
+    void mouse(QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons held)
+    {
+        QMouseEvent event(type, at, at, window->mapToGlobal(at), button, held, Qt::NoModifier);
+        event.setTimestamp(time += 20);
+        QCoreApplication::sendEvent(window, &event);
+        QCoreApplication::processEvents();
+    }
+    void drag(QPointF from, QPointF to)
+    {
+        time += 2000; // never a double click
+        mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 8; ++i)
+            mouse(QEvent::MouseMove, from + (to - from) * i / 8.0, Qt::NoButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        spin(30);
+    }
+    void click(QPointF at)
+    {
+        time += 2000;
+        mouse(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton);
+        spin(30);
+    }
+    void key(int key, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+    {
+        for (const QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+            QKeyEvent event(type, key, modifiers);
+            QCoreApplication::sendEvent(window, &event);
+        }
+        spin(30);
+    }
+};
+
+QList<Clip> clips(const ProjectController &c) { return c.session().activeComposition().clips; }
+
+std::optional<Clip> clipById(const ProjectController &c, const QString &id)
+{
+    for (const Clip &clip : clips(c))
+        if (clip.id == id)
+            return clip;
+    return std::nullopt;
+}
+
+std::optional<Clip> clipAt(const ProjectController &c, const QString &kind, double start)
+{
+    for (const Clip &clip : clips(c))
+        if (clip.kind == kind && near(clip.start, start))
+            return clip;
+    return std::nullopt;
+}
+
+double brightness(const QImage &image)
+{
+    if (image.isNull())
+        return 0;
+    double sum = 0;
+    int count = 0;
+    for (int y = 0; y < image.height(); y += 8)
+        for (int x = 0; x < image.width(); x += 8, ++count)
+            sum += qGray(image.pixel(x, y));
+    return count ? sum / count : 0;
+}
+
+// Window coordinates of a point of a clip on the timeline: `fraction` of its width.
+QPointF clipPoint(const ProjectController &c, QQuickWindow *window, const QString &clipId, double fraction,
+                  double offsetPixels = 0)
+{
+    QQuickItem *timeline = find(window->contentItem(), QStringLiteral("timeline"));
+    QQuickItem *lanes = find(window->contentItem(), QStringLiteral("lanes"));
+    const double pps = timeline->property("pps").toDouble();
+    const double rowHeight = timeline->property("rowHeight").toDouble();
+    const QVariantList rows = c.rows();
+    for (int row = 0; row < rows.size(); ++row) {
+        for (const QVariant &item : rows.at(row).toMap().value("clips").toList()) {
+            const QVariantMap clip = item.toMap();
+            if (clip.value("id").toString() != clipId)
+                continue;
+            const double x = (clip.value("start").toDouble() + clip.value("duration").toDouble() * fraction) * pps
+                - timeline->property("scrollX").toDouble() + offsetPixels;
+            const double y = (row + 0.5) * rowHeight - timeline->property("scrollY").toDouble();
+            return lanes->mapToScene(QPointF(x, y));
+        }
+    }
+    return {};
+}
+
+// Back to "everything fits", so that the points to click are inside the window.
+void fitTimeline(QQuickWindow *window)
+{
+    QQuickItem *timeline = find(window->contentItem(), QStringLiteral("timeline"));
+    QMetaObject::invokeMethod(timeline, "fit");
+    spin(30);
+}
+
+double timelinePps(QQuickWindow *window)
+{
+    return find(window->contentItem(), QStringLiteral("timeline"))->property("pps").toDouble();
+}
+
+bool exportAndWait(ProjectController &c, const QString &path, bool prores, int resolution, bool cancel)
+{
+    bool finished = false, ok = false;
+    const auto connection = QObject::connect(&c, &ProjectController::exportFinished, [&](bool result) {
+        finished = true;
+        ok = result;
+    });
+    if (c.exportTo(QUrl::fromLocalFile(path), prores, resolution)) {
+        if (cancel)
+            c.cancelExport();
+        waitFor([&] { return finished; }, 120'000);
+    }
+    QObject::disconnect(connection);
+    return finished && ok;
+}
+
+} // namespace
+
+int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDir, const QString &mediaDir,
+                const QStringList &warnings)
+{
+    failures = 0;
+    QDir().mkpath(outDir);
+    const QDir out(outDir), media(mediaDir);
+    Input input{window};
+    window->requestActivate();
+    spin(500);
+
+    c.newProject(1920, 1080, 30);
+    check(clips(c).isEmpty() && !c.dirty(), "new project is empty and clean");
+
+    c.importUrls({QUrl::fromLocalFile(media.filePath("a_clip.mp4")), QUrl::fromLocalFile(media.filePath("c_clip.mp4"))});
+    if (!check(c.media().size() == 2, "import two files"))
+        return failures;
+    const QString assetA = c.media().at(0).toMap().value("id").toString();
+    const QString assetC = c.media().at(1).toMap().value("id").toString();
+    spin(200);
+
+    check(c.addAssetToTimeline(assetA, 0), "add first clip (double-click path)");
+    check(clips(c).size() == 2, "video brings its linked audio");
+
+    // Drag the second medium from the Project panel onto the timeline with the mouse.
+    QQuickItem *mediaRow = find(window->contentItem(), QStringLiteral("media_1"));
+    QQuickItem *lanes = find(window->contentItem(), QStringLiteral("lanes"));
+    if (!check(mediaRow && lanes, "project rows and timeline lanes exist"))
+        return failures;
+    const double dropX = 6.0 * timelinePps(window);
+    input.drag(mediaRow->mapToScene(QPointF(40, 20)), lanes->mapToScene(QPointF(dropX, 45)));
+    std::optional<Clip> second;
+    for (const Clip &clip : clips(c))
+        if (clip.kind == "video" && clip.assetId == assetC)
+            second = clip;
+    check(second && near(second->start, 6.0, 0.2), "drag from Project to timeline (mouse)");
+    if (!second)
+        return failures;
+
+    // Preview.
+    c.setPlayhead(1.0);
+    check(waitFor([&] { return near(c.frameTime(), 1.0, 0.02) && brightness(c.frame()) > 5; }, 10'000),
+          "preview shows a video frame");
+    check(c.frame().size() == QSize(960, 540), "half resolution preview");
+
+    // Playback with the space bar.
+    input.key(Qt::Key_Space);
+    check(c.playing(), "Space starts playback");
+    check(waitFor([&] { return c.playhead() > 1.8; }, 5000), "playhead advances while playing");
+    std::printf("     clock: %s\n", c.player().audioDriven() ? "audio device" : "system (no audio device)");
+    check(waitFor([&] { return c.frameTime() > 1.4; }, 3000), "frames follow playback");
+    input.key(Qt::Key_Space);
+    const double paused = c.playhead();
+    spin(300);
+    check(!c.playing() && c.playhead() == paused, "Space pauses");
+    input.key(Qt::Key_Right);
+    check(near(c.playhead(), paused + 1.0 / 30, 0.001), "arrow steps one frame");
+    input.key(Qt::Key_J);
+    input.key(Qt::Key_J);
+    check(c.playing() && c.rate() == -2, "J twice plays backwards at 2x");
+    input.key(Qt::Key_K);
+    check(!c.playing(), "K pauses");
+    input.key(Qt::Key_End);
+    check(near(c.playhead(), c.composition().value("duration").toDouble()), "End key");
+    input.key(Qt::Key_Home);
+    check(c.playhead() == 0, "Home key");
+
+    // Cut: C picks the cut tool, a click splits there, V goes back to selecting.
+    c.clearSelection();
+    c.setPlayhead(0);
+    fitTimeline(window);
+    const QQuickItem *timelineItem = find(window->contentItem(), QStringLiteral("timeline"));
+    input.key(Qt::Key_C);
+    check(timelineItem->property("tool").toString() == "cut", "C picks the cut tool");
+    if (const auto first = clipAt(c, "video", 0); check(first.has_value(), "first clip starts at zero"))
+        input.click(clipPoint(c, window, first->id, 2.0 / first->duration));
+    check(clips(c).size() == 6 && clipAt(c, "video", 2.0), "cut tool splits video and audio where clicked");
+    input.key(Qt::Key_V);
+    check(timelineItem->property("tool").toString() == "select", "V picks the selection tool");
+
+    fitTimeline(window);
+    // Move by mouse.
+    c.setPlayhead(0);
+    double pps = timelinePps(window);
+    QPointF at = clipPoint(c, window, second->id, 0.5);
+    input.drag(at, at + QPointF(2.0 * pps, 0));
+    check(clipById(c, second->id) && near(clipById(c, second->id)->start, second->start + 2.0, 0.1), "drag moves a clip");
+    input.key(Qt::Key_Z, Qt::ControlModifier);
+    check(near(clipById(c, second->id)->start, second->start, 0.001), "one undo reverts the whole drag");
+    input.key(Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+    check(near(clipById(c, second->id)->start, second->start + 2.0, 0.1), "redo");
+
+    fitTimeline(window);
+    // Trim by mouse.
+    const double duration = clipById(c, second->id)->duration;
+    pps = timelinePps(window);
+    at = clipPoint(c, window, second->id, 1.0, -3);
+    input.drag(at, at - QPointF(1.0 * pps, 0));
+    check(near(clipById(c, second->id)->duration, duration - 1.0, 0.1), "drag on the edge trims");
+    input.key(Qt::Key_Z, Qt::ControlModifier);
+    check(near(clipById(c, second->id)->duration, duration, 0.001), "one undo reverts the trim");
+
+    fitTimeline(window);
+    // Snapping: dropped close to the end of the first piece, it sticks to it.
+    pps = timelinePps(window);
+    const double firstEnd = 5.0;
+    at = clipPoint(c, window, second->id, 0.5);
+    input.drag(at, at + QPointF((firstEnd - clipById(c, second->id)->start) * pps + 5, 0));
+    check(near(clipById(c, second->id)->start, firstEnd, 0.001), "snapping sticks to a neighbour edge");
+
+    fitTimeline(window);
+    // Inspector: drag the scale value.
+    input.click(clipPoint(c, window, second->id, 0.5));
+    check(c.selection().value(0) == second->id && c.selection().size() == 2, "click selects clip and linked audio");
+    spin(100);
+    QQuickItem *scrub = find(window->contentItem(), QStringLiteral("scrub_scale"));
+    if (check(scrub && scrub->isVisible(), "inspector shows scale")) {
+        const QPointF p = scrub->mapToScene(QPointF(20, scrub->height() / 2));
+        input.drag(p, p + QPointF(40, 0));
+        check(near(c.selected().value("scale").toDouble(), 1.2, 0.02), "drag on inspector value scales");
+        input.key(Qt::Key_Z, Qt::ControlModifier);
+        check(near(c.selected().value("scale").toDouble(), 1.0, 0.001), "one undo reverts the scrub");
+    }
+
+    c.beginEdit("Volume");
+    c.setClipValue("gain", -6);
+    c.endEdit();
+    check(near(c.selected().value("gain").toDouble(), -6), "gain goes to the linked audio");
+    c.setClipValue("speed", 2.0);
+    check(near(clipById(c, second->id)->duration, duration / 2, 0.1), "speed retimes");
+    c.undo();
+
+    // Transition.
+    c.setTransitionKind("wipe");
+    c.setTransitionDuration(1.0);
+    check(clipById(c, second->id)->transitionIn && clipById(c, second->id)->transitionIn->kind == "wipe"
+              && near(clipById(c, second->id)->transitionIn->duration, 1.0),
+          "wipe transition with duration");
+
+    // Title.
+    c.setPlayhead(0.5);
+    c.addTitle();
+    const QString title = c.selection().value(0);
+    check(clipById(c, title) && clipById(c, title)->kind == "text", "add title");
+    spin(100);
+    if (QQuickItem *text = find(window->contentItem(), QStringLiteral("titleText")); check(text, "title field")) {
+        input.click(text->mapToScene(QPointF(30, 12)));
+        input.key(Qt::Key_End);
+        QKeyEvent typed(QEvent::KeyPress, Qt::Key_C, Qt::NoModifier, QStringLiteral("c"));
+        const qsizetype before = clips(c).size();
+        QCoreApplication::sendEvent(window, &typed);
+        spin(50);
+        check(clips(c).size() == before && c.selected().value("text").toString().contains('c'),
+              "typing in the title does not trigger shortcuts");
+        input.key(Qt::Key_Escape);
+    }
+    c.beginEdit("Text");
+    c.setClipValue("text", "Moga selftest");
+    c.endEdit();
+
+    // Title style and keyframes.
+    c.setTextStyle("size", 140);
+    c.setTextStyle("outlineOn", true);
+    c.setTextStyle("color", QColor("#a3e635"));
+    check(c.selected().value("textSize").toDouble() == 140 && c.selected().value("outlineOn").toBool()
+              && c.selected().value("textColor").value<QColor>().name() == "#a3e635",
+          "title style from the inspector");
+    spin(100);
+    const auto scaleState = [&] { return c.selected().value("animation").toMap().value("scale").toMap(); };
+    c.toggleKey("scale");
+    check(scaleState().value("onKey").toBool(), "keyframe added at the playhead");
+    const double keyedAt = c.playhead();
+    c.setPlayhead(keyedAt + 1.0);
+    c.setClipValue("scale", 1.5);
+    check(scaleState().value("onKey").toBool() && scaleState().value("hasPrevious").toBool(),
+          "editing an animated value adds a keyframe");
+    c.setKeyEase("scale", "linear");
+    c.stepKey("scale", -1);
+    check(near(c.playhead(), keyedAt, 0.001), "previous keyframe");
+    c.moveClipKeys(title, keyedAt - clipById(c, title)->start, keyedAt - clipById(c, title)->start + 0.5);
+    check(!scaleState().value("onKey").toBool() && scaleState().value("hasNext").toBool(), "keyframes move");
+    c.undo();
+    check(scaleState().value("onKey").toBool(), "one undo restores moved keyframes");
+
+    // Solid, duplicate, ripple delete.
+    c.setPlayhead(c.composition().value("duration").toDouble());
+    c.addSolid();
+    const QString solid = c.selection().value(0);
+    check(clipById(c, solid) && clipById(c, solid)->kind == "solid", "add solid");
+    c.setSolidColor(QColor("#4e2178"));
+    check(c.selected().value("color").value<QColor>().name() == "#4e2178", "solid color");
+    const qsizetype beforeCopy = clips(c).size();
+    input.key(Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier);
+    check(clips(c).size() == beforeCopy + 1, "Ctrl+Shift+D duplicates");
+    input.key(Qt::Key_Delete, Qt::ShiftModifier);
+    check(clips(c).size() == beforeCopy, "Shift+Delete ripple deletes");
+    c.select(solid, false);
+    input.key(Qt::Key_Delete);
+    check(!clipById(c, solid), "Delete removes");
+
+    // Markers, tracks.
+    c.setPlayhead(3);
+    input.key(Qt::Key_M);
+    check(c.markers().size() == 1, "M adds a marker");
+    const qsizetype tracks = c.rows().size();
+    c.addTrack("video");
+    check(c.rows().size() == tracks + 1, "add a track");
+    const QString top = c.rows().at(0).toMap().value("id").toString();
+    c.toggleTrackFlag(top, "hidden");
+    check(c.rows().at(0).toMap().value("hidden").toBool(), "hide a track");
+    c.toggleTrackFlag(top, "locked");
+    check(c.rows().at(0).toMap().value("locked").toBool(), "lock a track");
+
+    // Compositions.
+    c.addSolid();
+    const qsizetype inMain = clips(c).size();
+    c.precomposeSelection();
+    check(c.compositions().size() == 2 && clips(c).size() == inMain, "precompose");
+    const QString comp = c.compositions().value(1).toMap().value("id").toString();
+    c.renameComposition(comp, "Interior");
+    check(c.compositions().value(1).toMap().value("name").toString() == "Interior", "rename composition");
+    c.openComposition(comp);
+    check(c.currentComposition() == comp && clips(c).size() == 1, "open composition");
+    c.openComposition({});
+    c.deleteComposition(comp);
+    check(c.compositions().size() == 1, "delete composition");
+
+    // Save and reopen.
+    const QString saved = out.filePath("selftest.mogaproj");
+    QFile::remove(saved);
+    check(c.dirty(), "dirty after editing");
+    check(!c.save(), "save without a destination asks for one");
+    check(c.saveAs(QUrl::fromLocalFile(saved)) && !c.dirty(), "save as");
+    const qsizetype count = clips(c).size();
+    c.newProject(1080, 1920, 30);
+    check(clips(c).isEmpty() && c.composition().value("height").toInt() == 1920, "9:16 preset");
+    check(c.openFile(saved) && clips(c).size() == count, "reopen keeps the clips");
+    bool titleKept = false, wipeKept = false;
+    for (const Clip &clip : clips(c)) {
+        titleKept |= clip.kind == "text" && clip.text() == "Moga selftest";
+        wipeKept |= clip.transitionIn && clip.transitionIn->kind == "wipe";
+    }
+    check(titleKept && wipeKept, "reopen keeps title and transition");
+
+    // Export.
+    const QString mp4 = out.filePath("selftest.mp4");
+    QFile::remove(mp4);
+    check(exportAndWait(c, mp4, false, 360, false), "export MP4");
+    QString error;
+    const auto info = probeMedia(mp4, &error);
+    check(info && info->width == 640 && info->height == 360 && info->hasAudio
+              && near(info->duration, c.composition().value("duration").toDouble(), 0.2),
+          "exported MP4 has the expected size, sound and length");
+    const QString mov = out.filePath("selftest.mov");
+    QFile::remove(mov);
+    check(exportAndWait(c, mov, true, 360, false) && QFileInfo(mov).size() > 0, "export ProRes MOV");
+    const QString cancelled = out.filePath("cancelled.mp4");
+    QFile::remove(cancelled);
+    check(!exportAndWait(c, cancelled, false, 0, true) && !QFileInfo::exists(cancelled) && !c.exporting(),
+          "cancel leaves no file");
+    check(!c.exportTo(QUrl::fromLocalFile(media.filePath("a_clip.mp4")), false, 0), "never export over source media");
+
+    // A shape draws its figure with the solid's colour: fill pixels exist and the figure does
+    // not cover the frame (the corners stay empty).
+    c.newProject(640, 360, 30);
+    c.addShape("star");
+    c.setSolidColor(QColor("#a3e635"));
+    c.setPlayhead(0.2);
+    check(waitFor([&] { return near(c.frameTime(), 0.2, 0.05) && !c.frame().isNull(); }, 10'000),
+          "shape frame arrives");
+    int fill = 0;
+    const QColor corner = c.frame().pixelColor(2, 2);
+    for (int y = 0; y < c.frame().height(); ++y)
+        for (int x = 0; x < c.frame().width(); ++x) {
+            const QColor px = c.frame().pixelColor(x, y);
+            if (std::abs(px.red() - 163) < 25 && std::abs(px.green() - 230) < 25
+                && std::abs(px.blue() - 53) < 25)
+                ++fill;
+        }
+    check(fill > 500, "shape draws with its fill colour");
+    check(corner.alpha() == 0 || qGray(corner.rgb()) < 40, "shape leaves the corners empty");
+    c.discardChanges();
+
+    // Recovery: one instance leaves unsaved work behind, the next one gets it back.
+    const QString recovery = out.filePath("recovery");
+    QDir(recovery).removeRecursively();
+    qsizetype unsaved = 0;
+    {
+        ProjectController first;
+        first.enableRecovery(recovery);
+        first.openFile(saved);
+        first.addSolid();
+        unsaved = clips(first).size();
+        first.writeRecovery();
+    }
+    {
+        ProjectController next;
+        next.enableRecovery(recovery);
+        check(next.hasRecovery(), "recovery copy is offered");
+        next.recover();
+        check(clips(next).size() == unsaved && next.dirty() && next.session().filePath() == saved, "recover");
+        check(next.save() && !QFileInfo::exists(QDir(recovery).filePath("recovery.mogaproj")),
+              "saving removes the copy");
+    }
+
+    // Every tab's unsaved work recovers, not only the tab that was on screen.
+    qsizetype firstTabClips = 0;
+    qsizetype secondTabClips = 0;
+    {
+        ProjectController several;
+        several.enableRecovery(recovery);
+        several.openFile(saved);
+        several.addTitle(); // unsaved work on the first tab
+        firstTabClips = clips(several).size();
+        several.newProject(640, 360, 30); // the editor moves to a fresh second tab
+        several.addTitle();               // unsaved work there too
+        secondTabClips = clips(several).size();
+        several.writeRecovery();
+    }
+    {
+        ProjectController next;
+        next.enableRecovery(recovery);
+        check(next.hasRecovery(), "multi-tab recovery copy is offered");
+        next.recover();
+        check(next.tabs().size() == 2, "recovery restores every tab");
+        bool secondKept = false;
+        for (const Clip &clip : clips(next))
+            secondKept |= clip.kind == "text";
+        check(clips(next).size() == secondTabClips && secondKept, "the tab on screen recovers");
+        next.activateTab(1);
+        bool firstKept = false;
+        for (const Clip &clip : clips(next))
+            firstKept |= clip.kind == "text";
+        check(clips(next).size() == firstTabClips && firstKept && next.fileName() == QFileInfo(saved).fileName(),
+              "parked tab recovers too");
+        next.activateTab(0);
+        next.discardRecovery();
+    }
+
+    // Dialogs load and lay out; closing with unsaved work asks first.
+    for (const char *name : {"exportDialog", "recoveryDialog", "renameDialog", "progressDialog"}) {
+        QObject *dialog = window->findChild<QObject *>(QLatin1String(name));
+        if (!check(dialog, name))
+            continue;
+        QMetaObject::invokeMethod(dialog, "open");
+        spin(250);
+        check(dialog->property("visible").toBool(), "dialog opens");
+        if (qstrcmp(name, "exportDialog") == 0)
+            window->grabWindow().save(out.filePath("export-dialog.png"));
+        QMetaObject::invokeMethod(dialog, "close");
+        spin(250);
+    }
+    c.openFile(saved);
+    c.addSolid();
+    QObject *unsavedDialog = window->findChild<QObject *>(QStringLiteral("unsaved"));
+    window->close();
+    spin(250);
+    check(window->isVisible() && unsavedDialog && unsavedDialog->property("visible").toBool(),
+          "closing with unsaved changes asks first");
+    if (unsavedDialog)
+        QMetaObject::invokeMethod(unsavedDialog, "close");
+    spin(250);
+
+    // Typing an inspector value, then the shortcuts still answer.
+    fitTimeline(window);
+    c.select(c.selection().value(0), false);
+    c.openFile(saved);
+    c.addSolid();
+    spin(150);
+    if (QQuickItem *field = find(window->contentItem(), QStringLiteral("scrub_scale")); check(field, "value field")) {
+        const QPointF p = field->mapToScene(QPointF(20, field->height() / 2));
+        input.click(p);
+        input.time -= 2000;
+        input.mouse(QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton);
+        input.mouse(QEvent::MouseButtonDblClick, p, Qt::LeftButton, Qt::LeftButton);
+        input.mouse(QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton);
+        spin(100);
+        for (const QChar ch : QStringLiteral("50")) {
+            QKeyEvent typed(QEvent::KeyPress, ch.unicode(), Qt::NoModifier, QString(ch));
+            QCoreApplication::sendEvent(window, &typed);
+        }
+        input.key(Qt::Key_Return);
+        check(near(c.selected().value("scale").toDouble(), 0.5, 0.001), "typed inspector value");
+        const qsizetype markers = c.markers().size();
+        c.setPlayhead(1.5);
+        input.key(Qt::Key_M);
+        check(c.markers().size() == markers + 1, "shortcuts work after typing");
+    }
+
+    // A picture of the editor at work.
+    c.openFile(saved);
+    c.setPlayhead(0.7);
+    for (const Clip &clip : clips(c))
+        if (clip.kind == "video" && clip.start < 0.1) {
+            c.select(clip.id, false);
+            break;
+        }
+    waitFor([&] { return near(c.frameTime(), 0.7, 0.02); }, 10'000);
+    spin(600);
+    const QImage picture = window->grabWindow();
+    check(!picture.isNull() && picture.save(out.filePath("selftest.png")), "screenshot");
+
+    c.changeEffect("invert","add");
+    spin(160);
+    const auto effects=c.selected().value("effects").toList();
+    check(effects.size()==1 && c.effectCatalog().size()==59,"effect catalog and stack");
+    if (!effects.isEmpty()) {
+        const auto uid=effects.first().toMap().value("uid").toString();
+        const auto key="fx."+uid+".amount";
+        c.setClipValue(key,65);
+        c.toggleKey(key);
+        spin(250);
+        check(c.selected().value(key).toDouble()==65,"effect intensity and keyframe");
+        check(window->grabWindow().save(out.filePath("effects.png")),"effects screenshot");
+        c.changeEffect(uid,"remove");
+    }
+    const auto originalTab = c.activeTab();
+    const auto originalSelection = c.selection();
+    const auto originalTime = c.playhead();
+    c.newProject(1280, 720, 30);
+    check(c.activeTab() != originalTab && clips(c).isEmpty(), "new tab is independent");
+    c.closeTab();
+    check(c.activeTab() == originalTab && c.selection() == originalSelection
+          && near(c.playhead(), originalTime, 0.001), "closing a tab restores selection and playhead");
+    window->setProperty("showHome", true);
+    spin(250);
+    check(window->grabWindow().save(out.filePath("home.png")), "home screenshot");
+    window->setProperty("showHome", false);
+    QObject *workspace = window->findChild<QObject *>("editingWorkspace");
+    for (const QString &preset : {QStringLiteral("review"), QStringLiteral("inspect"), QStringLiteral("editing")}) {
+        const bool applied = workspace && QMetaObject::invokeMethod(workspace, "applyPreset", Q_ARG(QVariant, QVariant(preset)));
+        spin(150);
+        check(applied && workspace->property("dual").toBool() == (preset == "review")
+              && window->property("mediaShown").toBool() == (preset != "inspect")
+              && window->property("inspectorShown").toBool() == (preset != "review"), "workspace layout");
+        check(window->grabWindow().save(out.filePath(preset + ".png")), "workspace screenshot");
+    }
+    for (const QString &warning : warnings)
+        std::printf("     %s\n", qPrintable(warning));
+    check(warnings.isEmpty(), "no QML warnings");
+    std::printf("%d failure(s)\n", failures);
+    return failures;
+}
+

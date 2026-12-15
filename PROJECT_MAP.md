@@ -23,7 +23,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 - **Marca SVG:** morado `#4E2178` / `#53337E` · lima `#9AC31C` / `#A3E635`
 - **Superficies:** bg `#0C0A12` · panel `#13101C` · lane `#0F0C17` · raised `#1C1729` · field `#171324` · ink `#C4B5FD` (stroke `0.11`, hover `0.08`)
-- **Texto y acento:** text `#F5F3FA` · dim `#ADA5C0` · faint `#7E7594` · hint `#827898` · acento lima `#A3E635` (`onText #0C0A12`)
+- **Texto y acento:** text `#F5F3FA` · dim `#ADA5C0` · faint `#8A81A0` · hint `#827898` · acento lima `#A3E635` (`onText #0C0A12`)
 - **Clips:** video `#4E2178` · título `#53337E` · audio `#3E5510` · borde `#7A4DB3` · offline `#5A1F2A`
 - **Tipografía:** sistema (`SF Pro`) + HUD técnico monoespacio; otros 4 temas (`dark`, `grey`, `amber`, `light`) intactos.
 
@@ -43,6 +43,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 | `Engine/MediaStore.swift`, `Exporter.swift`, `LottieExporter.swift`, `FCPXMLExporter.swift` | Alpha en entrada/salida (ProRes 4444/XQ, HEVC Alpha, DNxHR HQX/HQ/SQ, QT Animation RLE, CineForm HD, Ut Video, FFV1 Lossless, WebM/MKV VP9/AV1, GIF, APNG, PNG/OpenEXR seq), códecs pro (`FFmpeg.fullBinary`), proxies `.mov`, Lottie 5.7, Package Project | jarvis-code | smoke-tested en FFmpeg y compilado |
 | `Model/MotionBlur.swift`, `Engine/TimelineCompositor.swift` | **Motion blur estilo AE**: interruptor por capa (`Clip.motionBlur`, columna del timeline e Inspector), maestro `MB` y Shutter Angle/Phase/Samples por composición; MCP `set_transform motion_blur` y `set_sequence motion_blur|shutter_angle|shutter_phase|motion_blur_samples` | jarvis-code | verificado por píxel en exportación y visor (2026-12-06), `4b987fa` en `origin/moga` |
 | `MCP/` (`MCPTools.swift`, `MCPCatalog.swift`, `MCPApp.swift`) + `Magic/` | **95 herramientas MCP** en `:47920` (incluye Pre-compose/Composiciones, capas 3D cámara/luz/null, alineación/distribución, keyframes universales, formatos/códecs export, Safe Margins, Viewport 3D y Pen Tool AE Stroke); Magic con Antigravity (`agy`), Claude, Codex y Local | jarvis-code | servidor vivo verificado |
+| `windows/` | Moga para Windows: `moga_core` + `moga_media` (FFmpeg) + editor Qt Quick | jarvis-code | fases 1-3 y 5 al día (shapes incl.); `ctest` 11/11, arnés 107 OK |
 | `scripts/` (`install-app.sh`, `transitions-bank.sh`, `effects-bank.sh`, `selftest.sh`) | Compilación/limpieza `._*`/firma en disco interno/instalación + bancos de comprobación + el arnés de la app | jarvis-code | funcionando en cada build; el arnés (`--selftest`) necesita margen para el solver (abajo) |
 
 ## Decisiones y trampas
@@ -71,6 +72,15 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint ejecutivo
 
+**Windows (2026-12-14):** reescritura desde cero en `windows/` (C++20 · Qt 6 · FFmpeg, sin código de Deathcore). Editor funcional en Mac: vista previa, reproducción con audio, edición con deshacer, exportación MP4/ProRes; build limpio y `ctest` 4/4; lo que guarda lo lee el decodificador de la app Mac. **Compilado en Windows (2026-12-15):** MSVC + Qt 6.10.3 + FFmpeg en `C:\Users\migue\ffmpeg\`, build en `C:\Users\migue\moga-win-build`, portátil en `C:\Users\migue\MogaVideoEdit-win`; `ctest` 4/4; sin commit. **Paridad UI/funciones con Mac** en curso ([`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md), 9 fases): tramo 1 de UI y fase 2 (títulos, keyframes) hechos, `ctest` 4/4 y autotest 0 fallos. Siguiente: resto de la fase 1 (inicio, docks, Source Monitor, export) y fase 3.
+
+**Estado a 2026-12-14 (`moga`, sin commit; instalado en /Applications, copia anterior en `~/Library/Application Support/MogaVideoEdit/backups/`)** — Auditoría completa (motor, modelo, MCP, UI/UX) y correcciones. Arnés: 105 OK; rojos iguales a antes (`VOICE ISOLATION` con tono sintético, `LOUDNESS loud_burst`, `SPEECH LANGUAGE`).
+- **Corregido:** precomps (audio, vídeo por tramos, recorte/división, subtítulos, paquete y borrado de medios), bucles sin fin y cancelación en exportación, pérdida al cerrar pestaña, `Content-Length` negativo, rutas de `save_project_as`/`package_project`, herramientas vetadas al borrador de Magic, menú Window. Pre-compose pasa a `⌘⌥P`.
+- **UI estilo AE:** columna Source Name, Inspector sin propiedades duplicadas y con scrubbing, vista de lista con columnas, pestañas de dock, presets con tamaños persistentes, `textFaint` `#8A81A0`.
+- **Windows:** inventario y rutas en [`docs/WINDOWS-PORT.md`](docs/WINDOWS-PORT.md); decidida la reescritura desde cero (ver arriba).
+- **Decisiones abiertas:** (1) Magic con Antigravity usa `--dangerously-skip-permissions`; (2) el MCP no pide token; (3) hacer commit.
+- **Completado después (instalado):** transiciones, invertidos, fundidos y HDR dentro de precomps (export plano vs precomp: SSIM 0.998); renombrar/borrar composiciones; Effects & Presets en árbol con arrastre; atajos AE `U/P/S/R/T` (snapping pasa a `N`, sticky a `⇧R`); MCP 104 herramientas. **Sin probar a mano:** arrastrar un efecto al clip y las teclas `U/P/S/R/T`. **Límites:** la velocidad de la capa precomp no se aplica a su contenido; formas y partículas no se arrastran.
+
 **Estado a 2026-12-11 (`moga`)** — Compilado, instalado en `/Applications/Moga Video Edit.app` y en ejecución con MCP vivo (`:47920`). Playback del proyecto Claro 9:16 verificado a 24 fps desde el primer segundo con proxies. Exportación MP4 **a resolución real** verificada por píxeles: compone los archivos originales (no los proxies), con las capas y los MOV alfa del timeline correctos.
 
 - **Completado en los últimos hitos (`7401d54` → actual):**
@@ -95,3 +105,8 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
   2. Portar los 10 shaders restantes de Deathcore que requieren kernels Metal/CPU propios (`ascii_art`, `bend_it`, `color_wheels`, `mesh_warp`, `uv_warp`, `ripple`, `time_warp`, `time_difference`, `saber`, `pro_fx`).
   3. ~~**Verificar por píxeles los 23 efectos AE nuevos**~~ — **hecho** el 2026-12-05: el banco `scripts/effects-bank.sh` mide ahora los **58** efectos del catálogo (que cambian la imagen y no rompen el alfa), y encontró dos fallos reales: `turbulentDisplace` no desplazaba nada y la `dropShadow` no podía aparecer detrás de una capa con canal alfa.
   4. Decidir suite `XCTest` dedicada y eventual rebase frente a `upstream/main` (`58` commits delante / `18` detrás).
+
+## Checkpoint Windows · 2026-12-15
+- Rama de trabajo local en windows/ con Qt 6.10.3, C++ y FFmpeg. El registro de macOS anterior es independiente.
+- Relevo de la sesión de Codex (verificado, sin commit): build limpio y `ctest` 11/11, arnés 107 OK. Recuperación con todas las pestañas (v2), shapes dibujadas 1:1 con `ShapeRenderer.swift` + verificación por píxeles, import síncrona confirmada, DLLs FFmpeg junto a los exes. En detalle, [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md).
+- Siguiente: waveform en timeline (`thumbnail.cpp mediaWaveform` sin llamar) y rampa de velocidad sin UI; después las transiciones sin kernel (hoy caen a dissolve), fase 4 GPU, MCP.

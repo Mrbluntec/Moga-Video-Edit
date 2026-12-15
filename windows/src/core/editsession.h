@@ -1,0 +1,197 @@
+#pragma once
+
+#include "model.h"
+
+#include <QJsonArray>
+#include <QSet>
+#include <QStringList>
+#include <QVariant>
+#include <QVariantMap>
+
+// Editing over a Document: the Windows counterpart of the editing half of the Mac app's EditorModel
+// and of the mutations of Project (MogaVideoEdit/Model/Project.swift). No GUI dependency.
+//
+// Everything written stays readable by the Mac app's Codable: new objects carry every non-optional
+// field, ids are UUIDs, enumerations only take the values Swift knows, and no number is ever NaN or
+// infinite.
+//
+// Editing calls act on the composition that is open (the top-level tracks and clips of the project).
+// A call that changes nothing returns false (or an empty result) and leaves no undo step.
+//
+// Gestures: between beginGesture() and commitGesture() every change joins one undo step.
+// moveClips, trimStart, trimEnd, setTransition and the Speed property are drags: during a gesture
+// each call starts again from the state at beginGesture(), so it takes the *total* movement since the
+// gesture began. The other calls add up (a viewer drag may set X and Y one after the other).
+namespace moga {
+
+enum class ClipProperty {
+    Opacity,  // double 0..1
+    Scale,    // double 0.05..10, 1 = fitted to the frame
+    X,        // double, offset from the frame centre as a fraction of its width
+    Y,        // double, same for height; positive is down
+    Rotation, // double, degrees
+    FadeIn,   // double, seconds
+    FadeOut,  // double, seconds
+    GainDB,   // double -60..12
+    Speed,    // double 0.05..100
+    Text,     // QString (title clips)
+    Color,    // QVariantList {r, g, b, a} in 0..1 (solids)
+};
+
+enum class TrackFlag { Hidden, Muted, Solo, Locked };
+
+struct Rgba {
+    double r = 0.16;
+    double g = 0.16;
+    double b = 0.2;
+    double a = 1;
+};
+
+class EditSession {
+public:
+    EditSession(); // an empty, saved project
+
+    // --- Document -------------------------------------------------------------------------------
+    void newProject(int width = 1920, int height = 1080, double fps = 30);
+    bool load(const QString &filePath, QString *error);
+    void setDocument(Document document, const QString &filePath = {});
+    bool save(const QString &filePath, QString *error); // atomic write, then markSaved()
+
+    const Document &document() const { return m_document; }
+    const Project &project() const { return m_document.project; }
+    const QString &filePath() const { return m_filePath; }
+    quint64 revision() const { return m_revision + m_libraryRevision; } // changes when the project does
+
+    // --- Compositions ---------------------------------------------------------------------------
+    QString activeCompositionId() const; // empty = Main Comp
+    Composition activeComposition() const;
+    bool setActiveComposition(const QString &compId);
+    QString precompose(const QStringList &clipIds, const QString &name = {}); // id of the new composition
+    bool renameComposition(const QString &compId, const QString &name);
+    bool deleteComposition(const QString &compId);
+    bool setSequence(int width, int height, double fps);
+
+    // --- Media ----------------------------------------------------------------------------------
+    // The caller fills the asset (no probing here); an empty id gets one. Like the Mac library,
+    // importing is not an undo step. Returns the id, or empty if the asset is not acceptable.
+    QString addAsset(MediaAsset asset);
+    bool removeAsset(const QString &assetId); // and every clip that uses it, in all compositions
+    bool removeAssets(const QStringList &assetIds); // the same for several, as one undo step
+    // Points an existing asset at another file (or re-reads it). Like importing, not an undo step.
+    bool updateAsset(const MediaAsset &asset);
+
+    // --- Clips ----------------------------------------------------------------------------------
+    // An empty trackId picks a free track (creating one if needed). Returns the new clip's id; a
+    // video with sound also gets a linked audio clip.
+    // `sourceStart` and `duration` take part of the footage (the Source Monitor's In and Out).
+    QString addClip(const QString &assetId, const QString &trackId, double start,
+                    std::optional<double> sourceStart = std::nullopt,
+                    std::optional<double> duration = std::nullopt);
+    QString addShape(double start, const QString &preset);
+    bool setShape(const QString &clipId, const QString &field, const QVariant &value);
+    QString addSolid(double start, const Rgba &color = {}, double duration = 5, const QString &trackId = {});
+    QString addTitle(const QString &text, double start = 0, double duration = 5, const QString &trackId = {});
+
+    // deltaTrack moves the clips of the same kind (video/audio) as clipIds.first(); positive goes to a
+    // higher track index. One new track is made when moving past the last one.
+    bool moveClips(const QStringList &clipIds, double deltaTime, int deltaTrack = 0);
+    bool trimStart(const QString &clipId, double newStart); // timeline seconds
+    bool trimEnd(const QString &clipId, double newEnd);
+    QStringList splitAt(double time, const QStringList &clipIds = {}); // empty = all under `time`
+    bool deleteClips(const QStringList &clipIds, bool ripple = false);
+    QStringList duplicate(const QStringList &clipIds);
+
+    // `atTime` (timeline seconds) places a keyframe when the property is animated; without it an
+    // animation with several keys is left alone (returns false).
+    bool changeEffect(const QString &clipId,const QString &id,const QString &action,double value=0);
+    bool setLook(const QString &clipId,const QString &name);
+    bool setAdjustment(const QString &clipId, const QString &path, double value);
+    bool setClipProperty(const QString &clipId, ClipProperty property, const QVariant &value,
+                         std::optional<double> atTime = std::nullopt);
+    QVariant clipProperty(const QString &clipId, ClipProperty property,
+                          std::optional<double> atTime = std::nullopt) const;
+
+    static const QStringList &blendModes();
+    bool setBlendMode(const QString &clipId, const QString &mode);
+
+    bool setTransition(const QString &clipId, const QString &kind, double duration);
+    bool removeTransition(const QString &clipId);
+    static bool isTransitionKind(const QString &kind);
+
+    // --- Keyframes ------------------------------------------------------------------------------
+    // Tracks: "x", "y", "scale", "rotation", "opacity". `atTime` is in timeline seconds.
+    static bool isAnimatable(const QString &track);
+    QJsonArray keyframes(const QString &clipId, const QString &track) const;
+    double trackValue(const QString &clipId, const QString &track, double atTime) const;
+    bool setKeyframe(const QString &clipId, const QString &track, double atTime, double value);
+    bool removeKeyframe(const QString &clipId, const QString &track, double atTime);
+    bool toggleKeyframe(const QString &clipId, const QString &track, double atTime);
+    bool moveKeyframe(const QString &clipId, const QString &track, double fromTime, double toTime);
+    bool setKeyframeEase(const QString &clipId, const QString &track, double atTime, const QString &ease);
+
+    // --- Title style ----------------------------------------------------------------------------
+    // Keys: fontName, bold, size, color {r,g,b,a}, outlineOn, outlineColor, outlineWidth, shadowOn,
+    // shadowColor, shadowOpacity, shadowBlur, shadowDistance.
+    bool setTitleStyle(const QString &clipId, const QVariantMap &patch);
+
+    // --- Tracks and markers ---------------------------------------------------------------------
+    QString addTrack(const QString &kind); // "video" | "audio"
+    bool removeTrack(const QString &trackId);
+    bool setDucking(const QString &trackId, const QString &voiceId, double db);
+    bool setTrackFlag(const QString &trackId, TrackFlag flag, bool on);
+    QString addMarker(double time, const QString &name = {}, const QString &tint = QStringLiteral("yellow"));
+    enum class RangeAction { SetIn, SetOut, Clear };
+    bool markRange(RangeAction action, double time = 0);
+    bool removeMarker(const QString &markerId);
+
+    // --- History --------------------------------------------------------------------------------
+    static constexpr int kUndoLimit = 200;
+    bool canUndo() const { return !m_undo.isEmpty() || (m_gesture && m_gesture->revision != m_revision); }
+    bool canRedo() const { return !m_redo.isEmpty(); }
+    QString undoName() const;
+    QString redoName() const;
+    bool undo();
+    bool redo();
+
+    void beginGesture(const QString &name);
+    void commitGesture();
+    void cancelGesture();
+    bool inGesture() const { return m_gesture.has_value(); }
+
+    bool isDirty() const { return m_revision != m_savedRevision || m_libraryRevision != m_savedLibraryRevision; }
+    void markSaved();
+
+private:
+    struct Step {
+        Project project;
+        quint64 revision = 0;
+        QString name;
+        QSet<QString> knownAssets; // redo only: the assets there were before the undo
+    };
+    struct Gesture {
+        Project project;
+        quint64 revision = 0;
+        QString name;
+    };
+
+    template <typename Body>
+    bool edit(const QString &name, bool drag, Body body);
+    template <typename Body>
+    bool editKeys(const QString &name, const QString &clipId, const QString &track, Body body);
+    void pushUndo(Project before, quint64 revision, const QString &name);
+    void restore(Project project);
+    void reset();
+
+    Document m_document;
+    QString m_filePath;
+    QList<Step> m_undo;
+    QList<Step> m_redo;
+    std::optional<Gesture> m_gesture;
+    quint64 m_counter = 0; // source of unique revision numbers
+    quint64 m_revision = 0;
+    quint64 m_savedRevision = 0;
+    quint64 m_libraryRevision = 0;
+    quint64 m_savedLibraryRevision = 0;
+};
+
+} // namespace moga

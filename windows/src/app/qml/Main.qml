@@ -1,0 +1,661 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import MogaVideoEdit
+
+ApplicationWindow {
+    id: window
+    required property var controller
+    required property var history
+    required property bool showHome
+    readonly property alias timeline: workspace.timeline
+    readonly property alias viewer: workspace.viewer
+    function enterEditor() {
+        showHome = false
+        focusBack()
+    }
+    property url recentUrl: controller.projectUrl
+    onRecentUrlChanged: if (history) history.record(recentUrl)
+    Connections {
+        target: window.controller
+        function onProjectActivated() {
+            window.enterEditor()
+            Qt.callLater(() => timeline.fit())
+        }
+
+    }
+
+    // The Mac's 1480x940, or what the screen leaves (title bar and taskbar included).
+    width: Math.max(minimumWidth, Math.min(1480, Screen.desktopAvailableWidth))
+    height: Math.max(minimumHeight, Math.min(940, Screen.desktopAvailableHeight - 40))
+    minimumWidth: 1080
+    minimumHeight: 680
+    visible: true
+    color: Theme.bg
+    title: controller.fileName + (controller.dirty ? " •" : "") + " — Moga Video Edit"
+
+    palette.window: Theme.panel
+    palette.windowText: Theme.text
+    palette.base: Theme.lane
+    palette.text: Theme.text
+    palette.button: Theme.raised
+    palette.buttonText: Theme.text
+    palette.highlight: Theme.clipVideo
+    palette.highlightedText: Theme.text
+    palette.light: Theme.raised
+    palette.midlight: Theme.raised
+    palette.mid: Theme.border
+    palette.dark: Theme.dim
+    palette.toolTipBase: Theme.raised
+    palette.toolTipText: Theme.text
+    palette.placeholderText: Theme.faint
+
+    
+    property var afterDiscard: null // what waits for the unsaved-changes question
+    property var afterSave: null
+    property bool viewerOnly: false // F: only the viewer, full screen
+    property int visibilityBefore: Window.Windowed
+    property bool mediaShown: true
+    property bool inspectorShown: true
+
+    function toggleViewerOnly() {
+        if (!viewerOnly)
+            visibilityBefore = visibility
+        viewerOnly = !viewerOnly
+        visibility = viewerOnly ? Window.FullScreen : visibilityBefore
+    }
+    function addDissolve() {
+        controller.setTransitionKind("dissolve")
+    }
+    function clearMarkers() {
+        const ids = []
+        for (const m of controller.markers)
+            ids.push(m.id)
+        for (const id of ids)
+            controller.removeMarker(id)
+    }
+    function openExport() {
+        if (controller.composition.duration > 0 && !controller.exporting)
+            exportDialog.open()
+    }
+
+    // Runs `action` at once, or after asking what to do with unsaved changes.
+    function guarded(action) {
+        if (!controller.dirty) {
+            action()
+            return
+        }
+        afterDiscard = action
+        unsaved.open()
+    }
+    function saveThen(action) {
+        if (controller.hasPath) {
+            if (controller.save() && action)
+                action()
+            return
+        }
+        afterSave = action
+        saveDialog.open()
+    }
+    function newProject(w, h, fps) {
+        controller.newProject(w, h, fps)
+        enterEditor()
+    }
+    function openProject() {
+        openDialog.open()
+    }
+    function focusBack() {
+        root.forceActiveFocus()
+    }
+
+    // A field that hides or goes away leaves nothing focused: the shortcuts must keep working.
+    onActiveFocusItemChanged: if (!activeFocusItem || activeFocusItem === contentItem) Qt.callLater(focusBack)
+
+    onClosing: close => {
+        if (controller.exporting) {
+            close.accepted = false
+            return
+        }
+        if (controller.activateDirtyTab()) {
+            close.accepted = false
+            guarded(() => {
+                controller.closeTab()
+                Qt.callLater(() => window.close())
+            })
+        }
+    }
+
+    Component.onCompleted: {
+        if (!showHome) root.forceActiveFocus()
+        history.record(recentUrl)
+        if (controller.hasRecovery())
+            recoveryDialog.open()
+    }
+
+    FileDialog {
+        id: openDialog
+        title: "Open Project"
+        nameFilters: ["Moga projects (*.mogaproj *.room *.cutplay)"]
+        onAccepted: {
+            window.controller.open(selectedFile)
+            timeline.fit()
+        }
+    }
+    FileDialog {
+        id: saveDialog
+        title: "Save As"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "mogaproj"
+        currentFolder: window.controller.folderUrl
+        nameFilters: ["Moga project (*.mogaproj)", "Room (*.room)"]
+        onAccepted: {
+            const next = window.afterSave
+            window.afterSave = null
+            if (window.controller.saveAs(selectedFile) && next)
+                next()
+        }
+        onRejected: window.afterSave = null
+    }
+    FileDialog {
+        id: importDialog
+        title: "Import Media"
+        fileMode: FileDialog.OpenFiles
+        nameFilters: ["Media (*.mp4 *.mov *.m4v *.mkv *.avi *.webm *.mp3 *.wav *.m4a *.aac *.flac *.ogg *.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff *.gif)",
+                      "All files (*)"]
+        onAccepted: {
+            if (window.showHome) window.newProject(1920, 1080, 30)
+            window.controller.importUrls(selectedFiles)
+        }
+    }
+    FileDialog {
+        id: exportFile
+        title: "Export As"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: exportDialog.prores ? "mov" : "mp4"
+        currentFolder: window.controller.folderUrl
+        nameFilters: exportDialog.prores ? ["QuickTime ProRes (*.mov)"] : ["MP4 (*.mp4)"]
+        onAccepted: {
+            if (window.controller.exportTo(selectedFile, exportDialog.prores, exportDialog.resolution,
+                                           exportDialog.useRange, exportDialog.alpha))
+                progressDialog.open()
+        }
+    }
+
+    Dialog {
+        id: unsaved
+        objectName: "unsaved"
+        width: 420
+        anchors.centerIn: parent
+        modal: true
+        title: "Unsaved Changes"
+        closePolicy: Popup.CloseOnEscape
+        contentItem: Text {
+            wrapMode: Text.WrapAnywhere
+            text: "Save changes to “" + window.controller.fileName + "”?"
+            textFormat: Text.PlainText
+            color: Theme.text
+        }
+        footer: Row {
+            spacing: 8
+            padding: 12
+            MogaButton {
+                text: "Save"
+                accented: true
+                onClicked: {
+                    const next = window.afterDiscard
+                    unsaved.close()
+                    window.saveThen(next)
+                }
+            }
+            MogaButton {
+                text: "Cancel"
+                onClicked: unsaved.close()
+            }
+            MogaButton {
+                text: "Don't Save"
+                onClicked: {
+                    const next = window.afterDiscard
+                    unsaved.close()
+                    next()
+                }
+            }
+        }
+        onClosed: window.focusBack()
+    }
+
+    Dialog {
+        id: recoveryDialog
+        objectName: "recoveryDialog"
+        width: 440
+        anchors.centerIn: parent
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: "Recovery"
+        contentItem: Text {
+            wrapMode: Text.WordWrap
+            text: "There is unsaved work from a previous session. Recover it?"
+            color: Theme.text
+        }
+        footer: Row {
+            spacing: 8
+            padding: 12
+            MogaButton {
+                text: "Recover"
+                onClicked: {
+                    window.controller.recover()
+                    recoveryDialog.close()
+                }
+            }
+            MogaButton {
+                text: "Discard"
+                onClicked: {
+                    window.controller.discardRecovery()
+                    recoveryDialog.close()
+                }
+            }
+        }
+        onClosed: window.focusBack()
+    }
+
+    ExportSheet {
+        id: exportDialog
+        controller: window.controller
+        onAccepted: exportFile.open()
+        onClosed: window.focusBack()
+    }
+    Popup {
+        id: progressDialog
+        objectName: "progressDialog"
+        x: parent.width - width - 10
+        y: 4
+        width: 300
+        padding: 12
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { color: Theme.sheet; border.color: Theme.stroke; radius: 8 }
+        contentItem: Column {
+            spacing: 8
+            Text {
+                text: "Exporting…  " + Math.round(window.controller.exportProgress * 100) + "%"
+                color: Theme.text
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+            }
+            ProgressBar {
+                width: progressDialog.availableWidth
+                value: window.controller.exportProgress
+            }
+            Row {
+                spacing: 6
+                MogaButton {
+                    text: "Cancel Export"
+                    onClicked: window.controller.cancelExport()
+                }
+                MogaButton {
+                    text: "Hide"
+                    onClicked: progressDialog.close()
+                }
+            }
+        }
+        onClosed: window.focusBack()
+        Connections {
+            target: window.controller
+            function onExportFinished(ok) { progressDialog.close() }
+        }
+    }
+
+    Dialog {
+        id: renameDialog
+        objectName: "renameDialog"
+        width: 320
+        property string compId
+        anchors.centerIn: parent
+        modal: true
+        title: "Rename Composition"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        contentItem: TextField {
+            id: renameField
+            implicitWidth: 260
+            onAccepted: renameDialog.accept()
+        }
+        onOpened: {
+            renameField.forceActiveFocus()
+            renameField.selectAll()
+        }
+        onAccepted: window.controller.renameComposition(compId, renameField.text)
+        onClosed: window.focusBack()
+    }
+
+    Dialog {
+        id: aboutDialog
+        anchors.centerIn: parent
+        modal: true
+        width: 380
+        title: "About Moga Video Edit"
+        standardButtons: Dialog.Close
+        contentItem: Text {
+            wrapMode: Text.WordWrap
+            text: "Moga Agencia Digital\n\nUses Qt and FFmpeg, both licensed under the LGPL."
+            color: Theme.text
+        }
+        onClosed: window.focusBack()
+    }
+
+    component BarMenuItem: MenuBarItem {
+        id: barItem
+        focusPolicy: Qt.NoFocus
+        implicitHeight: 26
+        leftPadding: 10
+        rightPadding: 10
+        font.pixelSize: 12
+        contentItem: Text {
+            text: barItem.text
+            font: barItem.font
+            color: Theme.text
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 4
+            color: barItem.highlighted ? Theme.buttonHover : "transparent"
+        }
+    }
+
+    menuBar: MenuBar {
+        visible: !window.viewerOnly && !window.showHome
+        delegate: BarMenuItem {}
+        background: Rectangle {
+            implicitHeight: 26
+            color: Theme.bg
+        }
+
+        MogaMenu {
+            title: "File"
+            MogaMenu {
+                title: "New"
+                MogaMenuItem { text: "Full HD 1920×1080"; keys: "Ctrl+N"; onTriggered: window.newProject(1920, 1080, 30) }
+                MogaMenuItem { text: "4K UHD 3840×2160"; onTriggered: window.newProject(3840, 2160, 30) }
+                MogaMenuItem { text: "Reels / TikTok 1080×1920"; onTriggered: window.newProject(1080, 1920, 30) }
+                MogaMenuItem { text: "4K Vertical 2160×3840, 60 fps"; onTriggered: window.newProject(2160, 3840, 60) }
+                MogaMenuItem { text: "Portrait 4:5 1080×1350"; onTriggered: window.newProject(1080, 1350, 30) }
+                MogaMenuItem { text: "Square 1080×1080"; onTriggered: window.newProject(1080, 1080, 30) }
+            }
+            MogaMenuItem { text: "Open…"; keys: "Ctrl+O"; onTriggered: window.openProject() }
+            MogaSeparator {}
+            MogaMenuItem { text: "Save"; keys: "Ctrl+S"; onTriggered: window.saveThen(null) }
+            MogaMenuItem { text: "Save As…"; keys: "Ctrl+Shift+S"; onTriggered: saveDialog.open() }
+            MogaSeparator {}
+            MogaMenuItem { text: "Import Media…"; keys: "Ctrl+I"; onTriggered: importDialog.open() }
+            MogaMenuItem {
+                text: "Export…"
+                keys: "Ctrl+E"
+                enabled: window.controller.composition.duration > 0 && !window.controller.exporting
+                onTriggered: window.openExport()
+            }
+            MogaSeparator {}
+            MogaMenuItem { text: "Close"; keys: "Ctrl+W"; onTriggered: window.close() }
+        }
+        MogaMenu {
+            title: "Edit"
+            MogaMenuItem { text: "Undo"; keys: "Ctrl+Z"; enabled: window.controller.canUndo; onTriggered: window.controller.undo() }
+            MogaMenuItem { text: "Redo"; keys: "Ctrl+Shift+Z"; enabled: window.controller.canRedo; onTriggered: window.controller.redo() }
+            MogaSeparator {}
+            MogaMenuItem { text: "Select All"; keys: "Ctrl+A"; onTriggered: window.controller.selectAll() }
+        }
+        MogaMenu {
+            id: clipMenu
+            title: "Clip"
+            readonly property bool picked: window.controller.selection.length > 0
+            MogaMenuItem { text: "Split at Playhead"; keys: "Ctrl+K"; onTriggered: window.controller.splitAtPlayhead() }
+            MogaMenuItem { text: "Pre-compose Selected"; keys: "Ctrl+Alt+P"; enabled: clipMenu.picked; onTriggered: window.controller.precomposeSelection() }
+            MogaMenuItem { text: "Add Dissolve"; keys: "Ctrl+D"; enabled: clipMenu.picked; onTriggered: window.addDissolve() }
+            MogaMenuItem { text: "Duplicate"; keys: "Ctrl+Shift+D"; enabled: clipMenu.picked; onTriggered: window.controller.duplicateSelection() }
+            MogaSeparator {}
+            MogaMenuItem { text: "Delete"; keys: "Backspace"; enabled: clipMenu.picked; onTriggered: window.controller.deleteSelection(false) }
+            MogaMenuItem { text: "Ripple Delete"; keys: "Shift+Backspace"; enabled: clipMenu.picked; onTriggered: window.controller.deleteSelection(true) }
+            MogaSeparator {}
+            MogaMenuItem { text: "Add Text"; keys: "Ctrl+T"; onTriggered: window.controller.addTitle() }
+            MogaMenuItem { text: "Add Solid"; onTriggered: window.controller.addSolid() }
+            MogaMenu {
+                title: "Add Shape"
+                MogaMenuItem { text: "Rectangle"; onTriggered: window.controller.addShape("rectangle") }
+                MogaMenuItem { text: "Rounded Rectangle"; onTriggered: window.controller.addShape("rounded") }
+                MogaMenuItem { text: "Ellipse"; onTriggered: window.controller.addShape("ellipse") }
+                MogaMenuItem { text: "Triangle"; onTriggered: window.controller.addShape("triangle") }
+                MogaMenuItem { text: "Polygon"; onTriggered: window.controller.addShape("polygon") }
+                MogaMenuItem { text: "Star"; onTriggered: window.controller.addShape("star") }
+                MogaMenuItem { text: "Line"; onTriggered: window.controller.addShape("line") }
+            }
+            MogaSeparator {}
+            MogaMenuItem { text: "Add Video Track"; onTriggered: window.controller.addTrack("video") }
+            MogaMenuItem { text: "Add Audio Track"; onTriggered: window.controller.addTrack("audio") }
+        }
+        MogaMenu {
+            title: "Mark"
+            MogaMenuItem { text: "Set In"; keys: "I"; onTriggered: window.controller.setRangePoint(true) }
+            MogaMenuItem { text: "Set Out"; keys: "O"; onTriggered: window.controller.setRangePoint(false) }
+            MogaMenuItem { text: "Clear In and Out"; keys: "Shift+X"; onTriggered: window.controller.clearRange() }
+            MogaMenuItem { text: "Add Marker"; keys: "M"; onTriggered: window.controller.addMarker() }
+            MogaMenuItem { text: "Clear All Markers"; enabled: window.controller.markers.length > 0; onTriggered: window.clearMarkers() }
+        }
+        MogaMenu {
+            title: "View"
+            MogaMenuItem { text: "Zoom In"; keys: "Ctrl+="; onTriggered: timeline.zoomBy(1.25, timeline.laneWidth / 2) }
+            MogaMenuItem { text: "Zoom Out"; keys: "Ctrl+-"; onTriggered: timeline.zoomBy(0.8, timeline.laneWidth / 2) }
+            MogaMenuItem { text: "Zoom to Fit"; keys: "Ctrl+0"; onTriggered: timeline.fit() }
+            MogaSeparator {}
+            MogaMenuItem { text: "Snapping"; keys: "N"; checkable: true; checked: window.controller.snapping; onTriggered: window.controller.snapping = checked }
+            MogaMenuItem { text: "Loop Playback"; keys: "L"; checkable: true; checked: viewer.loop; onTriggered: viewer.loop = checked }
+            MogaSeparator {}
+            MogaMenuItem { text: "Full Screen Viewer"; keys: "F"; onTriggered: window.toggleViewerOnly() }
+        }
+        MogaMenu {
+            title: "Window"
+            MogaMenuItem { text: "Editing"; onTriggered: workspace.applyPreset("editing") }
+            MogaMenuItem { text: "Source && Program"; onTriggered: workspace.applyPreset("review") }
+            MogaMenuItem { text: "Inspection"; onTriggered: workspace.applyPreset("inspect") }
+            MogaSeparator {}
+            MogaMenuItem { text: "Media"; checkable: true; checked: window.mediaShown; onTriggered: window.mediaShown = checked }
+            MogaMenuItem { text: "Inspector"; checkable: true; checked: window.inspectorShown; onTriggered: window.inspectorShown = checked }
+        }
+        MogaMenu {
+            title: "Help"
+            MogaMenuItem { text: "About Moga Video Edit"; onTriggered: aboutDialog.open() }
+        }
+    }
+
+    // Title bar: the project tab, what just happened, and Export.
+    header: Rectangle {
+        visible: !window.viewerOnly && !window.showHome
+        implicitHeight: 36
+        color: Theme.panel
+        MogaButton {
+            id: homeButton
+            x: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Home"
+            onClicked: {
+                if (window.controller.playing) window.controller.shuttle(0)
+                window.showHome = true
+            }
+        }
+        ProjectTabs {
+            id: projectTab
+            enabled: !window.controller.exporting
+            anchors.left: homeButton.right
+            anchors.leftMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width * 0.43
+            height: 30
+            onNewRequested: window.newProject(1920,1080,30)
+            onCloseRequested: window.guarded(() => window.controller.closeTab())
+            controller: window.controller
+        }
+        Text {
+            anchors.left: projectTab.right
+            anchors.right: actions.left
+            anchors.margins: 12
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignRight
+            elide: Text.ElideMiddle
+            textFormat: Text.PlainText
+            text: window.controller.status
+            color: window.controller.statusIsError ? Theme.error : Theme.faint
+            font.pixelSize: 11
+        }
+        Row {
+            id: actions
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
+            MogaButton {
+                visible: window.controller.exporting
+                text: "Exporting " + Math.round(window.controller.exportProgress * 100) + "%"
+                onClicked: progressDialog.visible ? progressDialog.close() : progressDialog.open()
+            }
+            MogaButton {
+                text: "Export"
+                accented: true
+                font.bold: true
+                enabled: window.controller.composition.duration > 0 && !window.controller.exporting
+                onClicked: window.openExport()
+            }
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.hairline
+        }
+    }
+
+    // Files from outside: a project replaces the current one, anything else is imported.
+    DropArea {
+        anchors.fill: parent
+        onEntered: drag => drag.accepted = drag.hasUrls
+        onDropped: drop => {
+            if (!drop.hasUrls)
+                return
+            const urls = []
+            for (const u of drop.urls)
+                urls.push(u)
+            drop.accept()
+            if (urls.length === 1 && /\.(mogaproj|room|cutplay)$/i.test(urls[0].toString()))
+                window.controller.open(urls[0])
+            else
+                { window.enterEditor(); window.controller.importUrls(urls) }
+        }
+    }
+
+    // Every shortcut lives here; a focused text field keeps the keys it uses.
+    // On macOS Qt reports Command as ControlModifier.
+    // A plain Item, not a FocusScope: forceActiveFocus() has to take the focus back from a text field.
+    Item {
+        id: root
+        visible: !window.showHome
+        enabled: visible
+        objectName: "root"
+        anchors.fill: parent
+        focus: true
+
+        Keys.onPressed: event => {
+            const c = window.controller
+            const ctrl = event.modifiers & Qt.ControlModifier
+            const shift = event.modifiers & Qt.ShiftModifier
+            const alt = event.modifiers & Qt.AltModifier
+            let used = true
+            if (ctrl && alt) {
+                if (event.key === Qt.Key_P)
+                    c.precomposeSelection()
+                else
+                    used = false
+            } else if (ctrl) {
+                switch (event.key) {
+                case Qt.Key_Z: shift ? c.redo() : c.undo(); break
+                case Qt.Key_Y: c.redo(); break
+                case Qt.Key_S: shift ? saveDialog.open() : window.saveThen(null); break
+                case Qt.Key_O: window.openProject(); break
+                case Qt.Key_N: window.newProject(1920, 1080, 30); break
+                case Qt.Key_I: importDialog.open(); break
+                case Qt.Key_E: window.openExport(); break
+                case Qt.Key_W: window.close(); break
+                case Qt.Key_K: c.splitAtPlayhead(); break
+                case Qt.Key_D: shift ? c.duplicateSelection() : window.addDissolve(); break
+                case Qt.Key_T: c.addTitle(); break
+                case Qt.Key_A: c.selectAll(); break
+                case Qt.Key_Plus:
+                case Qt.Key_Equal: timeline.zoomBy(1.25, timeline.laneWidth / 2); break
+                case Qt.Key_Minus: timeline.zoomBy(0.8, timeline.laneWidth / 2); break
+                case Qt.Key_0: timeline.fit(); break
+                default: used = false
+                }
+            } else {
+                switch (event.key) {
+                case Qt.Key_Space: if (!event.isAutoRepeat) c.togglePlay(); break
+                case Qt.Key_Left: shift ? viewer.jumpEdit(-1) : c.step(-1); break
+                case Qt.Key_Right: shift ? viewer.jumpEdit(1) : c.step(1); break
+                case Qt.Key_Up: viewer.jumpEdit(-1); break
+                case Qt.Key_Down: viewer.jumpEdit(1); break
+                case Qt.Key_Home: c.playhead = 0; break
+                case Qt.Key_End: c.playhead = c.composition.duration; break
+                case Qt.Key_J: c.shuttle(-1); break
+                case Qt.Key_K: c.shuttle(0); break
+                case Qt.Key_L: viewer.loop = !viewer.loop; break
+                case Qt.Key_F: window.toggleViewerOnly(); break
+                case Qt.Key_C: timeline.tool = "cut"; break
+                case Qt.Key_V:
+                case Qt.Key_A: timeline.tool = "select"; break
+                case Qt.Key_N: c.snapping = !c.snapping; break
+                case Qt.Key_I: c.setRangePoint(true); break
+                case Qt.Key_O: c.setRangePoint(false); break
+                case Qt.Key_X: if (shift) c.clearRange(); else used = false; break
+                case Qt.Key_M: c.addMarker(); break
+                case Qt.Key_Delete:
+                case Qt.Key_Backspace: c.deleteSelection(shift !== 0); break
+                case Qt.Key_Escape:
+                    if (window.viewerOnly) {
+                        window.toggleViewerOnly()
+                    } else {
+                        c.clearSelection()
+                        timeline.tool = "select"
+                    }
+                    break
+                case Qt.Key_Plus:
+                case Qt.Key_Equal: timeline.zoomBy(1.25, timeline.laneWidth / 2); break
+                case Qt.Key_Minus: timeline.zoomBy(0.8, timeline.laneWidth / 2); break
+                case Qt.Key_Backslash: timeline.fit(); break
+                case Qt.Key_Z: if (shift) timeline.fit(); else used = false; break
+                default: used = false
+                }
+            }
+            event.accepted = used
+        }
+
+        Workspace {
+            id: workspace
+            objectName: "editingWorkspace"
+            anchors.fill: parent
+            host: window
+            onImportRequested: importDialog.open()
+            onRenameRequested: (compId, name) => {
+                renameDialog.compId = compId
+                renameField.text = name
+                renameDialog.open()
+            }
+        }
+    }
+    HomeScreen {
+        anchors.fill: parent
+        visible: window.showHome
+        workspaces: workspace.workspaces
+        recents: visible ? window.history.list() : []
+        onCreateRequested: (w,h,fps) => window.newProject(w,h,fps)
+        onOpenRequested: window.openProject()
+        onImportRequested: importDialog.open()
+        onReturnRequested: window.enterEditor()
+        onRecentRequested: path => window.controller.open(window.history.local(path))
+        onRevealRequested: path => window.history.reveal(path)
+        onClearRequested: { window.history.clear(); recents = Qt.binding(() => visible ? window.history.list() : []) }
+        onWorkspaceRequested: key => { window.enterEditor(); workspace.applyPreset(key) }
+    }
+}
+

@@ -1,0 +1,920 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Dialogs
+import MogaVideoEdit
+
+PanelFrame {
+    id: panel
+    required property var controller
+    readonly property var clip: controller.selected
+    readonly property bool has: clip.id !== undefined
+    readonly property var comp: controller.composition
+    // Section titles the person has closed.
+    property var collapsed: ({"Color":true,"Hue / Saturation":true,"Levels":true,"Chroma Key":true,"Mask":true,"Drop Shadow":true,"Stylize":true})
+    signal editingDone
+    title: "Inspector"
+
+    readonly property var easeKeys: ["linear", "easeIn", "easeOut", "easeInOut", "hold", "back", "elastic", "bounce", "bezier"]
+    readonly property var easeLabels: ["Linear", "Ease In", "Ease Out", "Easy Ease", "Hold", "Back", "Elastic", "Bounce", "Bezier"]
+
+    function pickColor(target, current) {
+        picker.target = target
+        picker.selectedColor = current
+        picker.open()
+    }
+
+    component EffectRow: Row {
+        id: effect
+        required property string group
+        readonly property bool grade: group === "grade"
+        readonly property bool applied: grade ? !panel.clip.grade?.off : (panel.clip[group]?.on ?? false)
+        spacing: 6
+        MogaButton {
+            text: effect.applied ? "Enabled" : "Disabled"
+            accented: effect.applied
+            onClicked: panel.controller.setClipValue(effect.group + (effect.grade ? ".off" : ".on"),
+                Number(effect.grade ? effect.applied : !effect.applied))
+        }
+        MogaButton {
+            text: "Reset"
+            onClicked: panel.controller.setClipValue(effect.group + ".reset", 0)
+        }
+    }
+
+    component Section: Column {
+        id: section
+        property string title
+        default property alias content: body.data
+        readonly property bool open: panel.collapsed[title] !== true
+        width: parent ? parent.width : 0
+        Item {
+            width: parent.width
+            height: 26
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: (section.open ? "▾  " : "▸  ") + section.title.toUpperCase()
+                color: Theme.dim
+                font.pixelSize: 10
+                font.bold: true
+                font.letterSpacing: 1.6
+            }
+            Rectangle {
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+            TapHandler {
+                onTapped: {
+                    const next = Object.assign({}, panel.collapsed)
+                    next[section.title] = section.open
+                    panel.collapsed = next
+                }
+            }
+        }
+        Column {
+            id: body
+            width: parent.width
+            visible: section.open
+            spacing: 2
+            bottomPadding: 4
+        }
+    }
+
+    component Label: Text {
+        width: 80
+        anchors.verticalCenter: parent.verticalCenter
+        color: Theme.faint
+        font.pixelSize: 11
+        elide: Text.ElideRight
+    }
+
+    component Glyph: Text {
+        property bool active: true
+        signal tapped
+        width: 15
+        height: 22
+        verticalAlignment: Text.AlignVCenter
+        horizontalAlignment: Text.AlignHCenter
+        color: active ? Theme.dim : Theme.line
+        font.pixelSize: 10
+        TapHandler {
+            enabled: parent.active
+            onTapped: parent.tapped()
+        }
+    }
+
+    // A labelled, draggable property of the selected clip; animatable ones carry keyframe controls.
+    component Property: Column {
+        id: prop
+        property string label
+        property string key
+        property bool animatable: false
+        property alias value: scrub.value
+        property alias step: scrub.step
+        property alias from: scrub.from
+        property alias to: scrub.to
+        property alias factor: scrub.factor
+        property alias decimals: scrub.decimals
+        property alias suffix: scrub.suffix
+        readonly property var state: animatable && panel.clip.animation ? panel.clip.animation[key] : undefined
+        width: parent ? parent.width : 0
+        spacing: 2
+
+        Item {
+            width: parent.width
+            height: 26
+            Label { text: prop.label }
+            ScrubValue {
+                id: scrub
+                objectName: "scrub_" + prop.key
+                x: 84
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - x - (prop.animatable ? 49 : 0)
+                onStarted: panel.controller.beginEdit(prop.label)
+                onMoved: next => panel.controller.setClipValue(prop.key, next)
+                onFinished: panel.controller.endEdit()
+            }
+            Row {
+                visible: prop.animatable
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                Glyph {
+                    text: "◀"
+                    active: prop.state?.hasPrevious === true
+                    onTapped: panel.controller.stepKey(prop.key, -1)
+                }
+                Glyph {
+                    objectName: "key_" + prop.key
+                    text: prop.state?.onKey === true ? "◆" : "◇"
+                    font.pixelSize: 13
+                    color: prop.state?.animated === true ? Theme.accent : Theme.dim
+                    onTapped: panel.controller.toggleKey(prop.key)
+                }
+                Glyph {
+                    text: "▶"
+                    active: prop.state?.hasNext === true
+                    onTapped: panel.controller.stepKey(prop.key, 1)
+                }
+            }
+        }
+        Item {
+            visible: prop.state?.onKey === true
+            width: parent.width
+            height: 26
+            Label { text: "  Easing" }
+            MogaCombo {
+                x: 84
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - x - 49
+                model: panel.easeLabels
+                currentIndex: panel.easeKeys.indexOf(prop.state?.ease ?? "")
+                onActivated: index => panel.controller.setKeyEase(prop.key, panel.easeKeys[index])
+            }
+        }
+    }
+
+    // A title style number.
+    component StyleValue: Item {
+        id: style
+        property string label
+        property string key
+        property alias value: styleScrub.value
+        property alias step: styleScrub.step
+        property alias from: styleScrub.from
+        property alias to: styleScrub.to
+        property alias factor: styleScrub.factor
+        property alias decimals: styleScrub.decimals
+        property alias suffix: styleScrub.suffix
+        width: parent ? parent.width : 0
+        height: 26
+        Label { text: style.label }
+        ScrubValue {
+            id: styleScrub
+            objectName: "scrub_" + style.key
+            x: 84
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - x
+            onStarted: panel.controller.beginEdit(style.label)
+            onMoved: next => panel.controller.setTextStyle(style.key, next)
+            onFinished: panel.controller.endEdit()
+        }
+    }
+
+    component Swatch: Rectangle {
+        width: 30
+        height: 20
+        radius: 3
+        border.color: Theme.border
+    }
+
+    // Label, on/off switch and, when there is one, a colour.
+    component StyleSwitch: Item {
+        id: sw
+        property string label
+        property string key
+        property bool on: false
+        property color tone: "black"
+        width: parent ? parent.width : 0
+        height: 28
+        Label { text: sw.label }
+        Row {
+            x: 84
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            MogaButton {
+                objectName: "toggle_" + sw.key
+                text: sw.on ? "On" : "Off"
+                onClicked: panel.controller.setTextStyle(sw.key + "On", !sw.on)
+            }
+            Swatch {
+                visible: sw.on
+                anchors.verticalCenter: parent.verticalCenter
+                color: sw.tone
+                TapHandler { onTapped: panel.pickColor(sw.key + "Color", sw.tone) }
+            }
+        }
+    }
+
+    Flickable {
+        id: flick
+        anchors.fill: parent
+        anchors.margins: 8
+        contentHeight: column.height
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: false
+        clip: true
+        ScrollBar.vertical: ScrollBar {}
+        WheelHandler {
+            onWheel: event => flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height),
+                                                                     flick.contentY - event.angleDelta.y / 3))
+        }
+
+        Column {
+            id: column
+            width: parent.width - 8
+
+            Column {
+                width: parent.width
+                visible: !panel.has
+                spacing: 4
+                Text {
+                    text: "Sequence"
+                    color: Theme.text
+                    font.pixelSize: 13
+                    font.bold: true
+                }
+                Repeater {
+                    model: [
+                        "Composition: " + panel.comp.name,
+                        "Frame: " + panel.comp.width + " × " + panel.comp.height,
+                        "Frame rate: " + Number(panel.comp.fps.toFixed(3)) + " fps",
+                        "Duration: " + panel.controller.timecode(panel.comp.duration)
+                    ]
+                    delegate: Text {
+                        required property string modelData
+                        width: parent.width
+                        text: modelData
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: Theme.dim
+                        font.pixelSize: 11
+                    }
+                }
+            }
+
+            Column {
+                width: parent.width
+                visible: panel.has
+                spacing: 2
+
+                Text {
+                    width: parent.width
+                    text: panel.clip.name ?? ""
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: Theme.text
+                    font.pixelSize: 13
+                    font.bold: true
+                }
+                Text {
+                    width: parent.width
+                    bottomPadding: 4
+                    text: (panel.clip.kind ?? "") + " · start " + (panel.clip.start ?? "") + " · length " + (panel.clip.duration ?? "")
+                    elide: Text.ElideRight
+                    color: Theme.faint
+                    font.pixelSize: 10
+                }
+
+                Section {
+                    title: "Text"
+                    visible: panel.clip.isText === true
+                    ScrollView {
+                        width: parent.width
+                        height: 60
+                        TextArea {
+                            id: titleText
+                            objectName: "titleText"
+                            property string clipId: ""
+                            wrapMode: TextEdit.Wrap
+                            textFormat: TextEdit.PlainText
+                            color: Theme.text
+                            font.pixelSize: 12
+                            background: Rectangle {
+                                color: Theme.lane
+                                border.color: titleText.activeFocus ? Theme.accent : Theme.line
+                                radius: 3
+                            }
+                            function sync() {
+                                const s = panel.clip
+                                if (s.isText !== true)
+                                    return
+                                if (s.id !== clipId || (!activeFocus && text !== s.text)) {
+                                    clipId = s.id
+                                    text = s.text
+                                }
+                            }
+                            Connections {
+                                target: panel.controller
+                                function onSelectedChanged() { titleText.sync() }
+                            }
+                            // Typing is one undo step until the field loses focus.
+                            onTextChanged: {
+                                if (!activeFocus || clipId !== panel.clip.id || text === panel.clip.text)
+                                    return
+                                panel.controller.beginEditOnce()
+                                panel.controller.setClipValue("text", text)
+                            }
+                            onActiveFocusChanged: if (!activeFocus) panel.controller.endEdit()
+                            Keys.onEscapePressed: panel.editingDone()
+                        }
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Font" }
+                        MogaCombo {
+                            id: fontFamily
+                            objectName: "fontFamily"
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - x
+                            model: ["System"].concat(panel.controller.fontFamilies)
+                            readonly property string name: panel.clip.fontName ?? ""
+                            currentIndex: name === "" ? 0 : model.indexOf(name)
+                            // A font of the authoring Mac that is not installed keeps its name.
+                            displayText: currentIndex < 0 ? name : currentText
+                            onActivated: index => panel.controller.setTextStyle("fontName", index === 0 ? "" : model[index])
+                        }
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Weight" }
+                        MogaButton {
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: panel.clip.bold === true ? "Bold" : "Regular"
+                            onClicked: panel.controller.setTextStyle("bold", panel.clip.bold !== true)
+                        }
+                    }
+                    StyleValue {
+                        label: "Size"; key: "size"; value: panel.clip.textSize ?? 110
+                        step: 1; from: 12; to: 600; decimals: 0
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Color" }
+                        Swatch {
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: panel.clip.textColor ?? "white"
+                            TapHandler { onTapped: panel.pickColor("color", parent.color) }
+                        }
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Animation" }
+                        MogaCombo {
+                            id: textPreset
+                            objectName: "titleAnimationPreset"
+                            readonly property var settings: panel.clip.titleAnimation
+                            readonly property var ids: ["", "fade", "rise", "drop", "slide", "pop", "typewriter"]
+                            x: 84
+                            width: parent.width - x
+                            model: ["None", "Fade", "Rise", "Drop", "Slide", "Pop", "Typewriter"]
+                            currentIndex: settings ? ids.indexOf(settings.preset ?? "rise") : 0
+                            onActivated: index => panel.controller.setTextStyle("anim.preset", ids[index])
+                        }
+                    }
+                    Column {
+                        width: parent.width
+                        visible: !!textPreset.settings
+                        spacing: 3
+                        Item {
+                            width: parent.width
+                            height: 28
+                            Label { text: "By" }
+                            MogaCombo {
+                                readonly property var ids: ["character", "word", "line"]
+                                x: 84
+                                width: parent.width - x
+                                model: ["Character", "Word", "Line"]
+                                currentIndex: ids.indexOf(textPreset.settings?.unit ?? "character")
+                                onActivated: index => panel.controller.setTextStyle("anim.unit", ids[index])
+                            }
+                        }
+                        StyleValue {
+                            label: "Duration"; key: "anim.duration"; value: textPreset.settings?.duration ?? 0.5
+                            step: 0.01; from: 0.05; to: 3; decimals: 2; suffix: " s"
+                        }
+                        StyleValue {
+                            label: "Stagger"; key: "anim.stagger"; value: textPreset.settings?.stagger ?? 0.06
+                            step: 0.01; from: 0; to: 1; decimals: 2; suffix: " s"
+                        }
+                        StyleValue {
+                            visible: [2,3,4].includes(textPreset.currentIndex)
+                            label: "Distance"; key: "anim.distance"; value: textPreset.settings?.distance ?? 50
+                            step: 1; from: 0; to: 300; decimals: 0; suffix: " px"
+                        }
+                        MogaButton {
+                            width: parent.width
+                            checked: textPreset.settings?.animateOut === true
+                            text: checked ? "Animate Out · On" : "Animate Out · Off"
+                            onClicked: panel.controller.setTextStyle("anim.animateOut", !checked)
+                        }
+                    }
+                    StyleSwitch {
+                        label: "Outline"; key: "outline"
+                        on: panel.clip.outlineOn === true
+                        tone: panel.clip.outlineColor ?? "black"
+                    }
+                    StyleValue {
+                        visible: panel.clip.outlineOn === true
+                        label: "Width"; key: "outlineWidth"; value: panel.clip.outlineWidth ?? 6
+                        step: 0.2; from: 1; to: 40; decimals: 1
+                    }
+                    StyleSwitch {
+                        label: "Shadow"; key: "shadow"
+                        on: panel.clip.shadowOn === true
+                        tone: panel.clip.shadowColor ?? "black"
+                    }
+                    StyleValue {
+                        visible: panel.clip.shadowOn === true
+                        label: "Opacity"; key: "shadowOpacity"; value: panel.clip.shadowOpacity ?? 0.6
+                        step: 0.005; from: 0; to: 1; factor: 100; decimals: 0; suffix: " %"
+                    }
+                    StyleValue {
+                        visible: panel.clip.shadowOn === true
+                        label: "Blur"; key: "shadowBlur"; value: panel.clip.shadowBlur ?? 14
+                        step: 0.2; from: 0; to: 60; decimals: 1
+                    }
+                    StyleValue {
+                        visible: panel.clip.shadowOn === true
+                        label: "Distance"; key: "shadowDistance"; value: panel.clip.shadowDistance ?? 5
+                        step: 0.2; from: 0; to: 60; decimals: 1
+                    }
+                }
+
+                Section {
+                    title: "Fill"
+                    visible: panel.clip.isSolid === true
+                    Row {
+                        spacing: 6
+                        Rectangle {
+                            width: 26
+                            height: 26
+                            radius: 3
+                            color: panel.clip.color ?? "black"
+                            border.color: Theme.border
+                        }
+                        Repeater {
+                            model: ["#000000", "#ffffff", "#4e2178", "#a3e635", "#f0503c"]
+                            delegate: Rectangle {
+                                required property string modelData
+                                width: 20
+                                height: 20
+                                y: 3
+                                radius: 10
+                                color: modelData
+                                border.color: Theme.dim
+                                TapHandler { onTapped: panel.controller.setSolidColor(parent.color) }
+                            }
+                        }
+                        MogaButton {
+                            text: "More…"
+                            onClicked: panel.pickColor("solid", panel.clip.color)
+                        }
+                    }
+                }
+
+                Section {
+                    title: "Playback"
+                    visible: panel.clip.hasSound === true || panel.clip.retimable === true
+                    Property {
+                        visible: panel.clip.hasSound === true
+                        label: "Volume"; key: "gain"; value: panel.clip.gain ?? 0
+                        step: 0.2; from: -60; to: 12; decimals: 1; suffix: " dB"
+                    }
+                    Property {
+                        visible: panel.clip.retimable === true
+                        label: "Speed"; key: "speed"; value: panel.clip.speed ?? 1
+                        step: 0.01; from: 0.05; to: 100; factor: 100; decimals: 0; suffix: " %"
+                    }
+                }
+
+                Section {
+                    title: "Transform"
+                    visible: panel.clip.visual === true
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Blend Mode" }
+                        MogaCombo {
+                            objectName: "blendMode"
+                            x: 84
+                            width: Math.max(0, parent.width - x)
+                            anchors.verticalCenter: parent.verticalCenter
+                            readonly property var modes: panel.clip.blendModes ?? []
+                            model: Array.from(modes, key => key.charAt(0).toUpperCase()
+                                   + key.slice(1).replace(/([A-Z])/g, " $1"))
+                            currentIndex: modes.indexOf(panel.clip.blend ?? "normal")
+                            displayText: currentIndex < 0 ? panel.clip.blend ?? "" : currentText
+                            onActivated: index => panel.controller.setClipValue("blend", modes[index])
+                        }
+                    }
+                    Property {
+                        label: "Scale"; key: "scale"; animatable: true; value: panel.clip.scale ?? 1
+                        step: 0.005; from: 0.05; to: 10; factor: 100; decimals: 1; suffix: " %"
+                    }
+                    Property {
+                        label: "Position X"; key: "x"; animatable: true; value: panel.clip.x ?? 0
+                        step: 0.002; from: -10; to: 10; factor: 100; decimals: 1; suffix: " %"
+                    }
+                    Property {
+                        label: "Position Y"; key: "y"; animatable: true; value: panel.clip.y ?? 0
+                        step: 0.002; from: -10; to: 10; factor: 100; decimals: 1; suffix: " %"
+                    }
+                    Property {
+                        label: "Rotation"; key: "rotation"; animatable: true; value: panel.clip.rotation ?? 0
+                        step: 0.5; from: -720; to: 720; decimals: 1; suffix: "°"
+                    }
+                    Property {
+                        label: "Opacity"; key: "opacity"; animatable: true; value: panel.clip.opacity ?? 1
+                        step: 0.005; from: 0; to: 1; factor: 100; decimals: 0; suffix: " %"
+                    }
+                }
+
+                Section {
+                    title: "Effects"
+                    visible: panel.clip.visual === true
+                    MogaCombo {
+                        id: addEffect
+                        objectName: "effectPicker"
+                        width: parent.width
+                        model: panel.controller.effectCatalog
+                        textRole: "name"
+                        displayText: "+ Add effect"
+                        onActivated: index => panel.controller.changeEffect(model[index].kind,"add")
+                    }
+                    Repeater {
+                        model: panel.clip.effects?.length ?? 0
+                        delegate: Column {
+                            id: effectItem
+                            required property int index
+                            readonly property var info: panel.clip.effects?.[index]
+                            width: parent.width
+                            spacing: 2
+                            Text {
+                                text: effectItem.info?.label ?? ""
+                                color: Theme.text
+                                font.bold: true
+                                font.pixelSize: 12
+                                height: 24
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            Row {
+                                spacing: 3
+                                MogaButton {
+                                    text: effectItem.info?.enabled ? "On" : "Off"
+                                    accented: effectItem.info?.enabled ?? false
+                                    onClicked: panel.controller.changeEffect(effectItem.info.uid,"toggle")
+                                }
+                                MogaButton {
+                                    text: "↑"
+                                    enabled: effectItem.index>0
+                                    onClicked: panel.controller.changeEffect(effectItem.info.uid,"up")
+                                }
+                                MogaButton {
+                                    text: "↓"
+                                    enabled: effectItem.index+1 < (panel.clip.effects?.length ?? 0)
+                                    onClicked: panel.controller.changeEffect(effectItem.info.uid,"down")
+                                }
+                                MogaButton {
+                                    text: "Remove"
+                                    onClicked: panel.controller.changeEffect(effectItem.info.uid,"remove")
+                                }
+                            }
+                            Repeater {
+                                model: effectItem.info?.params?.length ?? 0
+                                delegate: Property {
+                                    required property int index
+                                    readonly property var spec: effectItem.info?.params?.[index]
+                                    label: spec?.label ?? ""
+                                    key: spec?.key ?? ""
+                                    from: spec?.low ?? 0
+                                    to: spec?.high ?? 100
+                                    value: panel.clip[key] ?? 0
+                                    step: (to-from)/250
+                                    animatable: true
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    title: "Stylize"
+                    visible: panel.clip.visual === true
+                    EffectRow { group: "stylize" }
+                    MogaCombo {
+                        width: parent.width
+                        model: ["No mirror","Left to right","Top to bottom"]
+                        currentIndex: ["none","left","top"].indexOf(panel.clip.stylize?.mirror ?? "none")
+                        onActivated: index => panel.controller.setClipValue("stylize.mirror",index)
+                    }
+                    Repeater {
+                        model: ["Vignette","Grain","Aberration","Pixelate","Glitch"]
+                        delegate: Property {
+                            required property string modelData
+                            label: modelData
+                            key: "stylize."+modelData.toLowerCase()
+                            value: panel.clip[key] ?? 0
+                            from: 0; to: 100; step: 0.5; animatable: true
+                        }
+                    }
+                }
+                Section {
+                    title: "Color"
+                    visible: panel.clip.footage === true
+                    EffectRow { group: "grade" }
+                    MogaCombo {
+                        width: parent.width
+                        readonly property string look: panel.clip.grade?.look ?? ""
+                        model: ["No look"].concat(panel.controller.colorLooks)
+                        currentIndex: look === "" ? 0 : model.indexOf(look)
+                        displayText: currentIndex < 0 ? look.split("/").pop() : currentText
+                        onActivated: index => panel.controller.setLook(index === 0 ? "" : model[index])
+                    }
+                    MogaButton { text: "Load 3D LUT…"; onClicked: cubePicker.open() }
+                    Property {
+                        label: "Intensity"; key: "grade.lookIntensity"
+                        value: panel.clip.grade?.lookIntensity ?? 1
+                        from: 0; to: 1; factor: 100; step: 0.005; suffix: " %"
+                    }
+                    Property {
+                        label: "Exposure"; key: "exposure"
+                        value: panel.clip["exposure"] ?? 0; from: -2; to: 2; step: 0.01; factor: 1; animatable: true
+                    }
+                    Property {
+                        label: "Contrast"; key: "contrast"
+                        value: panel.clip["contrast"] ?? 0; from: -1; to: 1; step: 0.01; factor: 50; animatable: true
+                    }
+                    Property {
+                        label: "Saturation"; key: "saturation"
+                        value: panel.clip["saturation"] ?? 0; from: -1; to: 1; step: 0.01; factor: 100; animatable: true
+                    }
+                    Property {
+                        label: "Temp"; key: "color.temp"
+                        value: panel.clip["color.temp"] ?? 0; from: -50; to: 50; step: 0.5; factor: 1; animatable: true
+                    }
+                    Property {
+                        label: "Tint"; key: "color.tint"
+                        value: panel.clip["color.tint"] ?? 0; from: -50; to: 50; step: 0.5; factor: 1; animatable: true
+                    }
+                    MogaCombo {
+                        id: wheel
+                        width: parent.width
+                        model: ["Shadows","Midtones","Highlights"]
+                        readonly property string tone: currentText.toLowerCase()
+                    }
+                    Property {
+                        label: "Wheel X"; key: "grade." + wheel.tone + ".x"
+                        value: panel.clip.grade?.[wheel.tone]?.x ?? 0; from: -1; to: 1; step: 0.01; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Wheel Y"; key: "grade." + wheel.tone + ".y"
+                        value: panel.clip.grade?.[wheel.tone]?.y ?? 0; from: -1; to: 1; step: 0.01; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Luminance"; key: "grade." + wheel.tone + "Level"
+                        value: panel.clip.grade?.[wheel.tone+"Level"] ?? 0; from: -100; to: 100; step: 1; factor: 1; animatable: false
+                    }
+
+                }
+                Section {
+                    title: "Hue / Saturation"
+                    visible: panel.clip.footage === true
+                    EffectRow { group: "hueSaturation" }
+                    MogaCombo {
+                        id: hueRange
+                        width: parent.width
+                        model: ["Master","Reds","Yellows","Greens","Cyans","Blues","Magentas"]
+                        readonly property string rangeName: currentText.toLowerCase()
+                    }
+                    Property {
+                        label: "Hue"; key: "hueSaturation.shifts." + hueRange.rangeName + ".hue"
+                        value: panel.clip.hueSaturation?.shifts?.[hueRange.rangeName]?.hue ?? 0; from: -180; to: 180; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Saturation"; key: "hueSaturation.shifts." + hueRange.rangeName + ".saturation"
+                        value: panel.clip.hueSaturation?.shifts?.[hueRange.rangeName]?.saturation ?? 0; from: -100; to: 100; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Lightness"; key: "hueSaturation.shifts." + hueRange.rangeName + ".lightness"
+                        value: panel.clip.hueSaturation?.shifts?.[hueRange.rangeName]?.lightness ?? 0; from: -100; to: 100; step: 0.5; factor: 1; animatable: false
+                    }
+
+                }
+                Section {
+                    title: "Levels"
+                    visible: panel.clip.footage === true
+                    EffectRow { group: "levels" }
+
+                    Property {
+                        label: "Black"; key: "levels.black"
+                        value: panel.clip.levels?.black ?? 0; from: 0; to: 254; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Midtones"; key: "levels.midtones"
+                        value: panel.clip.levels?.midtones ?? 1; from: 0.01; to: 9.99; step: 0.01; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "White"; key: "levels.white"
+                        value: panel.clip.levels?.white ?? 255; from: 1; to: 255; step: 0.5; factor: 1; animatable: false
+                    }
+                }
+                Section {
+                    title: "Chroma Key"
+                    visible: panel.clip.footage === true
+                    EffectRow { group: "greenScreen" }
+                    MogaButton {
+                        text: "Blue screen" + (panel.clip.greenScreen?.blue ? " On" : " Off")
+                        onClicked: panel.controller.setClipValue("greenScreen.blue", panel.clip.greenScreen?.blue ? 0 : 1)
+                    }
+                    Property {
+                        label: "Threshold"; key: "greenScreen.threshold"
+                        value: panel.clip.greenScreen?.threshold ?? 40; from: 0; to: 100; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Feather"; key: "greenScreen.feather"
+                        value: panel.clip.greenScreen?.feather ?? 10; from: 0; to: 100; step: 0.5; factor: 1; animatable: false
+                    }
+                }
+                Section {
+                    title: "Mask"
+                    visible: panel.clip.visual === true
+                    EffectRow { group: "mask" }
+                    MogaButton {
+                        text: "Invert" + (panel.clip.mask?.keepOutside ? " On" : " Off")
+                        onClicked: panel.controller.setClipValue("mask.keepOutside", panel.clip.mask?.keepOutside ? 0 : 1)
+                    }
+                    Property {
+                        label: "Center X"; key: "mask.x"
+                        value: panel.clip.mask?.x ?? 0.5; from: -1; to: 2; step: 0.002; factor: 100; animatable: false
+                    }
+                    Property {
+                        label: "Center Y"; key: "mask.y"
+                        value: panel.clip.mask?.y ?? 0.5; from: -1; to: 2; step: 0.002; factor: 100; animatable: false
+                    }
+                    Property {
+                        label: "Width"; key: "mask.width"
+                        value: panel.clip.mask?.width ?? 0.6; from: 0.001; to: 4; step: 0.002; factor: 100; animatable: false
+                    }
+                    Property {
+                        label: "Height"; key: "mask.height"
+                        value: panel.clip.mask?.height ?? 0.6; from: 0.001; to: 4; step: 0.002; factor: 100; animatable: false
+                    }
+                    Property {
+                        label: "Rotation"; key: "mask.rotation"
+                        value: panel.clip.mask?.rotation ?? 0; from: -720; to: 720; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Feather"; key: "mask.feather"
+                        value: panel.clip.mask?.feather ?? 0; from: 0; to: 300; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Roundness"; key: "mask.corners"
+                        value: panel.clip.mask?.corners ?? 0; from: 0; to: 100; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Shadow"; key: "mask.shadow"
+                        value: panel.clip.mask?.shadow ?? 0; from: 0; to: 100; step: 0.5; factor: 1; animatable: false
+                    }
+                }
+                Section {
+                    title: "Drop Shadow"
+                    visible: panel.clip.visual === true
+                    EffectRow { group: "dropShadow" }
+
+                    Property {
+                        label: "Opacity"; key: "dropShadow.opacity"
+                        value: panel.clip.dropShadow?.opacity ?? 0.6; from: 0; to: 1; step: 0.005; factor: 100; animatable: false
+                    }
+                    Property {
+                        label: "Blur"; key: "dropShadow.blur"
+                        value: panel.clip.dropShadow?.blur ?? 14; from: 0; to: 300; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Distance"; key: "dropShadow.distance"
+                        value: panel.clip.dropShadow?.distance ?? 5; from: -500; to: 500; step: 0.5; factor: 1; animatable: false
+                    }
+                    Property {
+                        label: "Red"; key: "dropShadow.color.r"
+                        value: panel.clip.dropShadow?.color?.r ?? 0; from: 0; to: 1; step: 0.005; factor: 255; animatable: false
+                    }
+                    Property {
+                        label: "Green"; key: "dropShadow.color.g"
+                        value: panel.clip.dropShadow?.color?.g ?? 0; from: 0; to: 1; step: 0.005; factor: 255; animatable: false
+                    }
+                    Property {
+                        label: "Blue"; key: "dropShadow.color.b"
+                        value: panel.clip.dropShadow?.color?.b ?? 0; from: 0; to: 1; step: 0.005; factor: 255; animatable: false
+                    }
+                }
+                Section {
+                    title: "Transitions"
+                    visible: panel.clip.visual === true
+                    MogaCombo {
+                        id: transitions
+                        readonly property var kinds: ["", "dissolve", "dipToBlack", "wipe", "linearWipe", "blinds", "flash", "blur", "slide", "push", "drop", "color_push", "zoom", "cross_zoom", "vertigo", "whip_pan", "spin", "page_peel", "curtain", "kaleidoscope", "heart", "mosaic", "star", "roll", "neon", "shatter", "wave_curtain", "glitch", "iris", "burn", "pixel_dissolve", "pinwheel", "diamond", "blinds_h", "checker", "spiral", "clock", "stripes", "bricks", "aperture", "box", "zigzag", "noise"]
+                        width: parent.width
+                        model: ["None", "Dissolve", "Dip to Black", "Wipe", "Diagonal Wipe", "Blinds (Vertical)", "Flash", "Blur", "Slide", "Push", "Drop", "Color Push", "Zoom", "Cross Zoom", "Vertigo", "Whip Pan", "Spin", "Page Peel", "Curtain", "Kaleidoscope", "Heart", "Mosaic", "Star", "Roll", "Neon", "Shatter", "Wave Curtain", "Glitch", "Iris", "Burn", "Pixel Dissolve", "Pinwheel", "Diamond", "Blinds (Horizontal)", "Checkerboard", "Spiral", "Clock", "Stripes", "Bricks", "Aperture", "Box", "Zigzag", "Noise"]
+                        currentIndex: kinds.indexOf(panel.clip.transitionKind ?? "")
+                        displayText: currentIndex < 0 ? panel.clip.transitionKind ?? "" : currentText
+                        onActivated: index => panel.controller.setTransitionKind(kinds[index])
+                    }
+                    Item {
+                        width: parent.width
+                        height: 26
+                        visible: (panel.clip.transitionKind ?? "") !== ""
+                        Label { text: "Length" }
+                        ScrubValue {
+                            objectName: "scrub_transition"
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - x
+                            value: panel.clip.transitionDuration ?? 0.5
+                            step: 0.01
+                            from: 0.05
+                            to: 10
+                            suffix: " s"
+                            onStarted: panel.controller.beginEdit("Transition")
+                            onMoved: next => panel.controller.setTransitionDuration(next)
+                            onFinished: panel.controller.endEdit()
+                        }
+                    }
+                }
+
+                Section {
+                    title: "Fade"
+                    Repeater {
+                        model: ["fadeInCurve","fadeOutCurve"]
+                        delegate: MogaCombo {
+                            required property string modelData
+                            readonly property var names: ["linear","easeIn","easeOut","smooth"]
+                            width: parent.width
+                            model: ["Linear","Ease In","Ease Out","Smooth"]
+                            currentIndex: Math.max(0,names.indexOf(panel.clip[modelData] ?? "linear"))
+                            displayText: (modelData === "fadeInCurve" ? "In   ·   " : "Out   ·   ") + currentText
+                            onActivated: index => panel.controller.setClipValue(modelData,index)
+                        }
+                    }
+                    Property {
+                        label: "Fade In"; key: "fadeIn"; value: panel.clip.fadeIn ?? 0
+                        step: 0.02; from: 0; to: 3600; suffix: " s"
+                    }
+                    Property {
+                        label: "Fade Out"; key: "fadeOut"; value: panel.clip.fadeOut ?? 0
+                        step: 0.02; from: 0; to: 3600; suffix: " s"
+                    }
+                }
+            }
+        }
+    }
+
+    FileDialog {
+        id: cubePicker
+        title: "Load 3D LUT"
+        nameFilters: ["3D LUT (*.cube)"]
+        onAccepted: panel.controller.loadCube(selectedFile)
+        onVisibleChanged: if (!visible) panel.editingDone()
+    }
+    ColorDialog {
+        id: picker
+        property string target: "solid"
+        title: "Color"
+        onAccepted: target === "solid" ? panel.controller.setSolidColor(selectedColor)
+                                       : panel.controller.setTextStyle(target, selectedColor)
+    }
+}

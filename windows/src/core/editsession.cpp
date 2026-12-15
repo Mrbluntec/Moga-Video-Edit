@@ -1,0 +1,2512 @@
+#include "editsession.h"
+#include "adjustments.h"
+#include "fxcatalog.h"
+
+#include "keyframes.h"
+#include "projectio.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QUuid>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace moga {
+namespace {
+
+constexpr double kMinClip = 1.0 / 60.0;
+constexpr double kEps = 1e-6;
+constexpr double kMaxTime = 1e7;
+constexpr double kStillDuration = 5;
+
+const QString kVideo = QStringLiteral("video");
+const QString kAudio = QStringLiteral("audio");
+
+QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper(); }
+
+bool isUuid(const QString &s)
+{
+    static const QRegularExpression re(QStringLiteral(
+        "\\A[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\z"));
+    return re.match(s).hasMatch();
+}
+
+bool validTime(double t) { return std::isfinite(t) && std::abs(t) <= kMaxTime; }
+
+// ---------------------------------------------------------------------------------------------
+// Equality, to leave no undo step behind an edit that changed nothing.
+
+bool same(const Track &a, const Track &b)
+{
+    return a.id == b.id && a.kind == b.kind && a.hidden == b.hidden && a.muted == b.muted && a.solo == b.solo
+        && a.locked == b.locked && a.gainDB == b.gainDB && a.duckUnder == b.duckUnder && a.duckDB == b.duckDB
+        && a.raw == b.raw;
+}
+
+bool same(const Clip &a, const Clip &b)
+{
+    if (a.transitionIn.has_value() != b.transitionIn.has_value())
+        return false;
+    if (a.transitionIn
+        && (a.transitionIn->kind != b.transitionIn->kind || a.transitionIn->duration != b.transitionIn->duration))
+        return false;
+    return a.id == b.id && a.trackId == b.trackId && a.kind == b.kind && a.assetId == b.assetId
+        && a.start == b.start && a.duration == b.duration && a.sourceStart == b.sourceStart && a.speed == b.speed
+        && a.fadeIn == b.fadeIn && a.fadeOut == b.fadeOut && a.gainDB == b.gainDB && a.linkId == b.linkId
+        && a.precompId == b.precompId && a.raw == b.raw;
+}
+
+bool same(const Marker &a, const Marker &b)
+{
+    return a.id == b.id && a.time == b.time && a.name == b.name && a.tint == b.tint && a.raw == b.raw;
+}
+
+bool same(const MediaAsset &a, const MediaAsset &b) { return a.id == b.id && a.path == b.path && a.raw == b.raw; }
+
+bool same(const Composition &a, const Composition &b);
+
+template <typename T>
+bool same(const QList<T> &a, const QList<T> &b)
+{
+    return a.size() == b.size()
+        && std::equal(a.begin(), a.end(), b.begin(), [](const T &x, const T &y) { return same(x, y); });
+}
+
+template <typename T>
+bool same(const std::optional<T> &a, const std::optional<T> &b)
+{
+    return a.has_value() == b.has_value() && (!a || same(*a, *b));
+}
+
+bool same(const Composition &a, const Composition &b)
+{
+    return a.id == b.id && a.name == b.name && a.width == b.width && a.height == b.height && a.fps == b.fps
+        && same(a.videoTracks, b.videoTracks) && same(a.audioTracks, b.audioTracks) && same(a.clips, b.clips)
+        && same(a.markers, b.markers) && a.raw == b.raw;
+}
+
+bool same(const Project &a, const Project &b)
+{
+    return a.width == b.width && a.height == b.height && a.fps == b.fps && a.hdr == b.hdr
+        && a.settingsLocked == b.settingsLocked && same(a.videoTracks, b.videoTracks)
+        && same(a.audioTracks, b.audioTracks) && same(a.clips, b.clips) && same(a.assets, b.assets)
+        && same(a.markers, b.markers) && a.inPoint == b.inPoint && a.outPoint == b.outPoint
+        && same(a.compositions, b.compositions) && a.activeCompId == b.activeCompId
+        && same(a.mainCompSnapshot, b.mainCompSnapshot) && a.raw == b.raw;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The unmodeled parts of a clip, kept in its raw JSON.
+
+QJsonObject colorJson(const Rgba &c)
+{
+    const auto unit = [](double v) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0; };
+    return {{"r", unit(c.r)}, {"g", unit(c.g)}, {"b", unit(c.b)}, {"a", unit(c.a)}};
+}
+
+QJsonObject textJson(const QString &string)
+{
+    return {{"string", string}, {"fontName", "Helvetica"}, {"bold", true}, {"size", 110},
+            {"color", colorJson({1, 1, 1, 1})}, {"x", 0.5}, {"y", 0.5}};
+}
+
+bool flag(const Clip &c, const char *key) { return c.raw.value(QLatin1String(key)).toBool(); }
+
+bool playsSource(const Clip &c) { return (c.kind == kVideo || c.kind == kAudio) && !flag(c, "freeze"); }
+
+// The speed ramp (SpeedRamp.swift): positions are in source seconds, the clip's speed in the middle.
+struct Ramp {
+    double inFrom, inTo, outFrom, outTo, startSpeed, endSpeed, mid;
+
+    static double blend(double a, double b, double u)
+    {
+        const double e = u * u * (3 - 2 * u);
+        return std::exp(std::log(a) + (std::log(b) - std::log(a)) * e);
+    }
+
+    double speed(double s) const
+    {
+        if (s < inTo)
+            return s <= inFrom ? startSpeed : blend(startSpeed, mid, (s - inFrom) / (inTo - inFrom));
+        if (s > outFrom)
+            return s >= outTo ? endSpeed : blend(mid, endSpeed, (s - outFrom) / (outTo - outFrom));
+        return mid;
+    }
+
+    double piece(double a, double b) const
+    {
+        if (!(b > a))
+            return 0;
+        const double va = speed(a), vb = speed(b), vm = speed((a + b) / 2);
+        if (std::abs(va - vb) < 1e-12 && std::abs(va - vm) < 1e-12)
+            return (b - a) / va;
+        constexpr int n = 24;
+        const double h = (b - a) / n;
+        double sum = 1 / va + 1 / vb;
+        for (int i = 1; i < n; ++i)
+            sum += (i % 2 == 0 ? 2 : 4) / speed(a + i * h);
+        return sum * h / 3;
+    }
+
+    // Timeline seconds that playing from s0 to s1 takes.
+    double span(double s0, double s1) const
+    {
+        if (s1 < s0)
+            return -span(s1, s0);
+        double total = 0, a = s0;
+        for (double m : {inFrom, inTo, outFrom, outTo, s1}) {
+            if (!(m > a))
+                continue;
+            const double b = std::min(m, s1);
+            total += piece(a, b);
+            a = b;
+            if (a >= s1)
+                break;
+        }
+        return total;
+    }
+
+    // The source position reached after playing dt timeline seconds from s0.
+    double source(double s0, double dt) const
+    {
+        if (std::abs(dt) < 1e-12)
+            return s0;
+        const bool forward = dt > 0;
+        double left = std::abs(dt), a = s0;
+        QList<double> stops;
+        for (double m : {inFrom, inTo, outFrom, outTo})
+            if (forward ? m > s0 : m < s0)
+                stops.append(m);
+        std::sort(stops.begin(), stops.end());
+        if (!forward)
+            std::reverse(stops.begin(), stops.end());
+        for (double m : std::as_const(stops)) {
+            const double t = std::abs(span(a, m));
+            if (t >= left) {
+                double lo = 0, hi = 1;
+                for (int i = 0; i < 40; ++i) {
+                    const double k = (lo + hi) / 2;
+                    if (std::abs(span(a, a + (m - a) * k)) < left)
+                        lo = k;
+                    else
+                        hi = k;
+                }
+                return a + (m - a) * (lo + hi) / 2;
+            }
+            left -= t;
+            a = m;
+        }
+        return a + (forward ? 1 : -1) * left * speed(forward ? a + 1e-9 : a - 1e-9);
+    }
+};
+
+double safeSpeed(const Clip &c) { return c.speed > 0 ? c.speed : 1; }
+
+std::optional<Ramp> rampOf(const Clip &c)
+{
+    const QJsonValue v = c.raw.value(QLatin1String("ramp"));
+    if (!v.isObject() || !playsSource(c))
+        return std::nullopt;
+    const QJsonObject o = v.toObject();
+    Ramp r{o.value("inFrom").toDouble(), o.value("inTo").toDouble(), o.value("outFrom").toDouble(),
+           o.value("outTo").toDouble(), o.value("startSpeed").toDouble(), o.value("endSpeed").toDouble(),
+           safeSpeed(c)};
+    if (!(r.startSpeed > 0) || !(r.endSpeed > 0))
+        return std::nullopt;
+    return r;
+}
+
+double sourceTime(const Clip &c, double t)
+{
+    if (const auto r = rampOf(c))
+        return r->source(c.sourceStart, t - c.start);
+    return c.sourceStart + (t - c.start) * safeSpeed(c);
+}
+
+double sourceLength(const Clip &c)
+{
+    return rampOf(c) ? sourceTime(c, c.end()) - c.sourceStart : c.duration * safeSpeed(c);
+}
+
+double timelineSpan(const Clip &c, double s0, double s1)
+{
+    if (const auto r = rampOf(c))
+        return r->span(s0, s1);
+    return (s1 - s0) / safeSpeed(c);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyframes (Keyframes.swift) on the raw "anim" object.
+
+double keyT(const QJsonArray &keys, qsizetype i) { return keys.at(i).toObject().value("t").toDouble(); }
+double keyV(const QJsonArray &keys, qsizetype i) { return keys.at(i).toObject().value("v").toDouble(); }
+
+QJsonObject keyframe(double t, double v, const QString &easing = QStringLiteral("easeInOut"))
+{
+    return {{"t", t}, {"v", v}, {"ease", easing}, {"outInf", kDefaultInfluence}, {"inInf", kDefaultInfluence}};
+}
+
+QJsonArray fitKeys(QJsonArray keys, double length)
+{
+    if (keys.isEmpty() || keyT(keys, keys.size() - 1) <= length)
+        return keys;
+    const auto edge = keysValue(keys, length);
+    for (qsizetype i = keys.size() - 1; i >= 0; --i)
+        if (keyT(keys, i) >= length - kSameKey / 2)
+            keys.removeAt(i);
+    if (edge)
+        keys.append(keyframe(length, *edge, QStringLiteral("linear")));
+    return keys;
+}
+
+QJsonArray shiftKeys(const QJsonArray &keys, double d, double length)
+{
+    if (d == 0 || keys.isEmpty())
+        return keys;
+    const auto atStart = keysValue(keys, d);
+    QString carried = QStringLiteral("easeInOut");
+    for (const QJsonValue &k : keys)
+        if (k.toObject().value("t").toDouble() <= d)
+            carried = k.toObject().value("ease").toString(carried);
+    QJsonArray out;
+    for (const QJsonValue &k : keys) {
+        QJsonObject o = k.toObject();
+        const double t = o.value("t").toDouble() - d;
+        if (t > kSameKey / 2) {
+            o.insert("t", t);
+            out.append(o);
+        }
+    }
+    if (atStart && d > 0)
+        out.prepend(keyframe(0, *atStart, carried));
+    return fitKeys(out, length);
+}
+
+QJsonArray animKeys(const Clip &c, const char *prop)
+{
+    return c.raw.value("anim").toObject().value("tracks").toObject().value(QLatin1String(prop)).toObject()
+        .value("keys").toArray();
+}
+
+// Stores one property's keys, dropping empty tracks and an empty animation.
+void setAnimKeys(Clip &c, const char *prop, const QJsonArray &keys)
+{
+    QJsonObject anim = c.raw.value("anim").toObject();
+    QJsonObject tracks = anim.value("tracks").toObject();
+    const QLatin1String key(prop);
+    if (keys.isEmpty()) {
+        tracks.remove(key);
+    } else {
+        QJsonObject track = tracks.value(key).toObject();
+        track.insert("keys", keys);
+        tracks.insert(key, track);
+    }
+    if (tracks.isEmpty()) {
+        c.raw.remove("anim");
+    } else {
+        anim.insert("tracks", tracks);
+        c.raw.insert("anim", anim);
+    }
+}
+
+// Keeps a clip's zoom, X/Y moves and keyframes on the same pictures after its head moved by `shift`
+// (0 for a change of length only), inside the new length.
+void adjustMotion(Clip &c, double shift)
+{
+    const double length = c.duration;
+    if (c.raw.value("transform").isObject()) {
+        QJsonObject transform = c.raw.value("transform").toObject();
+        bool changed = false;
+        for (const char *name : {"zoom", "xMove", "yMove"}) {
+            if (!transform.value(QLatin1String(name)).isObject())
+                continue;
+            QJsonObject move = transform.value(QLatin1String(name)).toObject();
+            double p[4] = {move.value("p1").toDouble(), move.value("p2").toDouble(), move.value("p3").toDouble(),
+                           move.value("p4").toDouble()};
+            double previous = 0;
+            for (double &v : p) {
+                v = std::max(previous, std::clamp(v - shift, 0.0, std::max(0.0, length)));
+                previous = v;
+            }
+            const char *keys[4] = {"p1", "p2", "p3", "p4"};
+            for (int i = 0; i < 4; ++i) {
+                if (move.value(QLatin1String(keys[i])).toDouble() != p[i]) {
+                    move.insert(QLatin1String(keys[i]), p[i]);
+                    changed = true;
+                }
+            }
+            transform.insert(QLatin1String(name), move);
+        }
+        if (changed)
+            c.raw.insert("transform", transform);
+    }
+
+    const QJsonObject tracks = c.raw.value("anim").toObject().value("tracks").toObject();
+    for (const QString &prop : tracks.keys()) {
+        const QByteArray name = prop.toUtf8();
+        const QJsonArray keys = animKeys(c, name.constData());
+        const QJsonArray next = shift != 0 ? shiftKeys(keys, shift, length) : fitKeys(keys, length);
+        if (next != keys)
+            setAnimKeys(c, name.constData(), next);
+    }
+}
+
+void clampFades(Clip &c)
+{
+    c.fadeIn = std::min(std::max(0.0, c.fadeIn), c.duration);
+    c.fadeOut = std::min(std::max(0.0, c.fadeOut), c.duration - c.fadeIn);
+}
+
+void trimHead(Clip &c, double t)
+{
+    const double d = t - c.start;
+    const double newSource = sourceTime(c, t);
+    c.start = t;
+    c.duration -= d;
+    if (playsSource(c))
+        c.sourceStart = std::max(0.0, newSource);
+    else if (c.precompId)
+        c.sourceStart = std::max(0.0, c.sourceStart + d);
+    clampFades(c);
+    adjustMotion(c, d);
+}
+
+void trimTail(Clip &c, double t)
+{
+    c.duration = t - c.start;
+    clampFades(c);
+    adjustMotion(c, 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Queries over the live timeline (Project's extension in Project.swift).
+
+double snapFrame(const Project &p, double t) { return std::round(t * p.fps) / p.fps; }
+
+qsizetype indexOfClip(const Project &p, const QString &id)
+{
+    for (qsizetype i = 0; i < p.clips.size(); ++i)
+        if (p.clips[i].id == id)
+            return i;
+    return -1;
+}
+
+const Clip *findClip(const Project &p, const QString &id)
+{
+    const qsizetype i = indexOfClip(p, id);
+    return i < 0 ? nullptr : &p.clips.at(i);
+}
+
+const QList<Track> &tracksOf(const Project &p, const QString &kind)
+{
+    return kind == kAudio ? p.audioTracks : p.videoTracks;
+}
+
+QString trackKindOf(const Clip &c) { return c.kind == kAudio ? kAudio : kVideo; }
+
+const Track *findTrack(const Project &p, const QString &id)
+{
+    for (const QList<Track> *list : {&p.videoTracks, &p.audioTracks})
+        for (const Track &t : *list)
+            if (t.id == id)
+                return &t;
+    return nullptr;
+}
+
+qsizetype trackIndex(const QList<Track> &tracks, const QString &id)
+{
+    for (qsizetype i = 0; i < tracks.size(); ++i)
+        if (tracks[i].id == id)
+            return i;
+    return -1;
+}
+
+bool isLocked(const Project &p, const QString &trackId)
+{
+    const Track *t = findTrack(p, trackId);
+    return t && t->locked;
+}
+
+// The clips named plus everything linked to them.
+QSet<QString> linked(const Project &p, const QSet<QString> &ids)
+{
+    QSet<QString> links, out;
+    for (const Clip &c : p.clips) {
+        if (!ids.contains(c.id))
+            continue;
+        out.insert(c.id);
+        if (c.linkId)
+            links.insert(*c.linkId);
+    }
+    for (const Clip &c : p.clips)
+        if (c.linkId && links.contains(*c.linkId))
+            out.insert(c.id);
+    return out;
+}
+
+QSet<QString> unlocked(const Project &p, const QSet<QString> &ids)
+{
+    QSet<QString> out;
+    for (const Clip &c : p.clips)
+        if (ids.contains(c.id) && !isLocked(p, c.trackId))
+            out.insert(c.id);
+    return out;
+}
+
+// What an edit on `ids` reaches: as in the Mac app, a clip on a locked track cannot be picked at all
+// (not even to reach its partner), and picked clips bring their unlocked linked partners along.
+QSet<QString> editable(const Project &p, const QStringList &ids)
+{
+    return unlocked(p, linked(p, unlocked(p, QSet<QString>(ids.begin(), ids.end()))));
+}
+
+bool busy(const Project &p, const QString &trackId, double start, double duration)
+{
+    for (const Clip &c : p.clips)
+        if (c.trackId == trackId && c.start < start + duration - kEps && c.end() > start + kEps)
+            return true;
+    return false;
+}
+
+QString freeTrack(const Project &p, const QString &kind, double start, double duration)
+{
+    for (const Track &t : tracksOf(p, kind))
+        if (!t.locked && !busy(p, t.id, start, duration))
+            return t.id;
+    return {};
+}
+
+// The earliest place at or after `time` on an open video track, preferring lower tracks on a tie.
+std::optional<std::pair<QString, double>> firstFreeVideoSpot(const Project &p, double time, double duration)
+{
+    std::optional<std::pair<QString, double>> best;
+    for (const Track &t : p.videoTracks) {
+        if (t.locked)
+            continue;
+        QList<double> candidates{time};
+        for (const Clip &c : p.clips)
+            if (c.trackId == t.id && c.end() > time)
+                candidates.append(c.end());
+        std::sort(candidates.begin(), candidates.end());
+        for (double start : std::as_const(candidates)) {
+            if (busy(p, t.id, start, duration))
+                continue;
+            if (!best || start < best->second - 1e-9)
+                best = std::make_pair(t.id, start);
+            break;
+        }
+    }
+    return best;
+}
+
+QString addTrackTo(Project &p, const QString &kind)
+{
+    Track t;
+    t.id = newId();
+    t.kind = kind;
+    (kind == kAudio ? p.audioTracks : p.videoTracks).append(t);
+    return t.id;
+}
+
+std::optional<double> sourceLimit(const Project &p, const Clip &c)
+{
+    if (!playsSource(c) || !c.assetId)
+        return std::nullopt;
+    const MediaAsset *a = p.asset(*c.assetId);
+    return a ? std::optional<double>(a->duration) : std::nullopt;
+}
+
+// Allowed movement of a clip edge, ignoring the clips in `excluding`.
+std::pair<double, double> trimLimits(const Project &p, const Clip &c, bool left, const QSet<QString> &excluding)
+{
+    const double minDur = std::max(kMinClip, 1 / p.fps);
+    double prevEnd = 0, nextStart = std::numeric_limits<double>::infinity();
+    for (const Clip &o : p.clips) {
+        if (o.trackId != c.trackId || o.id == c.id || excluding.contains(o.id))
+            continue;
+        if (o.end() <= c.start + kEps)
+            prevEnd = std::max(prevEnd, o.end());
+        if (o.start >= c.end() - kEps)
+            nextStart = std::min(nextStart, o.start);
+    }
+    if (left) {
+        double lo = prevEnd - c.start;
+        if (playsSource(c))
+            lo = std::max(lo, -timelineSpan(c, 0, c.sourceStart));
+        const double hi = c.duration - minDur;
+        return {std::min(lo, hi), hi};
+    }
+    double hi = nextStart - c.end();
+    if (const auto limit = sourceLimit(p, c))
+        hi = std::min(hi, timelineSpan(c, c.sourceStart, *limit) - c.duration);
+    const double lo = minDur - c.duration;
+    return {lo, std::max(lo, hi)};
+}
+
+// Overwrite edit: the clips in `keep` win, anything underneath is trimmed, split or removed.
+void resolveOverlaps(Project &p, const QSet<QString> &keep)
+{
+    struct Piece {
+        QString id, group;
+    };
+    QList<Piece> rights;
+    QList<Clip> winners;
+    for (const Clip &c : std::as_const(p.clips))
+        if (keep.contains(c.id))
+            winners.append(c);
+
+    for (const Clip &m : std::as_const(winners)) {
+        QList<Clip> result;
+        result.reserve(p.clips.size() + 1);
+        for (Clip c : std::as_const(p.clips)) {
+            if (keep.contains(c.id) || c.trackId != m.trackId || c.end() <= m.start + kEps
+                || c.start >= m.end() - kEps) {
+                result.append(c);
+                continue;
+            }
+            const bool head = c.start < m.start - kEps;
+            const bool tail = c.end() > m.end() + kEps;
+            if (head && tail) {
+                Clip right = c;
+                right.id = newId();
+                right.linkId.reset();
+                right.transitionIn.reset();
+                if (c.linkId)
+                    rights.append({right.id, QStringLiteral("%1|%2|%3")
+                                                 .arg(*c.linkId)
+                                                 .arg(std::llround(m.start * 1000))
+                                                 .arg(std::llround(m.end() * 1000))});
+                right.fadeIn = 0;
+                trimHead(right, m.end());
+                c.fadeOut = 0;
+                trimTail(c, m.start);
+                result.append(c);
+                result.append(right);
+            } else if (head) {
+                trimTail(c, m.start);
+                result.append(c);
+            } else if (tail) {
+                trimHead(c, m.end());
+                result.append(c);
+            }
+        }
+        p.clips = result;
+    }
+
+    // A linked pair split by the same drop: the two right-hand pieces are linked to each other.
+    QHash<QString, QStringList> groups;
+    for (const Piece &piece : std::as_const(rights))
+        groups[piece.group].append(piece.id);
+    for (const QStringList &ids : std::as_const(groups)) {
+        QSet<QString> kinds;
+        for (const QString &id : ids)
+            if (const Clip *c = findClip(p, id))
+                kinds.insert(trackKindOf(*c));
+        if (ids.size() < 2 || kinds.size() < 2)
+            continue;
+        const QString link = newId();
+        for (const QString &id : ids)
+            if (const qsizetype i = indexOfClip(p, id); i >= 0)
+                p.clips[i].linkId = link;
+    }
+}
+
+QStringList splitClips(Project &p, const QSet<QString> &ids, double t)
+{
+    const double minDur = 0.5 / p.fps;
+    QStringList created;
+    QHash<QString, QString> linkMap;
+    const qsizetype count = p.clips.size();
+    for (qsizetype i = 0; i < count; ++i) {
+        const Clip c = p.clips.at(i);
+        if (!ids.contains(c.id) || !(t > c.start + minDur) || !(t < c.end() - minDur))
+            continue;
+        Clip right = c;
+        right.id = newId();
+        right.fadeIn = 0;
+        right.transitionIn.reset(); // the incoming transition stays with the piece that keeps the cut
+        trimHead(right, t);
+        if (c.linkId) {
+            if (!linkMap.contains(*c.linkId))
+                linkMap.insert(*c.linkId, newId());
+            right.linkId = linkMap.value(*c.linkId);
+        }
+        p.clips[i].fadeOut = 0;
+        trimTail(p.clips[i], t);
+        p.clips.append(right);
+        created.append(right.id);
+    }
+    return created;
+}
+
+// True when applying `changed` leaves nothing before zero and no two clips on a track overlapping.
+bool fits(const Project &p, const QHash<QString, double> &starts)
+{
+    QHash<QString, QList<std::pair<Clip, bool>>> byTrack;
+    for (Clip c : p.clips) {
+        const bool moved = starts.contains(c.id);
+        if (moved) {
+            c.start = starts.value(c.id);
+            if (c.start < -1e-9)
+                return false;
+        }
+        byTrack[c.trackId].append({c, moved});
+    }
+    for (auto &group : byTrack) {
+        std::sort(group.begin(), group.end(),
+                  [](const auto &a, const auto &b) { return a.first.start < b.first.start; });
+        for (qsizetype i = 0; i + 1 < group.size(); ++i)
+            if ((group[i].second || group[i + 1].second) && group[i].first.end() > group[i + 1].first.start + kEps)
+                return false;
+    }
+    return true;
+}
+
+// Pulls everything on a track from `time` onward left, linked clips too, as far as it fits.
+void pullLeft(Project &p, const QString &trackId, double time, double amount)
+{
+    if (isLocked(p, trackId) || !(amount > 1e-9))
+        return;
+    QSet<QString> from;
+    for (const Clip &c : std::as_const(p.clips))
+        if (c.trackId == trackId && c.start >= time - kEps)
+            from.insert(c.id);
+    const QSet<QString> movers = unlocked(p, linked(p, from));
+    if (movers.isEmpty())
+        return;
+    const auto moved = [&](double d) {
+        QHash<QString, double> starts;
+        for (const Clip &c : std::as_const(p.clips))
+            if (movers.contains(c.id))
+                starts.insert(c.id, c.start - d);
+        return starts;
+    };
+    double d = amount;
+    if (!fits(p, moved(d))) {
+        double ok = 0, bad = d;
+        for (int i = 0; i < 30; ++i) {
+            const double mid = (ok + bad) / 2;
+            if (fits(p, moved(mid)))
+                ok = mid;
+            else
+                bad = mid;
+        }
+        d = snapFrame(p, ok) <= ok + 1e-9 ? snapFrame(p, ok) : ok;
+        if (!fits(p, moved(d)))
+            d = ok;
+    }
+    if (!(d > 1e-9))
+        return;
+    const QHash<QString, double> starts = moved(d);
+    for (Clip &c : p.clips)
+        if (starts.contains(c.id))
+            c.start = starts.value(c.id);
+}
+
+// The picture clip that ends where `c` starts, on its track.
+std::optional<Clip> previousTouching(const Project &p, const Clip &c)
+{
+    for (const Clip &o : p.clips)
+        if (o.id != c.id && o.trackId == c.trackId && o.kind != kAudio && std::abs(o.end() - c.start) <= 0.5 / p.fps)
+            return o;
+    return std::nullopt;
+}
+
+// When there is too little unused footage around the cut for a dissolve, trims the incoming clip (and
+// its sound) and closes the gap, so the transition uses real footage.
+void makeRoomForTransition(Project &p, const QString &clipId)
+{
+    const double frame = 1 / p.fps;
+    const Clip *found = findClip(p, clipId);
+    if (!found)
+        return;
+    const Clip b = *found;
+    if (!b.transitionIn || b.transitionIn->kind == QLatin1String("dipToBlack") || !playsSource(b) || rampOf(b)
+        || isLocked(p, b.trackId))
+        return;
+    const auto a = previousTouching(p, b);
+    if (!a || a->kind == kAudio)
+        return;
+    const double want = std::min({b.transitionIn->duration, a->duration, b.duration - frame});
+    const double head = timelineSpan(b, 0, b.sourceStart);
+    double tail = std::numeric_limits<double>::infinity();
+    if (const auto limit = sourceLimit(p, *a))
+        tail = std::max(0.0, timelineSpan(*a, a->sourceStart + sourceLength(*a), *limit));
+    if (!(want > std::max(head, tail) + kEps))
+        return;
+    const double need = snapFrame(p, want - head);
+    if (!(need > 1e-9) || !(b.duration - need >= frame))
+        return;
+    const QSet<QString> group = unlocked(p, linked(p, {b.id}));
+    const double oldEnd = b.end();
+    for (Clip &c : p.clips) {
+        if (!group.contains(c.id) || !playsSource(c) || rampOf(c))
+            continue;
+        c.sourceStart += need * safeSpeed(c);
+        c.duration -= need;
+        clampFades(c);
+    }
+    pullLeft(p, b.trackId, oldEnd, need);
+}
+
+// Changes how clips play, each keeping its footage; later clips on the track stay butted together.
+void retime(Project &p, const QSet<QString> &ids, double speed)
+{
+    const QList<Track> tracks = p.videoTracks + p.audioTracks;
+    for (const Track &track : tracks) {
+        QList<qsizetype> order;
+        bool touched = false;
+        for (qsizetype i = 0; i < p.clips.size(); ++i) {
+            if (p.clips[i].trackId != track.id)
+                continue;
+            order.append(i);
+            touched = touched || (ids.contains(p.clips[i].id) && playsSource(p.clips[i]));
+        }
+        if (!touched)
+            continue;
+        std::stable_sort(order.begin(), order.end(),
+                         [&](qsizetype a, qsizetype b) { return p.clips[a].start < p.clips[b].start; });
+        double shift = 0, prevEnd = 0;
+        for (qsizetype i : std::as_const(order)) {
+            Clip c = p.clips.at(i);
+            if (ids.contains(c.id) && playsSource(c)) {
+                const double before = c.duration;
+                const double s0 = c.sourceStart, length = sourceLength(c);
+                c.speed = speed;
+                c.duration = std::max(snapFrame(p, timelineSpan(c, s0, s0 + length)), 1 / p.fps);
+                clampFades(c);
+                const auto limit = sourceLimit(p, c);
+                if (limit && !rampOf(c) && c.sourceStart + sourceLength(c) > *limit + kEps)
+                    c.duration = std::max(snapFrame(p, timelineSpan(c, c.sourceStart, *limit)), 1 / p.fps);
+                c.start += shift;
+                shift += c.duration - before;
+            } else if (ids.contains(c.id)) {
+                c.start += shift;
+            }
+            c.start = std::max(c.start, prevEnd);
+            prevEnd = c.end();
+            p.clips[i] = c;
+        }
+    }
+}
+
+bool anyCaptioned(const QList<Clip> &clips)
+{
+    return std::any_of(clips.begin(), clips.end(), [](const Clip &c) { return flag(c, "captioned"); });
+}
+
+void sanitize(Project &p)
+{
+    QSet<QString> tracks;
+    for (const QList<Track> *list : {&p.videoTracks, &p.audioTracks})
+        for (const Track &t : *list)
+            tracks.insert(t.id);
+    p.clips.removeIf([&](const Clip &c) { return !tracks.contains(c.trackId) || c.duration <= kEps; });
+    for (Clip &c : p.clips) {
+        c.start = std::max(0.0, c.start);
+        clampFades(c);
+        adjustMotion(c, 0);
+    }
+    // The caption track goes with the last captioned clip.
+    if (!p.raw.value("captions").isObject() || anyCaptioned(p.clips))
+        return;
+    if (p.compositions)
+        for (const Composition &comp : std::as_const(*p.compositions))
+            if (p.activeCompId != comp.id && anyCaptioned(comp.clips))
+                return;
+    if (p.activeCompId && p.mainCompSnapshot && anyCaptioned(p.mainCompSnapshot->clips))
+        return;
+    p.raw.remove("captions");
+    p.raw.remove("captionFixes");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Compositions
+
+const char *const kCompExtras[] = {"camera3D", "light3D", "motionBlur"};
+
+void copyKeys(const QJsonObject &from, QJsonObject &to)
+{
+    for (const char *key : kCompExtras) {
+        const QJsonValue v = from.value(QLatin1String(key));
+        if (v.isObject())
+            to.insert(QLatin1String(key), v);
+        else
+            to.remove(QLatin1String(key));
+    }
+}
+
+qsizetype indexOfComp(const Project &p, const QString &id)
+{
+    if (p.compositions)
+        for (qsizetype i = 0; i < p.compositions->size(); ++i)
+            if (p.compositions->at(i).id == id)
+                return i;
+    return -1;
+}
+
+// Writes the live timeline back into its stored composition (or into Main Comp's snapshot).
+void syncActive(Project &p)
+{
+    Composition live;
+    live.width = p.width;
+    live.height = p.height;
+    live.fps = p.fps;
+    live.videoTracks = p.videoTracks;
+    live.audioTracks = p.audioTracks;
+    live.clips = p.clips;
+    live.markers = p.markers;
+    if (p.activeCompId) {
+        const qsizetype i = indexOfComp(p, *p.activeCompId);
+        if (i < 0)
+            return;
+        Composition &stored = (*p.compositions)[i];
+        live.id = stored.id;
+        live.name = stored.name;
+        live.raw = stored.raw;
+        copyKeys(p.raw, live.raw);
+        stored = live;
+    } else {
+        live.id = p.mainCompSnapshot ? p.mainCompSnapshot->id : newId();
+        live.name = QStringLiteral("Main Comp");
+        if (p.mainCompSnapshot)
+            live.raw = p.mainCompSnapshot->raw;
+        copyKeys(p.raw, live.raw);
+        p.mainCompSnapshot = live;
+    }
+}
+
+void open(Project &p, const Composition &target)
+{
+    p.videoTracks = target.videoTracks;
+    p.audioTracks = target.audioTracks;
+    if (p.videoTracks.isEmpty())
+        addTrackTo(p, kVideo);
+    if (p.audioTracks.isEmpty())
+        addTrackTo(p, kAudio);
+    p.clips = target.clips;
+    p.markers = target.markers;
+    copyKeys(target.raw, p.raw);
+}
+
+bool switchComposition(Project &p, const std::optional<QString> &target)
+{
+    if (target == p.activeCompId)
+        return false;
+    if (target && indexOfComp(p, *target) < 0)
+        return false;
+    syncActive(p);
+    if (target) {
+        const Composition comp = p.compositions->at(indexOfComp(p, *target));
+        open(p, comp);
+    } else if (p.mainCompSnapshot) {
+        const Composition main = *p.mainCompSnapshot;
+        open(p, main);
+    }
+    p.activeCompId = target;
+    return true;
+}
+
+QString freeCompositionName(const Project &p, const QString &prefix)
+{
+    QSet<QString> taken;
+    if (p.compositions)
+        for (const Composition &c : std::as_const(*p.compositions))
+            taken.insert(c.name);
+    qsizetype n = (p.compositions ? p.compositions->size() : 0) + 1;
+    while (taken.contains(QStringLiteral("%1 %2").arg(prefix).arg(n)))
+        ++n;
+    return QStringLiteral("%1 %2").arg(prefix).arg(n);
+}
+
+// Removes clips matching `gone` from the live timeline, every composition and Main Comp.
+template <typename Predicate>
+void removeEverywhere(Project &p, Predicate gone)
+{
+    p.clips.removeIf(gone);
+    if (p.compositions)
+        for (Composition &c : *p.compositions)
+            c.clips.removeIf(gone);
+    if (p.mainCompSnapshot)
+        p.mainCompSnapshot->clips.removeIf(gone);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clip properties
+
+Clip makeClip(const QString &kind, const QString &trackId, double start, double duration)
+{
+    Clip c;
+    c.id = newId();
+    c.trackId = trackId;
+    c.kind = kind;
+    c.start = start;
+    c.duration = duration;
+    c.raw.insert("color", colorJson({}));
+    c.raw.insert("text", textJson(QStringLiteral("Text")));
+    return c;
+}
+
+const char *animName(ClipProperty property)
+{
+    switch (property) {
+    case ClipProperty::Opacity: return "opacity";
+    case ClipProperty::Scale: return "scale";
+    case ClipProperty::X: return "x";
+    case ClipProperty::Y: return "y";
+    case ClipProperty::Rotation: return "rotation";
+    default: return nullptr;
+    }
+}
+
+double staticValue(const Clip &c, ClipProperty property)
+{
+    const QJsonObject transform = c.raw.value("transform").toObject();
+    const QJsonObject text = c.raw.value("text").toObject();
+    const bool title = c.kind == QLatin1String("text");
+    switch (property) {
+    case ClipProperty::Opacity: return 1;
+    case ClipProperty::Scale: return title ? 1 : transform.value("scale").toDouble(1);
+    case ClipProperty::X: return title ? text.value("x").toDouble(0.5) - 0.5 : transform.value("x").toDouble();
+    case ClipProperty::Y: return title ? text.value("y").toDouble(0.5) - 0.5 : transform.value("y").toDouble();
+    case ClipProperty::Rotation: return c.raw.value("layer3D").toObject().value("rotZ").toDouble();
+    default: return 0;
+    }
+}
+
+void setTransformValue(Clip &c, const char *key, double value)
+{
+    QJsonObject t = c.raw.value("transform").toObject();
+    for (const auto &[name, fallback] : {std::pair{"scale", 1.0}, std::pair{"x", 0.0}, std::pair{"y", 0.0}})
+        if (!t.contains(QLatin1String(name)))
+            t.insert(QLatin1String(name), fallback);
+    t.insert(QLatin1String(key), value);
+    // Fitted and centred with nothing else set is what "no transform" means.
+    if (t.size() == 3 && t.value("scale").toDouble() == 1 && t.value("x").toDouble() == 0
+        && t.value("y").toDouble() == 0)
+        c.raw.remove("transform");
+    else
+        c.raw.insert("transform", t);
+}
+
+// Scale, position, rotation and opacity, static or animated.
+bool setVisual(Clip &c, ClipProperty property, double value, std::optional<double> atTime)
+{
+    const char *name = animName(property);
+    QJsonArray keys = animKeys(c, name);
+    const bool title = c.kind == QLatin1String("text");
+
+    if (!keys.isEmpty()) {
+        if (atTime) {
+            const double local = std::clamp(*atTime - c.start, 0.0, c.duration);
+            qsizetype i = 0;
+            while (i < keys.size() && keyT(keys, i) < local - kSameKey)
+                ++i;
+            if (i < keys.size() && std::abs(keyT(keys, i) - local) < kSameKey) {
+                QJsonObject k = keys.at(i).toObject();
+                if (k.value("v").toDouble() == value)
+                    return false;
+                k.insert("v", value);
+                keys.replace(i, k);
+            } else {
+                keys.insert(i, keyframe(local, value));
+            }
+        } else {
+            if (keys.size() > 1)
+                return false;
+            QJsonObject k = keys.at(0).toObject();
+            if (k.value("v").toDouble() == value)
+                return false;
+            const double neutral = property == ClipProperty::Opacity || property == ClipProperty::Scale ? 1 : 0;
+            const bool onlyHereAsStatic = property == ClipProperty::Opacity || property == ClipProperty::Rotation
+                || (property == ClipProperty::Scale && title);
+            if (onlyHereAsStatic && value == neutral && k.value("t").toDouble() == 0) {
+                keys.removeAt(0);
+            } else {
+                k.insert("v", value);
+                keys.replace(0, k);
+            }
+        }
+        setAnimKeys(c, name, keys);
+        return true;
+    }
+
+    if (value == staticValue(c, property))
+        return false;
+    switch (property) {
+    case ClipProperty::Scale:
+        if (title)
+            setAnimKeys(c, name, {keyframe(0, value)});
+        else
+            setTransformValue(c, "scale", value);
+        break;
+    case ClipProperty::X:
+    case ClipProperty::Y: {
+        const char *key = property == ClipProperty::X ? "x" : "y";
+        if (title) {
+            QJsonObject text = c.raw.contains("text") ? c.raw.value("text").toObject() : textJson(QStringLiteral("Text"));
+            text.insert(QLatin1String(key), 0.5 + value);
+            c.raw.insert("text", text);
+        } else {
+            setTransformValue(c, key, value);
+        }
+        break;
+    }
+    case ClipProperty::Rotation:
+        if (QJsonObject layer = c.raw.value("layer3D").toObject(); layer.value("is3D").toBool()) {
+            layer.insert("rotZ", value);
+            c.raw.insert("layer3D", layer);
+        } else {
+            setAnimKeys(c, name, {keyframe(0, value)});
+        }
+        break;
+    default: // Opacity has no static field: a single key holds it
+        setAnimKeys(c, name, {keyframe(0, value)});
+        break;
+    }
+    return true;
+}
+
+qsizetype keyIndex(const QJsonArray &keys, double u)
+{
+    for (qsizetype i = 0; i < keys.size(); ++i)
+        if (std::abs(keyT(keys, i) - u) < kSameKey)
+            return i;
+    return -1;
+}
+
+void insertKey(QJsonArray &keys, const QJsonObject &key)
+{
+    qsizetype i = 0;
+    while (i < keys.size() && keyT(keys, i) < key.value("t").toDouble())
+        ++i;
+    keys.insert(i, key);
+}
+
+// What a property shows at `atTime`. A title's keyed position is added to text.x / text.y by both
+// renderers, so its unanimated base is a zero offset.
+double shownValue(const Clip &c, const QString &track, double atTime)
+{
+    const double local = std::clamp(atTime - c.start, 0.0, c.duration);
+    if (const auto v = keysValue(animKeys(c, track.toUtf8().constData()), local))
+        return *v;
+    if (track.startsWith("stylize.")) return c.raw.value("stylize").toObject().value(track.mid(8)).toDouble();
+    if (track.startsWith("fx.")) return fx::baseValue(c.raw,track);
+    if (adjust::tracks().contains(track))
+        return c.raw.value("grade").toObject().value(adjust::tracks().value(track)).toDouble() / adjust::scale(track);
+    if (c.kind == QLatin1String("text") && (track == QLatin1String("x") || track == QLatin1String("y")))
+        return 0;
+    for (ClipProperty property : {ClipProperty::X, ClipProperty::Y, ClipProperty::Scale, ClipProperty::Rotation,
+                                  ClipProperty::Opacity})
+        if (track == QLatin1String(animName(property)))
+            return staticValue(c, property);
+    return 0;
+}
+
+// One entry of a title style patch; returns false when it changes nothing or is not valid.
+bool applyStyle(QJsonObject &text, const QString &key, const QVariant &value)
+{
+    const auto set = [](QJsonObject &o, const char *name, const QJsonValue &v) {
+        if (o.value(QLatin1String(name)) == v)
+            return false;
+        o.insert(QLatin1String(name), v);
+        return true;
+    };
+    const auto number = [&](QJsonObject &o, const char *name, double lo, double hi) {
+        bool ok = false;
+        const double v = value.toDouble(&ok);
+        return ok && std::isfinite(v) && set(o, name, std::clamp(v, lo, hi));
+    };
+    if (key.startsWith("anim.")) {
+        QJsonObject anim = text.value("animation").toObject();
+        const QString field = key.mid(5);
+        if (field == "preset" && value.toString().isEmpty()) {
+            if (!text.contains("animation"))
+                return false;
+            text.remove("animation");
+            return true;
+        }
+        if (field == "preset" && QStringList{"fade","rise","drop","slide","pop","typewriter"}.contains(value.toString()))
+            set(anim, "preset", value.toString());
+        else if (field == "unit" && QStringList{"character","word","line"}.contains(value.toString()))
+            set(anim, "unit", value.toString());
+        else if (field == "duration")
+            number(anim, "duration", .05, 3);
+        else if (field == "stagger")
+            number(anim, "stagger", 0, 1);
+        else if (field == "distance")
+            number(anim, "distance", 0, 300);
+        else if (field == "animateOut")
+            set(anim, "animateOut", value.toBool());
+        else
+            return false;
+        return !anim.isEmpty() && set(text, "animation", anim);
+    }
+    const auto rgba = [&](QJsonObject &o) {
+        const QVariantList list = value.toList();
+        if (list.size() != 4)
+            return false;
+        double v[4];
+        for (int i = 0; i < 4; ++i) {
+            bool ok = false;
+            v[i] = list.at(i).toDouble(&ok);
+            if (!ok || !std::isfinite(v[i]))
+                return false;
+        }
+        return set(o, "color", colorJson({v[0], v[1], v[2], v[3]}));
+    };
+
+    if (key == QLatin1String("fontName"))
+        return set(text, "fontName", value.toString());
+    if (key == QLatin1String("bold"))
+        return set(text, "bold", value.toBool());
+    if (key == QLatin1String("size"))
+        return number(text, "size", 12, 600);
+    if (key == QLatin1String("color"))
+        return rgba(text);
+
+    const bool outline = key.startsWith(QLatin1String("outline"));
+    if (!outline && !key.startsWith(QLatin1String("shadow")))
+        return false;
+    const QLatin1String group(outline ? "outline" : "shadow");
+    const QString field = key.mid(group.size());
+    const bool exists = text.value(group).isObject();
+    if (field == QLatin1String("On") && !exists && !value.toBool())
+        return false;
+    QJsonObject o = text.value(group).toObject();
+    QJsonObject full = outline
+        ? QJsonObject{{"on", true}, {"color", colorJson({0, 0, 0, 1})}, {"width", 6}}
+        : QJsonObject{{"on", true}, {"color", colorJson({0, 0, 0, 1})}, {"opacity", 0.6}, {"blur", 14}, {"distance", 5}};
+    for (auto it = o.constBegin(); it != o.constEnd(); ++it)
+        full.insert(it.key(), it.value());
+
+    bool changed = false;
+    if (field == QLatin1String("On"))
+        changed = set(full, "on", value.toBool()) || !exists;
+    else if (field == QLatin1String("Color"))
+        changed = rgba(full);
+    else if (outline && field == QLatin1String("Width"))
+        changed = number(full, "width", 1, 40);
+    else if (!outline && field == QLatin1String("Opacity"))
+        changed = number(full, "opacity", 0, 1);
+    else if (!outline && field == QLatin1String("Blur"))
+        changed = number(full, "blur", 0, 60);
+    else if (!outline && field == QLatin1String("Distance"))
+        changed = number(full, "distance", 0, 60);
+    if (changed)
+        text.insert(group, full);
+    return changed;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------------
+// Document and history
+
+EditSession::EditSession() { newProject(); }
+
+void EditSession::reset()
+{
+    m_undo.clear();
+    m_redo.clear();
+    m_gesture.reset();
+    m_revision = m_savedRevision = ++m_counter;
+    m_libraryRevision = m_savedLibraryRevision = ++m_counter;
+}
+
+void EditSession::newProject(int width, int height, double fps)
+{
+    Document document;
+    Project &p = document.project;
+    if (width >= 1 && width <= 16384)
+        p.width = width;
+    if (height >= 1 && height <= 16384)
+        p.height = height;
+    if (std::isfinite(fps) && fps >= 1 && fps <= 1000)
+        p.fps = fps;
+    for (int i = 0; i < 2; ++i) {
+        addTrackTo(p, kVideo);
+        addTrackTo(p, kAudio);
+    }
+    m_document = document;
+    m_filePath.clear();
+    reset();
+}
+
+bool EditSession::load(const QString &filePath, QString *error)
+{
+    std::optional<Document> document = loadProject(filePath, error);
+    if (!document)
+        return false;
+    setDocument(std::move(*document), filePath);
+    return true;
+}
+
+void EditSession::setDocument(Document document, const QString &filePath)
+{
+    m_document = std::move(document);
+    m_filePath = filePath;
+    reset();
+}
+
+bool EditSession::save(const QString &filePath, QString *error)
+{
+    commitGesture();
+    const QString folder = QFileInfo(filePath).absolutePath();
+    const QDir dir(folder);
+    // Assets imported in this session have no relativePath yet; the Mac app relies on it after a move.
+    for (MediaAsset &a : m_document.project.assets) {
+        if (a.relativePath || !QDir::isAbsolutePath(a.path) || !QFileInfo::exists(a.path))
+            continue;
+        const QString relative = dir.relativeFilePath(a.path);
+        if (!QDir::isAbsolutePath(relative))
+            a.relativePath = relative;
+    }
+    const QString previous = m_filePath.isEmpty() ? QString() : QFileInfo(m_filePath).absolutePath();
+    if (!saveProject(m_document, filePath, previous, error))
+        return false;
+    m_filePath = filePath;
+    markSaved();
+    return true;
+}
+
+void EditSession::markSaved()
+{
+    m_savedRevision = m_revision;
+    m_savedLibraryRevision = m_libraryRevision;
+}
+
+// Runs one edit. The body changes a copy and returns false to abandon it.
+template <typename Body>
+bool EditSession::edit(const QString &name, bool drag, Body body)
+{
+    const bool replay = drag && m_gesture;
+    if (replay) {
+        restore(m_gesture->project);
+        m_revision = m_gesture->revision;
+    }
+    Project p = m_document.project;
+    if (!body(p))
+        return false;
+    sanitize(p);
+    if (same(p, m_document.project))
+        return false;
+    if (!m_gesture)
+        pushUndo(m_document.project, m_revision, name);
+    m_redo.clear();
+    m_document.project = std::move(p);
+    m_revision = ++m_counter;
+    return true;
+}
+
+void EditSession::pushUndo(Project before, quint64 revision, const QString &name)
+{
+    m_undo.append({std::move(before), revision, name, {}});
+    if (m_undo.size() > kUndoLimit)
+        m_undo.removeFirst();
+}
+
+// Puts an earlier timeline back. The library is not undone (as in the Mac app): assets keep their
+// current form, only those a step deleted come back.
+void EditSession::restore(Project project)
+{
+    const Project &now = m_document.project;
+    QHash<QString, MediaAsset> current;
+    QSet<QString> earlier;
+    for (const MediaAsset &a : now.assets)
+        current.insert(a.id, a);
+    for (MediaAsset &a : project.assets) {
+        earlier.insert(a.id);
+        if (current.contains(a.id))
+            a = current.value(a.id);
+    }
+    for (const MediaAsset &a : now.assets)
+        if (!earlier.contains(a.id))
+            project.assets.append(a);
+    for (const char *key : {"folders", "hiddenMedia", "magicHistory"}) {
+        const QJsonValue v = now.raw.value(QLatin1String(key));
+        if (!v.isUndefined())
+            project.raw.insert(QLatin1String(key), v);
+    }
+    m_document.project = std::move(project);
+}
+
+QString EditSession::undoName() const
+{
+    if (m_gesture && m_gesture->revision != m_revision)
+        return m_gesture->name;
+    return m_undo.isEmpty() ? QString() : m_undo.last().name;
+}
+
+QString EditSession::redoName() const { return m_redo.isEmpty() ? QString() : m_redo.last().name; }
+
+bool EditSession::undo()
+{
+    commitGesture();
+    if (m_undo.isEmpty())
+        return false;
+    Step step = m_undo.takeLast();
+    QSet<QString> known;
+    for (const MediaAsset &a : std::as_const(step.project.assets))
+        known.insert(a.id);
+    m_redo.append({m_document.project, m_revision, step.name, known});
+    restore(std::move(step.project));
+    m_revision = step.revision;
+    return true;
+}
+
+bool EditSession::redo()
+{
+    commitGesture();
+    if (m_redo.isEmpty())
+        return false;
+    Step step = m_redo.takeLast();
+    // Assets the step deleted go again; everything else in the library stays as it is now.
+    QSet<QString> deleted = step.knownAssets;
+    for (const MediaAsset &a : std::as_const(step.project.assets))
+        deleted.remove(a.id);
+    QList<MediaAsset> library = m_document.project.assets;
+    library.removeIf([&](const MediaAsset &a) { return deleted.contains(a.id); });
+    pushUndo(m_document.project, m_revision, step.name);
+    restore(std::move(step.project));
+    m_document.project.assets = library;
+    m_revision = step.revision;
+    return true;
+}
+
+void EditSession::beginGesture(const QString &name)
+{
+    commitGesture();
+    m_gesture = Gesture{m_document.project, m_revision, name};
+}
+
+void EditSession::commitGesture()
+{
+    if (!m_gesture)
+        return;
+    Gesture gesture = std::move(*m_gesture);
+    m_gesture.reset();
+    if (same(gesture.project, m_document.project)) {
+        m_revision = gesture.revision;
+        return;
+    }
+    pushUndo(std::move(gesture.project), gesture.revision, gesture.name);
+    m_redo.clear();
+}
+
+void EditSession::cancelGesture()
+{
+    if (!m_gesture)
+        return;
+    Gesture gesture = std::move(*m_gesture);
+    m_gesture.reset();
+    restore(std::move(gesture.project));
+    m_revision = gesture.revision;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Compositions
+
+QString EditSession::activeCompositionId() const { return project().activeCompId.value_or(QString()); }
+
+Composition EditSession::activeComposition() const { return project().view(activeCompositionId()); }
+
+bool EditSession::setActiveComposition(const QString &compId)
+{
+    commitGesture();
+    const std::optional<QString> target = compId.isEmpty() ? std::nullopt : std::optional<QString>(compId);
+    return edit(compId.isEmpty() ? QStringLiteral("Main Comp") : QStringLiteral("Open Composition"), false,
+                [&](Project &p) { return switchComposition(p, target); });
+}
+
+QString EditSession::precompose(const QStringList &clipIds, const QString &name)
+{
+    QString compId;
+    const bool done = edit(QStringLiteral("Pre-compose"), false, [&](Project &p) {
+        const QSet<QString> ids = editable(p, clipIds);
+        QList<Clip> picked;
+        for (const Clip &c : std::as_const(p.clips))
+            if (ids.contains(c.id))
+                picked.append(c);
+        if (picked.isEmpty())
+            return false;
+        double minStart = picked.first().start, maxEnd = picked.first().end();
+        QSet<QString> usedVideo, usedAudio;
+        for (const Clip &c : std::as_const(picked)) {
+            minStart = std::min(minStart, c.start);
+            maxEnd = std::max(maxEnd, c.end());
+            (c.kind == kAudio ? usedAudio : usedVideo).insert(c.trackId);
+        }
+        const double duration = std::max(kMinClip, maxEnd - minStart);
+
+        Composition comp;
+        comp.id = newId();
+        comp.name = name.trimmed().isEmpty() ? freeCompositionName(p, QStringLiteral("Pre-comp")) : name.trimmed();
+        comp.width = p.width;
+        comp.height = p.height;
+        comp.fps = p.fps;
+        for (const Track &t : std::as_const(p.videoTracks))
+            if (usedVideo.contains(t.id))
+                comp.videoTracks.append(t);
+        for (const Track &t : std::as_const(p.audioTracks))
+            if (usedAudio.contains(t.id))
+                comp.audioTracks.append(t);
+        const QString original = comp.videoTracks.isEmpty() ? QString() : comp.videoTracks.first().id;
+        const auto plainTrack = [](const QString &kind) {
+            Track t;
+            t.id = newId();
+            t.kind = kind;
+            return t;
+        };
+        if (comp.videoTracks.isEmpty())
+            comp.videoTracks.append(plainTrack(kVideo));
+        if (comp.audioTracks.isEmpty())
+            comp.audioTracks.append(plainTrack(kAudio));
+        for (Clip c : std::as_const(picked)) {
+            c.start = std::max(0.0, c.start - minStart);
+            comp.clips.append(c);
+        }
+        copyKeys(p.raw, comp.raw);
+        if (!p.compositions)
+            p.compositions = QList<Composition>();
+        p.compositions->append(comp);
+
+        p.clips.removeIf([&](const Clip &c) { return ids.contains(c.id); });
+        QString target;
+        if (!original.isEmpty() && !busy(p, original, minStart, duration))
+            target = original;
+        if (target.isEmpty())
+            target = freeTrack(p, kVideo, minStart, duration);
+        if (target.isEmpty())
+            target = addTrackTo(p, kVideo);
+        Clip layer = makeClip(QStringLiteral("solid"), target, minStart, duration);
+        layer.raw.insert("color", colorJson({0, 0, 0, 0}));
+        layer.precompId = comp.id;
+        p.clips.append(layer);
+        compId = comp.id;
+        return true;
+    });
+    return done ? compId : QString();
+}
+
+bool EditSession::renameComposition(const QString &compId, const QString &name)
+{
+    return edit(QStringLiteral("Rename Composition"), false, [&](Project &p) {
+        const qsizetype i = indexOfComp(p, compId);
+        const QString title = name.trimmed();
+        if (i < 0 || title.isEmpty())
+            return false;
+        (*p.compositions)[i].name = title;
+        return true;
+    });
+}
+
+bool EditSession::deleteComposition(const QString &compId)
+{
+    commitGesture();
+    return edit(QStringLiteral("Delete Composition"), false, [&](Project &p) {
+        if (indexOfComp(p, compId) < 0)
+            return false;
+        if (p.activeCompId == compId)
+            switchComposition(p, std::nullopt);
+        p.compositions->removeAt(indexOfComp(p, compId));
+        if (p.compositions->isEmpty())
+            p.compositions.reset();
+        removeEverywhere(p, [&](const Clip &c) { return c.precompId == compId; });
+        return true;
+    });
+}
+
+bool EditSession::setSequence(int width, int height, double fps)
+{
+    if (width < 1 || height < 1 || width > 16384 || height > 16384 || !std::isfinite(fps) || fps < 1 || fps > 1000)
+        return false;
+    return edit(QStringLiteral("Sequence Settings"), false, [&](Project &p) {
+        if (p.width == width && p.height == height && p.fps == fps)
+            return false;
+        p.width = width;
+        p.height = height;
+        p.fps = fps;
+        p.settingsLocked = true;
+        return true;
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Media
+
+QString EditSession::addAsset(MediaAsset asset)
+{
+    if (asset.id.isEmpty())
+        asset.id = newId();
+    const bool knownKind = asset.kind == kVideo || asset.kind == kAudio || asset.kind == QLatin1String("image")
+        || asset.kind == QLatin1String("model3D");
+    if (!isUuid(asset.id) || project().asset(asset.id) || !knownKind || asset.path.isEmpty()
+        || !validTime(asset.duration) || asset.duration < 0 || asset.width < 0 || asset.height < 0
+        || asset.width > 1000000 || asset.height > 1000000 || !std::isfinite(asset.fps) || asset.fps < 0
+        || asset.fps > 1e6)
+        return {};
+    if (asset.name.isEmpty())
+        asset.name = QFileInfo(asset.path).completeBaseName();
+    if (asset.resolvedPath.isEmpty()) {
+        Project probe;
+        probe.assets.append(asset);
+        resolveMedia(probe, m_filePath.isEmpty() ? QString() : QFileInfo(m_filePath).absolutePath());
+        asset.resolvedPath = probe.assets.first().resolvedPath;
+    }
+    m_document.project.assets.append(asset);
+    m_libraryRevision = ++m_counter;
+    return asset.id;
+}
+
+bool EditSession::removeAsset(const QString &assetId) { return removeAssets({assetId}); }
+
+bool EditSession::removeAssets(const QStringList &assetIds)
+{
+    commitGesture();
+    return edit(QStringLiteral("Delete Media"), false, [&](Project &p) {
+        const qsizetype removed = p.assets.removeIf([&](const MediaAsset &a) { return assetIds.contains(a.id); });
+        if (!removed)
+            return false;
+        removeEverywhere(p, [&](const Clip &c) { return c.assetId && assetIds.contains(*c.assetId); });
+        return true;
+    });
+}
+
+bool EditSession::updateAsset(const MediaAsset &asset)
+{
+    if (asset.path.isEmpty() || !validTime(asset.duration) || asset.duration < 0 || !std::isfinite(asset.fps))
+        return false;
+    for (MediaAsset &a : m_document.project.assets) {
+        if (a.id != asset.id)
+            continue;
+        if (a.kind != asset.kind)
+            return false; // its clips would no longer fit their tracks
+        a = asset;
+        m_libraryRevision = ++m_counter;
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clips
+
+QString EditSession::addClip(const QString &assetId, const QString &trackId, double start,
+                             std::optional<double> sourceStart, std::optional<double> length)
+{
+    if (!validTime(start) || (sourceStart && (!validTime(*sourceStart) || *sourceStart < 0))
+        || (length && (!validTime(*length) || *length <= 0)))
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Clip"), false, [&](Project &p) {
+        const MediaAsset *found = p.asset(assetId);
+        if (!found)
+            return false;
+        const MediaAsset a = *found;
+        const double at = std::max(0.0, snapFrame(p, start));
+        const bool still = a.kind == QLatin1String("image") || a.kind == QLatin1String("model3D");
+        const double from = still ? 0 : std::clamp(sourceStart.value_or(0), 0.0, std::max(0.0, a.duration - 1 / p.fps));
+        double whole = a.kind == QLatin1String("image") ? kStillDuration : a.duration - from;
+        if (length)
+            whole = still ? *length : std::min(*length, a.duration - from);
+        const double duration = std::max(1 / p.fps, std::floor(whole * p.fps + 1e-6) / p.fps);
+        const QString kind = a.kind == kAudio ? kAudio : kVideo;
+
+        QString target = trackId;
+        if (!target.isEmpty()) {
+            const Track *t = findTrack(p, target);
+            if (!t || t->locked || t->kind != kind)
+                return false;
+        } else {
+            target = freeTrack(p, kind, at, duration);
+            if (target.isEmpty())
+                target = addTrackTo(p, kind);
+        }
+
+        Clip clip = makeClip(a.kind, target, at, duration);
+        clip.assetId = a.id;
+        clip.sourceStart = from;
+        if (a.kind == QLatin1String("model3D"))
+            clip.raw.insert("layer3D", QJsonObject{{"is3D", true}});
+        QSet<QString> added{clip.id};
+        if (a.kind == kVideo && a.hasAudio) {
+            QString sound = freeTrack(p, kAudio, at, duration);
+            if (sound.isEmpty())
+                sound = addTrackTo(p, kAudio);
+            Clip audio = makeClip(kAudio, sound, at, duration);
+            audio.assetId = a.id;
+            audio.sourceStart = from;
+            clip.linkId = newId();
+            audio.linkId = clip.linkId;
+            added.insert(audio.id);
+            p.clips.append(clip);
+            p.clips.append(audio);
+        } else {
+            p.clips.append(clip);
+        }
+        resolveOverlaps(p, added);
+        id = clip.id;
+        return true;
+    });
+    return done ? id : QString();
+}
+
+namespace {
+
+// A solid or title: on the track asked for (overwriting), else in the first open space.
+bool placeGenerated(Project &p, Clip &clip, const QString &trackId)
+{
+    if (!trackId.isEmpty()) {
+        const Track *t = findTrack(p, trackId);
+        if (!t || t->locked || t->kind != kVideo)
+            return false;
+        clip.trackId = trackId;
+    } else if (const auto spot = firstFreeVideoSpot(p, clip.start, clip.duration)) {
+        clip.trackId = spot->first;
+        clip.start = spot->second;
+    } else {
+        clip.trackId = addTrackTo(p, kVideo);
+    }
+    p.clips.append(clip);
+    resolveOverlaps(p, {clip.id});
+    return true;
+}
+
+} // namespace
+
+namespace {
+QJsonObject shapePreset(const QString &preset)
+{
+    const bool line = preset == "line", rounded = preset == "rounded";
+    const bool rectangle = rounded || preset == "rectangle";
+    if (!rectangle && !line && preset != "ellipse" && preset != "triangle" && preset != "polygon" && preset != "star")
+        return {};
+    return {{"kind", line || rounded ? QStringLiteral("rectangle") : preset},
+            {"width", line ? .7 : rectangle ? .6 : .5},
+            {"height", line ? .012 : rectangle ? .4 : .5},
+            {"points", preset == "polygon" ? 6 : 5}, {"inner",45.}, {"corner",rounded ? 35. : 0.}};
+}
+}
+
+QString EditSession::addShape(double start, const QString &preset)
+{
+    const QJsonObject spec = shapePreset(preset);
+    if (!validTime(start) || spec.isEmpty())
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Shape"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("solid"), {}, std::max(0., snapFrame(p,start)), 5.);
+        clip.raw.insert("color", colorJson({.64,.90,.21,1}));
+        clip.raw.insert("shape", spec);
+        id = clip.id;
+        return placeGenerated(p, clip, {});
+    });
+    return done ? id : QString();
+}
+
+bool EditSession::setShape(const QString &clipId, const QString &field, const QVariant &value)
+{
+    return edit(QStringLiteral("Shape"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p,clipId);
+        if (i<0 || isLocked(p,p.clips[i].trackId))
+            return false;
+        Clip &clip = p.clips[i];
+        if (clip.kind != "solid" || clip.precompId || !clip.raw.value("shape").isObject())
+            return false;
+        QJsonObject spec = clip.raw.value("shape").toObject();
+        if (field == "kind") {
+            const auto preset = shapePreset(value.toString());
+            if (preset.isEmpty())
+                return false;
+            spec.insert("kind",preset.value("kind"));
+        } else if (field == "outlineColor") {
+            const auto rgba = value.toList();
+            if (rgba.size() != 4)
+                return false;
+            spec.insert(field,colorJson({rgba[0].toDouble(),rgba[1].toDouble(),rgba[2].toDouble(),1}));
+        } else {
+            bool ok=false;
+            const double n=value.toDouble(&ok);
+            if (!ok || !std::isfinite(n))
+                return false;
+            if (field=="points") spec.insert(field,qRound(std::clamp(n,3.,12.)));
+            else if (field=="inner") spec.insert(field,std::clamp(n,10.,90.));
+            else if (field=="corner" || field=="outline") spec.insert(field,std::clamp(n,0.,100.));
+            else if (field=="width" || field=="height") spec.insert(field,std::clamp(n,.01,3.));
+            else return false;
+        }
+        if (spec == clip.raw.value("shape").toObject())
+            return false;
+        clip.raw.insert("shape",spec);
+        return true;
+    });
+}
+
+QString EditSession::addSolid(double start, const Rgba &color, double duration, const QString &trackId)
+{
+    if (!validTime(start) || !validTime(duration) || duration <= 0)
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Solid"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("solid"), {}, std::max(0.0, snapFrame(p, start)),
+                             std::max(1 / p.fps, snapFrame(p, duration)));
+        clip.raw.insert("color", colorJson(color));
+        id = clip.id;
+        return placeGenerated(p, clip, trackId);
+    });
+    return done ? id : QString();
+}
+
+QString EditSession::addTitle(const QString &text, double start, double duration, const QString &trackId)
+{
+    if (!validTime(start) || !validTime(duration) || duration <= 0)
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Title"), false, [&](Project &p) {
+        Clip clip = makeClip(QStringLiteral("text"), {}, std::max(0.0, snapFrame(p, start)),
+                             std::max(1 / p.fps, snapFrame(p, duration)));
+        clip.raw.insert("text", textJson(text));
+        id = clip.id;
+        return placeGenerated(p, clip, trackId);
+    });
+    return done ? id : QString();
+}
+
+bool EditSession::moveClips(const QStringList &clipIds, double deltaTime, int deltaTrack)
+{
+    if (clipIds.isEmpty() || !validTime(deltaTime))
+        return false;
+    return edit(QStringLiteral("Move"), true, [&](Project &p) {
+        const QSet<QString> ids = editable(p, clipIds);
+        if (ids.isEmpty())
+            return false;
+        const Clip *grabbed = findClip(p, clipIds.first());
+        if (!grabbed || !ids.contains(grabbed->id))
+            return false;
+        const QString kind = trackKindOf(*grabbed);
+
+        double delta = snapFrame(p, grabbed->start + deltaTime) - grabbed->start;
+        if (deltaTime == 0)
+            delta = 0;
+        double earliest = std::numeric_limits<double>::infinity();
+        qsizetype lowest = std::numeric_limits<qsizetype>::max(), highest = -1;
+        for (const Clip &c : std::as_const(p.clips)) {
+            if (!ids.contains(c.id))
+                continue;
+            earliest = std::min(earliest, c.start);
+            if (trackKindOf(c) != kind)
+                continue;
+            const qsizetype i = trackIndex(tracksOf(p, kind), c.trackId);
+            if (i < 0)
+                return false;
+            lowest = std::min(lowest, i);
+            highest = std::max(highest, i);
+        }
+        delta = std::max(delta, -earliest);
+
+        const qsizetype count = tracksOf(p, kind).size();
+        const qsizetype shift = std::clamp<qsizetype>(deltaTrack, -lowest, count - highest);
+        if (delta == 0 && shift == 0)
+            return false;
+        if (highest + shift >= count)
+            addTrackTo(p, kind);
+        const QList<Track> tracks = tracksOf(p, kind);
+        for (Clip &c : p.clips) {
+            if (!ids.contains(c.id))
+                continue;
+            c.start += delta;
+            if (shift != 0 && trackKindOf(c) == kind) {
+                const Track &target = tracks.at(trackIndex(tracks, c.trackId) + shift);
+                if (target.locked)
+                    return false;
+                c.trackId = target.id;
+            }
+        }
+        resolveOverlaps(p, ids);
+        return true;
+    });
+}
+
+namespace {
+
+// Trims one edge of a clip and of the linked clips whose same edge is lined up with it.
+bool trimEdge(Project &p, const QString &clipId, double to, bool left)
+{
+    const Clip *found = findClip(p, clipId);
+    if (!found || isLocked(p, found->trackId))
+        return false;
+    const Clip c = *found;
+    const auto edgeOf = [left](const Clip &x) { return left ? x.start : x.end(); };
+    QSet<QString> group{c.id};
+    for (const QString &id : unlocked(p, linked(p, {c.id}))) {
+        const Clip *other = findClip(p, id);
+        if (other && std::abs(edgeOf(*other) - edgeOf(c)) <= 0.5 / p.fps)
+            group.insert(id);
+    }
+    double lo = -std::numeric_limits<double>::infinity(), hi = std::numeric_limits<double>::infinity();
+    for (const Clip &x : std::as_const(p.clips)) {
+        if (!group.contains(x.id))
+            continue;
+        const auto limits = trimLimits(p, x, left, group);
+        lo = std::max(lo, limits.first);
+        hi = std::min(hi, limits.second);
+    }
+    if (lo > hi)
+        return false;
+    const double delta = std::clamp(snapFrame(p, to) - edgeOf(c), lo, hi);
+    if (!std::isfinite(delta) || std::abs(delta) < 1e-9)
+        return false;
+    for (Clip &x : p.clips) {
+        if (!group.contains(x.id))
+            continue;
+        if (left)
+            trimHead(x, x.start + delta);
+        else
+            trimTail(x, x.end() + delta);
+    }
+    return true;
+}
+
+} // namespace
+
+bool EditSession::trimStart(const QString &clipId, double newStart)
+{
+    if (!validTime(newStart))
+        return false;
+    return edit(QStringLiteral("Trim Start"), true,
+                [&](Project &p) { return trimEdge(p, clipId, newStart, true); });
+}
+
+bool EditSession::trimEnd(const QString &clipId, double newEnd)
+{
+    if (!validTime(newEnd))
+        return false;
+    return edit(QStringLiteral("Trim End"), true,
+                [&](Project &p) { return trimEdge(p, clipId, newEnd, false); });
+}
+
+QStringList EditSession::splitAt(double time, const QStringList &clipIds)
+{
+    if (!validTime(time))
+        return {};
+    QStringList created;
+    const bool done = edit(QStringLiteral("Split"), false, [&](Project &p) {
+        const double t = snapFrame(p, time);
+        const QSet<QString> wanted(clipIds.begin(), clipIds.end());
+        QStringList targets;
+        for (const Clip &c : std::as_const(p.clips))
+            if (c.start < t && c.end() > t && (wanted.isEmpty() || wanted.contains(c.id)))
+                targets.append(c.id);
+        created = splitClips(p, editable(p, targets), t);
+        return !created.isEmpty();
+    });
+    return done ? created : QStringList();
+}
+
+bool EditSession::deleteClips(const QStringList &clipIds, bool ripple)
+{
+    commitGesture();
+    return edit(ripple ? QStringLiteral("Ripple Delete") : QStringLiteral("Delete"), false,
+                [&](Project &p) {
+                    const QSet<QString> ids = editable(p, clipIds);
+                    if (ids.isEmpty())
+                        return false;
+                    QList<Clip> removed;
+                    for (const Clip &c : std::as_const(p.clips))
+                        if (ids.contains(c.id))
+                            removed.append(c);
+                    p.clips.removeIf([&](const Clip &c) { return ids.contains(c.id); });
+                    if (!ripple)
+                        return true;
+                    std::sort(removed.begin(), removed.end(),
+                              [](const Clip &a, const Clip &b) { return a.start > b.start; });
+                    for (const Clip &r : std::as_const(removed))
+                        for (Clip &c : p.clips)
+                            if (c.trackId == r.trackId && c.start >= r.end() - kEps)
+                                c.start = std::max(0.0, c.start - r.duration);
+                    return true;
+                });
+}
+
+QStringList EditSession::duplicate(const QStringList &clipIds)
+{
+    QStringList created;
+    const bool done = edit(QStringLiteral("Duplicate"), false, [&](Project &p) {
+        const QSet<QString> ids = editable(p, clipIds);
+        QList<Clip> picked;
+        for (const Clip &c : std::as_const(p.clips))
+            if (ids.contains(c.id))
+                picked.append(c);
+        if (picked.isEmpty())
+            return false;
+        double first = picked.first().start, last = picked.first().end();
+        QHash<QString, QString> newIds, links;
+        for (const Clip &c : std::as_const(picked)) {
+            first = std::min(first, c.start);
+            last = std::max(last, c.end());
+            newIds.insert(c.id, newId());
+        }
+        QSet<QString> added;
+        for (Clip c : std::as_const(picked)) {
+            c.id = newIds.value(c.id);
+            // References between copied clips follow the copies.
+            const auto remap = [&](QJsonObject &o, const char *key) {
+                const QString old = o.value(QLatin1String(key)).toString();
+                if (newIds.contains(old))
+                    o.insert(QLatin1String(key), newIds.value(old));
+            };
+            remap(c.raw, "matteClipID");
+            for (const char *layer : {"layer3D", "camera3D", "light3D"}) {
+                if (!c.raw.value(QLatin1String(layer)).isObject())
+                    continue;
+                QJsonObject o = c.raw.value(QLatin1String(layer)).toObject();
+                remap(o, "parentID");
+                c.raw.insert(QLatin1String(layer), o);
+            }
+            if (c.linkId) {
+                if (!links.contains(*c.linkId))
+                    links.insert(*c.linkId, newId());
+                c.linkId = links.value(*c.linkId);
+            }
+            c.start = c.start - first + last;
+            added.insert(c.id);
+            created.append(c.id);
+            p.clips.append(c);
+        }
+        resolveOverlaps(p, added);
+        return true;
+    });
+    return done ? created : QStringList();
+}
+
+bool EditSession::setClipProperty(const QString &clipId, ClipProperty property, const QVariant &value,
+                                  std::optional<double> atTime)
+{
+    if (atTime && !validTime(*atTime))
+        return false;
+    bool numberOk = false;
+    double number = value.toDouble(&numberOk);
+    const bool numeric = property != ClipProperty::Text && property != ClipProperty::Color;
+    if (numeric && (!numberOk || !std::isfinite(number)))
+        return false;
+
+    static const char *const names[] = {"Opacity", "Scale", "Position X", "Position Y", "Rotation",
+                                        "Fade In", "Fade Out", "Volume", "Speed",
+                                        "Text", "Color"};
+    return edit(QString::fromUtf8(names[static_cast<int>(property)]), property == ClipProperty::Speed,
+                [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        const bool visual = c.kind != kAudio && c.kind != QLatin1String("camera") && c.kind != QLatin1String("light");
+
+        switch (property) {
+        case ClipProperty::Opacity:
+            return visual && setVisual(c, property, std::clamp(number, 0.0, 1.0), atTime);
+        case ClipProperty::Scale:
+            return visual && setVisual(c, property, std::clamp(number, 0.05, 10.0), atTime);
+        case ClipProperty::X:
+        case ClipProperty::Y:
+            return visual && setVisual(c, property, std::clamp(number, -10.0, 10.0), atTime);
+        case ClipProperty::Rotation:
+            return visual && setVisual(c, property, std::clamp(number, -720.0, 720.0), atTime);
+        case ClipProperty::FadeIn:
+            c.fadeIn = number;
+            clampFades(c);
+            return true;
+        case ClipProperty::FadeOut:
+            c.fadeOut = std::clamp(number, 0.0, c.duration - c.fadeIn);
+            return true;
+        case ClipProperty::GainDB:
+            c.gainDB = std::clamp(number, -60.0, 12.0);
+            return true;
+        case ClipProperty::Speed: {
+            QSet<QString> ids = unlocked(p, linked(p, {c.id}));
+            const double speed = std::clamp(number, 0.05, 100.0);
+            if (!playsSource(c) || c.speed == speed)
+                return false;
+            retime(p, ids, speed);
+            return true;
+        }
+        case ClipProperty::Text: {
+            if (c.kind != QLatin1String("text"))
+                return false;
+            QJsonObject text = c.raw.contains("text") ? c.raw.value("text").toObject() : textJson({});
+            text.insert("string", value.toString());
+            c.raw.insert("text", text);
+            return true;
+        }
+        case ClipProperty::Color: {
+            const QVariantList list = value.toList();
+            if (c.kind != QLatin1String("solid") || c.precompId || list.size() != 4)
+                return false;
+            double v[4];
+            for (int k = 0; k < 4; ++k) {
+                bool ok = false;
+                v[k] = list.at(k).toDouble(&ok);
+                if (!ok || !std::isfinite(v[k]))
+                    return false;
+            }
+            c.raw.insert("color", colorJson({v[0], v[1], v[2], v[3]}));
+            return true;
+        }
+        }
+        return false;
+    });
+}
+
+QVariant EditSession::clipProperty(const QString &clipId, ClipProperty property, std::optional<double> atTime) const
+{
+    const Clip *c = findClip(project(), clipId);
+    if (!c)
+        return {};
+    switch (property) {
+    case ClipProperty::FadeIn: return c->fadeIn;
+    case ClipProperty::FadeOut: return c->fadeOut;
+    case ClipProperty::GainDB: return c->gainDB;
+    case ClipProperty::Speed: return c->speed;
+    case ClipProperty::Text: return c->text();
+    case ClipProperty::Color: {
+        const QJsonObject o = c->raw.value("color").toObject();
+        return QVariantList{o.value("r").toDouble(), o.value("g").toDouble(), o.value("b").toDouble(),
+                            o.value("a").toDouble()};
+    }
+    default: break;
+    }
+    const double local = atTime ? std::clamp(*atTime - c->start, 0.0, c->duration) : 0.0;
+    if (const auto v = keysValue(animKeys(*c, animName(property)), local))
+        return *v;
+    return staticValue(*c, property);
+}
+
+bool EditSession::isTransitionKind(const QString &kind)
+{
+    // The raw values of TransitionKind.swift.
+    static const QStringList kinds = QStringLiteral(
+        "dissolve dipToBlack wipe linearWipe blinds flash blur slide push drop color_push zoom cross_zoom "
+        "vertigo whip_pan spin page_peel curtain kaleidoscope heart mosaic star roll neon shatter wave_curtain "
+        "glitch iris burn pixel_dissolve pinwheel diamond blinds_h checker spiral clock stripes bricks aperture "
+        "box zigzag noise").split(QLatin1Char(' '));
+    return kinds.contains(kind);
+}
+
+const QStringList &EditSession::blendModes()
+{
+    static const QStringList modes{
+        "normal", "darken", "multiply", "colorBurn", "lighten", "screen", "colorDodge", "add",
+        "overlay", "softLight", "hardLight", "difference", "exclusion", "hue", "saturation", "color", "luminosity"
+    };
+    return modes;
+}
+
+bool EditSession::setBlendMode(const QString &clipId, const QString &mode)
+{
+    if (!blendModes().contains(mode))
+        return false;
+    return edit(QStringLiteral("Blend Mode"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || p.clips[i].kind == kAudio || isLocked(p, p.clips[i].trackId))
+            return false;
+        auto &raw = p.clips[i].raw;
+        if (raw.value("blend").toString("normal") == mode)
+            return false;
+        if (mode == "normal")
+            raw.remove("blend");
+        else
+            raw.insert("blend", mode);
+        return true;
+    });
+}
+
+bool EditSession::setTransition(const QString &clipId, const QString &kind, double duration)
+{
+    if (!isTransitionKind(kind) || !validTime(duration) || duration <= 0)
+        return false;
+    return edit(QStringLiteral("Transition"), true, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || p.clips[i].kind == kAudio || isLocked(p, p.clips[i].trackId))
+            return false;
+        Transition t = p.clips[i].transitionIn.value_or(Transition());
+        t.kind = kind;
+        t.duration = duration;
+        p.clips[i].transitionIn = t;
+        makeRoomForTransition(p, clipId);
+        return true;
+    });
+}
+
+bool EditSession::removeTransition(const QString &clipId)
+{
+    return edit(QStringLiteral("Remove Transition"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || !p.clips[i].transitionIn || isLocked(p, p.clips[i].trackId))
+            return false;
+        p.clips[i].transitionIn.reset();
+        return true;
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tracks and markers
+
+QString EditSession::addTrack(const QString &kind)
+{
+    if (kind != kVideo && kind != kAudio)
+        return {};
+    QString id;
+    const bool done = edit(QStringLiteral("Add Track"), false, [&](Project &p) {
+        id = addTrackTo(p, kind);
+        return true;
+    });
+    return done ? id : QString();
+}
+
+bool EditSession::removeTrack(const QString &trackId)
+{
+    commitGesture();
+    return edit(QStringLiteral("Delete Track"), false, [&](Project &p) {
+        const Track *t = findTrack(p, trackId);
+        if (!t || t->locked)
+            return false;
+        QList<Track> &list = t->kind == kAudio ? p.audioTracks : p.videoTracks;
+        if (list.size() <= 1)
+            return false;
+        list.removeAt(trackIndex(list, trackId));
+        for (Track &track : p.audioTracks)
+            if (track.duckUnder == trackId) track.duckUnder.reset();
+        p.clips.removeIf([&](const Clip &c) { return c.trackId == trackId; });
+        return true;
+    });
+}
+
+bool EditSession::setDucking(const QString &trackId, const QString &voiceId, double db)
+{
+    if (trackId == voiceId || !std::isfinite(db) || db < -60 || db > 0) return false;
+    return edit(QStringLiteral("Audio Ducking"), false, [&](Project &p) {
+        const qsizetype i = trackIndex(p.audioTracks, trackId);
+        if (i < 0 || p.audioTracks.at(i).locked || (!voiceId.isEmpty() && trackIndex(p.audioTracks, voiceId) < 0))
+            return false;
+        auto &track = p.audioTracks[i];
+        if (track.duckUnder.value_or(QString()) == voiceId && db == track.duckDB) return false;
+        if (voiceId.isEmpty()) track.duckUnder.reset();
+        else track.duckUnder = voiceId;
+        track.duckDB = db;
+        return true;
+    });
+}
+
+bool EditSession::setTrackFlag(const QString &trackId, TrackFlag which, bool on)
+{
+    static const char *const names[] = {"Ocultar pista", "Silenciar pista", "Solo", "Bloquear pista"};
+    return edit(QString::fromUtf8(names[static_cast<int>(which)]), false, [&](Project &p) {
+        for (QList<Track> *list : {&p.videoTracks, &p.audioTracks}) {
+            for (Track &t : *list) {
+                if (t.id != trackId)
+                    continue;
+                bool &value = which == TrackFlag::Hidden ? t.hidden
+                    : which == TrackFlag::Muted          ? t.muted
+                    : which == TrackFlag::Solo           ? t.solo
+                                                         : t.locked;
+                if (value == on)
+                    return false;
+                value = on;
+                return true;
+            }
+        }
+        return false;
+    });
+}
+
+QString EditSession::addMarker(double time, const QString &name, const QString &tint)
+{
+    static const QStringList tints = QStringLiteral("white yellow green blue purple red").split(QLatin1Char(' '));
+    if (!validTime(time) || !tints.contains(tint))
+        return {};
+    const double t = std::max(0.0, snapFrame(project(), time));
+    if (project().markers)
+        for (const Marker &m : std::as_const(*project().markers))
+            if (std::abs(m.time - t) < 0.5 / project().fps)
+                return m.id;
+    Marker marker;
+    marker.id = newId();
+    marker.time = t;
+    marker.tint = tint;
+    marker.name = !name.isEmpty()
+        ? name
+        : QStringLiteral("Marker %1").arg((project().markers ? project().markers->size() : 0) + 1);
+    const bool done = edit(QStringLiteral("Add Marker"), false, [&](Project &p) {
+        if (!p.markers)
+            p.markers = QList<Marker>();
+        p.markers->append(marker);
+        return true;
+    });
+    return done ? marker.id : QString();
+}
+
+bool EditSession::markRange(RangeAction action, double time)
+{
+    if (!std::isfinite(time) || time < 0 || time > activeComposition().duration())
+        return false;
+    return edit(QStringLiteral("Change In and Out"), false, [&](Project &p) {
+        const double at = snapFrame(p, time);
+        switch (action) {
+        case RangeAction::SetIn:
+            p.inPoint = at;
+            if (p.outPoint && *p.outPoint <= at)
+                p.outPoint.reset();
+            break;
+        case RangeAction::SetOut:
+            p.outPoint = at;
+            if (p.inPoint && *p.inPoint >= at)
+                p.inPoint.reset();
+            break;
+        case RangeAction::Clear:
+            p.inPoint.reset();
+            p.outPoint.reset();
+            break;
+        }
+        return true;
+    });
+}
+
+bool EditSession::removeMarker(const QString &markerId)
+{
+    return edit(QStringLiteral("Delete Marker"), false, [&](Project &p) {
+        if (!p.markers || !p.markers->removeIf([&](const Marker &m) { return m.id == markerId; }))
+            return false;
+        if (p.markers->isEmpty())
+            p.markers.reset();
+        return true;
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keyframe authoring (ClipAnimation.swift). Times are timeline seconds.
+
+bool EditSession::changeEffect(const QString &clipId,const QString &id,const QString &action,double value)
+{
+    return edit("Effects",false,[&](Project &p) {
+        const auto i=indexOfClip(p,clipId);
+        if (i<0 || isLocked(p,p.clips.at(i).trackId) || !std::isfinite(value)) return false;
+        auto &c=p.clips[i];
+        if (c.kind==kAudio || c.kind=="camera" || c.kind=="light") return false;
+        auto list=c.raw.value("fx").toArray();
+        if (action=="add") {
+            if (!fx::find(id)) return false;
+            list.append(QJsonObject{{"id",newId()},{"on",true},{"kind",id},{"values",QJsonObject{}}});
+        } else {
+            qsizetype slot=0;
+            while (slot<list.size() && list.at(slot).toObject().value("id").toString().toUpper()!=id) ++slot;
+            if (slot==list.size()) return false;
+            auto obj=list.at(slot).toObject();
+            if (action=="remove") {
+                list.removeAt(slot);
+                const auto tracks=c.raw.value("anim").toObject().value("tracks").toObject();
+                for (const auto &key:tracks.keys())
+                    if (key.startsWith("fx."+id+".")) setAnimKeys(c,key.toUtf8().constData(),{});
+            } else if (action=="up" || action=="down") {
+                const auto dest=slot+(action=="up"?-1:1);
+                if (dest<0 || dest>=list.size()) return false;
+                list.removeAt(slot);
+                list.insert(dest,obj);
+            } else {
+                if (action=="toggle") obj.insert("on",!obj.value("on").toBool(true));
+                else if (const auto *param=fx::parameter(obj,action)) {
+                    auto values=obj.value("values").toObject();
+                    values.insert(action,std::clamp(value,param->low,param->high));
+                    obj.insert("values",values);
+                } else return false;
+                if (list.at(slot)==obj) return false;
+                list.replace(slot,obj);
+            }
+        }
+        if (list.isEmpty()) c.raw.remove("fx");
+        else c.raw.insert("fx",list);
+        return true;
+    });
+}
+
+bool EditSession::setLook(const QString &clipId,const QString &name)
+{
+    return edit("Color look",false,[&](Project &p){
+        const auto i=indexOfClip(p,clipId);
+        if (i<0 || isLocked(p,p.clips.at(i).trackId)) return false;
+        auto &c=p.clips[i];
+        if (c.kind==kAudio || c.raw.value("grade").toObject().value("look").toString()==name) return false;
+        adjust::set(c.raw,"grade.off",0);
+        auto grade=c.raw.value("grade").toObject();
+        if (name.isEmpty()) grade.remove("look");
+        else grade.insert("look",name);
+        c.raw.insert("grade",grade);
+        return true;
+    });
+}
+
+bool EditSession::setAdjustment(const QString &clipId,const QString &path,double value)
+{
+    return edit(path, false, [&](Project &p) {
+        const auto i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p,p.clips.at(i).trackId)) return false;
+        auto &c = p.clips[i];
+        if (path == "fadeInCurve" || path == "fadeOutCurve") {
+            static const QStringList curves{"linear","easeIn","easeOut","smooth"};
+            if (!(value >= 0 && value < curves.size()) || value != int(value)) return false;
+            if (c.raw.value(path).toString("linear") == curves.at(int(value))) return false;
+            c.raw.insert(path,curves.at(int(value)));
+            return true;
+        }
+        return c.kind != kAudio && adjust::set(c.raw,path,value);
+    });
+}
+
+bool EditSession::isAnimatable(const QString &track)
+{
+    if (track.startsWith("stylize.") && track!="stylize.mirror" && track!="stylize.on")
+        return adjust::schema().value("stylize").contains(track.mid(8));
+    if (track.startsWith("fx.") && track.count('.')==2) return true;
+    if (adjust::tracks().contains(track)) return true;
+    static const QStringList tracks{QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("scale"),
+                                    QStringLiteral("rotation"), QStringLiteral("opacity")};
+    return tracks.contains(track);
+}
+
+QJsonArray EditSession::keyframes(const QString &clipId, const QString &track) const
+{
+    const Clip *c = findClip(project(), clipId);
+    return c ? animKeys(*c, track.toUtf8().constData()) : QJsonArray();
+}
+
+double EditSession::trackValue(const QString &clipId, const QString &track, double atTime) const
+{
+    const Clip *c = findClip(project(), clipId);
+    return c && isAnimatable(track) && validTime(atTime) ? shownValue(*c, track, atTime) : 0;
+}
+
+template <typename Body>
+bool EditSession::editKeys(const QString &name, const QString &clipId, const QString &track, Body body)
+{
+    if (!isAnimatable(track))
+        return false;
+    return edit(name, false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.kind == kAudio || c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+            return false;
+        if (track.startsWith("fx.") && !fx::tracks(c.raw).contains(track)) return false;
+        const QByteArray key = track.toUtf8();
+        QJsonArray keys = animKeys(c, key.constData());
+        if (!body(c, keys))
+            return false;
+        setAnimKeys(c, key.constData(), keys);
+        return true;
+    });
+}
+
+bool EditSession::setKeyframe(const QString &clipId, const QString &track, double atTime, double value)
+{
+    if (!validTime(atTime) || !std::isfinite(value))
+        return false;
+    return editKeys(QStringLiteral("Keyframe"), clipId, track, [&](Clip &c, QJsonArray &keys) {
+        const double local = std::clamp(atTime - c.start, 0.0, c.duration);
+        const qsizetype at = keyIndex(keys, local);
+        if (at >= 0) {
+            QJsonObject k = keys.at(at).toObject();
+            k.insert("v", value);
+            keys.replace(at, k);
+        } else {
+            insertKey(keys, keyframe(local, value));
+        }
+        return true;
+    });
+}
+
+bool EditSession::removeKeyframe(const QString &clipId, const QString &track, double atTime)
+{
+    if (!validTime(atTime))
+        return false;
+    return editKeys(QStringLiteral("Remove Keyframe"), clipId, track, [&](Clip &c, QJsonArray &keys) {
+        const qsizetype at = keyIndex(keys, std::clamp(atTime - c.start, 0.0, c.duration));
+        if (at < 0)
+            return false;
+        keys.removeAt(at);
+        return true;
+    });
+}
+
+bool EditSession::toggleKeyframe(const QString &clipId, const QString &track, double atTime)
+{
+    const Clip *c = findClip(project(), clipId);
+    if (!c || !validTime(atTime))
+        return false;
+    const double local = std::clamp(atTime - c->start, 0.0, c->duration);
+    if (keyIndex(animKeys(*c, track.toUtf8().constData()), local) >= 0)
+        return removeKeyframe(clipId, track, atTime);
+    return setKeyframe(clipId, track, atTime, shownValue(*c, track, atTime));
+}
+
+bool EditSession::moveKeyframe(const QString &clipId, const QString &track, double fromTime, double toTime)
+{
+    if (!validTime(fromTime) || !validTime(toTime))
+        return false;
+    return editKeys(QStringLiteral("Move Keyframe"), clipId, track, [&](Clip &c, QJsonArray &keys) {
+        const qsizetype at = keyIndex(keys, std::clamp(fromTime - c.start, 0.0, c.duration));
+        if (at < 0)
+            return false;
+        QJsonObject k = keys.at(at).toObject();
+        const double to = std::clamp(toTime - c.start, 0.0, c.duration);
+        if (std::abs(k.value("t").toDouble() - to) < 1e-9)
+            return false;
+        keys.removeAt(at);
+        const qsizetype under = keyIndex(keys, to);
+        if (under >= 0)
+            keys.removeAt(under);
+        k.insert("t", to);
+        insertKey(keys, k);
+        return true;
+    });
+}
+
+bool EditSession::setKeyframeEase(const QString &clipId, const QString &track, double atTime, const QString &ease)
+{
+    if (!validTime(atTime) || !easeNames().contains(ease))
+        return false;
+    return editKeys(QStringLiteral("Keyframe Easing"), clipId, track, [&](Clip &c, QJsonArray &keys) {
+        const qsizetype at = keyIndex(keys, std::clamp(atTime - c.start, 0.0, c.duration));
+        if (at < 0)
+            return false;
+        QJsonObject k = keys.at(at).toObject();
+        k.insert("ease", ease);
+        keys.replace(at, k);
+        return true;
+    });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Title style (TextStyle in Project.swift). Outline and shadow are always written complete.
+
+bool EditSession::setTitleStyle(const QString &clipId, const QVariantMap &patch)
+{
+    return edit(QStringLiteral("Text Style"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId) || p.clips[i].kind != QLatin1String("text"))
+            return false;
+        Clip &c = p.clips[i];
+        QJsonObject text = c.raw.contains("text") ? c.raw.value("text").toObject() : textJson(QStringLiteral("Text"));
+        bool changed = false;
+        for (auto it = patch.cbegin(); it != patch.cend(); ++it)
+            changed |= applyStyle(text, it.key(), it.value());
+        if (!changed)
+            return false;
+        c.raw.insert("text", text);
+        return true;
+    });
+}
+
+} // namespace moga

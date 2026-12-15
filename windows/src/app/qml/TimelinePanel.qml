@@ -1,0 +1,830 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import MogaVideoEdit
+
+Rectangle {
+    id: timeline
+    objectName: "timeline"
+    required property var controller
+
+    readonly property int headerWidth: 236
+    readonly property int rowHeight: 40
+    readonly property int toolbarY: 30
+    readonly property int rulerY: 64
+    readonly property int lanesY: 88
+    // "select" or "cut": clicking a clip with the cut tool splits it there.
+    property string tool: "select"
+    // Times of the keyframe being dragged, in seconds into its clip.
+    property var keyDrag: null
+    readonly property var limits: controller.composition
+    readonly property real duration: controller.composition.duration
+    readonly property real laneWidth: Math.max(1, width - headerWidth - 2)
+    // Until someone zooms or drags, the whole composition fits (at least ten seconds).
+    readonly property real fitPps: laneWidth / Math.max(10, duration * 1.08)
+    property real zoom: 0
+    readonly property real pps: zoom > 0 ? zoom : fitPps
+    readonly property real contentWidth: Math.max(laneWidth, (duration + Math.max(5, laneWidth / pps / 3)) * pps)
+    property real scrollX: 0
+    property real scrollY: 0
+    readonly property real maxScrollX: zoom > 0 ? Math.max(0, contentWidth - laneWidth) : 0
+    readonly property real maxScrollY: Math.max(0, controller.rows.length * rowHeight - lanes.height)
+    readonly property real tickStep: {
+        const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 36000]
+        for (const s of steps)
+            if (s * pps >= 80)
+                return s
+        return 36000
+    }
+    signal interacted
+    signal renameRequested(string compId, string name)
+
+    color: Theme.panel
+    border.color: Theme.line
+    radius: 4
+    clip: true
+
+    onMaxScrollXChanged: scrollX = Math.min(scrollX, maxScrollX)
+    onMaxScrollYChanged: scrollY = Math.min(scrollY, maxScrollY)
+
+    function fit() {
+        zoom = 0
+        scrollX = 0
+    }
+    // Keeps the time under `anchorX` where it is.
+    function zoomBy(factor, anchorX) {
+        const time = (anchorX + scrollX) / pps
+        zoom = Math.max(fitPps / 4, Math.min(600, pps * factor))
+        scrollX = Math.max(0, Math.min(Math.max(0, contentWidth - laneWidth), time * pps - anchorX))
+    }
+    function timeAt(sceneX, sceneY) {
+        return Math.max(0, (lanes.mapFromItem(null, sceneX, sceneY).x + scrollX) / pps)
+    }
+    function rowAt(y) {
+        return Math.floor((y + scrollY) / rowHeight)
+    }
+
+    Connections {
+        target: timeline.controller
+        function onPlayheadChanged() {
+            if (!timeline.controller.playing || timeline.maxScrollX <= 0)
+                return
+            const x = timeline.controller.playhead * timeline.pps - timeline.scrollX
+            if (x < 0 || x > timeline.laneWidth - 20)
+                timeline.scrollX = Math.max(0, Math.min(timeline.maxScrollX, timeline.controller.playhead * timeline.pps - 40))
+        }
+    }
+
+    // Composition tabs
+    ListView {
+        x: 1
+        y: 1
+        width: parent.width - 2
+        height: 28
+        orientation: ListView.Horizontal
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+        keyNavigationEnabled: false
+        model: timeline.controller.compositions
+
+        delegate: Rectangle {
+            id: tab
+            required property var modelData
+            readonly property bool current: modelData.id === timeline.controller.currentComposition
+            width: tabText.implicitWidth + 28
+            height: 28
+            color: current ? Theme.raised : Theme.panel
+            Text {
+                id: tabText
+                anchors.centerIn: parent
+                text: tab.modelData.name
+                textFormat: Text.PlainText
+                color: tab.current ? Theme.text : Theme.faint
+                font.pixelSize: 12
+                font.bold: tab.current
+            }
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: 2
+                visible: tab.current
+                color: Theme.accent
+            }
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                onClicked: mouse => {
+                    timeline.interacted()
+                    if (mouse.button === Qt.LeftButton)
+                        timeline.controller.openComposition(tab.modelData.id)
+                    else if (tab.modelData.id !== "")
+                        tabMenu.popup()
+                }
+                onDoubleClicked: if (tab.modelData.id !== "")
+                    timeline.renameRequested(tab.modelData.id, tab.modelData.name)
+            }
+            Menu {
+                id: tabMenu
+                MenuItem {
+                    text: "Rename…"
+                    onTriggered: timeline.renameRequested(tab.modelData.id, tab.modelData.name)
+                }
+                MenuItem {
+                    text: "Delete Composition"
+                    onTriggered: {
+                        const controller = timeline.controller, id = tab.modelData.id
+                        Qt.callLater(() => controller.deleteComposition(id))
+                    }
+                }
+            }
+        }
+    }
+
+    component ToolButton: MogaButton {
+        property bool active: false
+        property string tip
+        implicitHeight: 24
+        leftPadding: 7
+        rightPadding: 7
+        opacity: enabled ? 1 : 0.4
+        ToolTip.visible: hovered && tip !== ""
+        ToolTip.text: tip
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: parent.width - 8
+            height: 2
+            visible: parent.active
+            color: Theme.accent
+        }
+    }
+
+    // Toolbar
+    Row {
+        x: 8
+        y: timeline.toolbarY + 4
+        spacing: 4
+        ToolButton {
+            text: "Select"
+            tip: "Selection tool"
+            active: timeline.tool === "select"
+            onClicked: timeline.tool = "select"
+        }
+        ToolButton {
+            text: "Cut"
+            tip: "Cut tool"
+            active: timeline.tool === "cut"
+            onClicked: timeline.tool = "cut"
+        }
+        Item { width: 8; height: 1 }
+        ToolButton {
+            text: "Split"
+            tip: "Split at Playhead"
+            onClicked: timeline.controller.splitAtPlayhead()
+        }
+        ToolButton {
+            text: "Pre-comp"
+            enabled: timeline.controller.selection.length > 0
+            onClicked: timeline.controller.precomposeSelection()
+        }
+        ToolButton {
+            text: "Delete"
+            enabled: timeline.controller.selection.length > 0
+            onClicked: timeline.controller.deleteSelection(false)
+        }
+        Item { width: 8; height: 1 }
+        ToolButton {
+            text: "T  Text"
+            onClicked: timeline.controller.addTitle()
+        }
+        ToolButton {
+            text: "■  Solid"
+            onClicked: timeline.controller.addSolid()
+        }
+        Row {
+            visible: viewTools.x > 600
+            spacing: 4
+            ToolButton {
+                text: "I"
+                tip: "Set In (I)"
+                active: timeline.limits.hasIn
+                onClicked: timeline.controller.setRangePoint(true)
+            }
+            ToolButton {
+                text: "O"
+                tip: "Set Out (O)"
+                active: timeline.limits.hasOut
+                onClicked: timeline.controller.setRangePoint(false)
+            }
+            ToolButton {
+                text: "?"
+                tip: "Clear In and Out (Shift+X)"
+                enabled: timeline.limits.hasIn || timeline.limits.hasOut
+                onClicked: timeline.controller.clearRange()
+            }
+        }
+    }
+
+    Row {
+        anchors.right: parent.right
+        id: viewTools
+        anchors.rightMargin: 8
+        y: timeline.toolbarY + 4
+        spacing: 4
+        ToolButton {
+            text: "+ V"
+            tip: "Add Video Track"
+            onClicked: timeline.controller.addTrack("video")
+        }
+        ToolButton {
+            text: "+ A"
+            tip: "Add Audio Track"
+            onClicked: timeline.controller.addTrack("audio")
+        }
+        ToolButton {
+            text: "Snap"
+            active: timeline.controller.snapping
+            onClicked: timeline.controller.snapping = !timeline.controller.snapping
+        }
+        ToolButton {
+            text: "−"
+            tip: "Zoom Out"
+            onClicked: timeline.zoomBy(0.8, timeline.laneWidth / 2)
+        }
+        ToolButton {
+            text: "+"
+            tip: "Zoom In"
+            onClicked: timeline.zoomBy(1.25, timeline.laneWidth / 2)
+        }
+        ToolButton {
+            text: "Fit"
+            tip: "Zoom to Fit"
+            onClicked: timeline.fit()
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            leftPadding: 6
+            text: timeline.controller.playheadTimecode
+            color: Theme.accent
+            font.pixelSize: 13
+            font.family: Theme.mono
+        }
+    }
+
+    // Time ruler
+    Rectangle {
+        x: 1
+        y: timeline.rulerY
+        width: parent.width - 2
+        height: 24
+        color: Theme.raised
+
+        Repeater {
+            model: [{ x: 10, label: "LAYER" }, { x: 46, label: "SW" }, { x: 128, label: "SOURCE NAME" }]
+            delegate: Text {
+                required property var modelData
+                x: modelData.x
+                anchors.verticalCenter: parent.verticalCenter
+                text: modelData.label
+                color: Theme.faint
+                font.pixelSize: 9
+                font.bold: true
+                font.family: Theme.mono
+            }
+        }
+        Item {
+            id: ruler
+            objectName: "ruler"
+            x: timeline.headerWidth
+            width: timeline.laneWidth
+            height: parent.height
+            clip: true
+
+            Rectangle {
+                visible: timeline.limits.hasIn || timeline.limits.hasOut
+                x: timeline.limits.rangeStart * timeline.pps - timeline.scrollX
+                width: Math.max(1, (timeline.limits.rangeEnd - timeline.limits.rangeStart) * timeline.pps)
+                height: parent.height
+                color: Qt.alpha(Theme.accent, 0.12)
+                Rectangle { width: parent.width; height: 2; color: Theme.accent }
+                Rectangle { visible: timeline.limits.hasIn; width: 2; height: parent.height; color: Theme.accent }
+                Rectangle {
+                    visible: timeline.limits.hasOut
+                    anchors.right: parent.right
+                    width: 2
+                    height: parent.height
+                    color: Theme.accent
+                }
+            }
+            Repeater {
+                model: Math.ceil(timeline.laneWidth / timeline.pps / timeline.tickStep) + 2
+                delegate: Item {
+                    required property int index
+                    readonly property real time: (Math.floor(timeline.scrollX / timeline.pps / timeline.tickStep) + index)
+                                                 * timeline.tickStep
+                    x: time * timeline.pps - timeline.scrollX
+                    Rectangle {
+                        width: 1
+                        y: 16
+                        height: 8
+                        color: Theme.faint
+                    }
+                    Text {
+                        x: 3
+                        y: 4
+                        text: timeline.controller.timecode(parent.time)
+                        color: Theme.faint
+                        font.pixelSize: 9
+                        font.family: Theme.mono
+                    }
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                function markerAt(x) {
+                    for (const m of timeline.controller.markers)
+                        if (Math.abs(m.time * timeline.pps - timeline.scrollX - x) <= 6)
+                            return m.id
+                    return ""
+                }
+                onPressed: mouse => {
+                    timeline.interacted()
+                    if (mouse.button === Qt.RightButton) {
+                        const id = markerAt(mouse.x)
+                        if (id !== "")
+                            timeline.controller.removeMarker(id)
+                        return
+                    }
+                    timeline.controller.playhead = (mouse.x + timeline.scrollX) / timeline.pps
+                }
+                onPositionChanged: mouse => {
+                    if (pressedButtons & Qt.LeftButton)
+                        timeline.controller.playhead = (mouse.x + timeline.scrollX) / timeline.pps
+                }
+            }
+            Repeater {
+                model: timeline.controller.markers
+                delegate: Rectangle {
+                    required property var modelData
+                    x: modelData.time * timeline.pps - timeline.scrollX - 4
+                    y: 15
+                    width: 8
+                    height: 8
+                    rotation: 45
+                    color: "#f5c542"
+                }
+            }
+        }
+    }
+
+    // Track headers
+    Item {
+        x: 1
+        y: timeline.lanesY
+        width: timeline.headerWidth
+        height: lanes.height
+        clip: true
+
+        Repeater {
+            model: timeline.controller.rows
+            delegate: Rectangle {
+                id: head
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onTapped: {
+                        laneMenu.trackId = head.modelData.id
+                        laneMenu.popup()
+                    }
+                }
+                required property var modelData
+                required property int index
+                y: index * timeline.rowHeight - timeline.scrollY
+                width: parent.width
+                height: timeline.rowHeight
+                color: index % 2 ? Theme.lane : Theme.panel
+
+                Text {
+                    x: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: head.modelData.label + (head.modelData.duckUnder ? " ↓" : "")
+                    color: Theme.text
+                    font.pixelSize: 12
+                    font.bold: true
+                }
+                Text {
+                    x: 127
+                    width: parent.width - x - 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    // The selected clip of the track, or else its first one.
+                    text: {
+                        const clips = head.modelData.clips
+                        const picked = clips.find(c => timeline.controller.selection.indexOf(c.id) >= 0)
+                        return picked ? picked.name : clips.length ? clips[0].name : ""
+                    }
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: Theme.dim
+                    font.pixelSize: 10
+                }
+                Row {
+                    x: 44
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    Repeater {
+                        model: head.modelData.kind === "video"
+                               ? [{ flag: "hidden", label: "V", tip: "Hide Track" }, { flag: "locked", label: "L", tip: "Lock Track" }]
+                               : [{ flag: "muted", label: "M", tip: "Mute Track" }, { flag: "solo", label: "S", tip: "Solo Track" },
+                                  { flag: "locked", label: "L", tip: "Lock Track" }]
+                        delegate: Rectangle {
+                            id: toggle
+                            required property var modelData
+                            readonly property bool on: head.modelData[modelData.flag]
+                            width: 22
+                            height: 20
+                            radius: 3
+                            color: on ? Theme.accent : Theme.raised
+                            border.color: Theme.border
+                            Text {
+                                anchors.centerIn: parent
+                                text: toggle.modelData.label
+                                color: toggle.on ? Theme.bg : Theme.dim
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
+                            ToolTip.visible: hover.hovered
+                            ToolTip.text: modelData.tip
+                            HoverHandler { id: hover }
+                            MouseArea {
+                                anchors.fill: parent
+                                // Deferred: toggling rebuilds this very row.
+                                onClicked: {
+                                    const controller = timeline.controller
+                                    const id = head.modelData.id, flag = toggle.modelData.flag
+                                    Qt.callLater(() => controller.toggleTrackFlag(id, flag))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        id: lanes
+        objectName: "lanes"
+        x: timeline.headerWidth + 1
+        y: timeline.lanesY
+        width: timeline.laneWidth
+        height: parent.height - y - 12
+        clip: true
+
+        Repeater {
+            model: timeline.controller.rows
+            delegate: Rectangle {
+                id: lane
+                required property var modelData
+                required property int index
+                y: index * timeline.rowHeight - timeline.scrollY
+                width: lanes.width
+                height: timeline.rowHeight
+                color: index % 2 ? Theme.lane : Theme.panel
+                opacity: modelData.hidden || modelData.muted ? 0.45 : 1
+
+                Repeater {
+                    model: lane.modelData.clips
+                    delegate: Rectangle {
+                        id: block
+                        required property var modelData
+                        readonly property bool picked: timeline.controller.selection.indexOf(modelData.id) >= 0
+                        x: modelData.start * timeline.pps - timeline.scrollX
+                        y: 3
+                        width: Math.max(2, modelData.duration * timeline.pps - 1)
+                        height: timeline.rowHeight - 6
+                        visible: x + width > 0 && x < lanes.width
+                        radius: 3
+                        clip: true
+                        color: modelData.kind === "audio" ? Theme.clipAudio
+                             : modelData.kind === "title" ? Theme.clipTitle : Theme.clipVideo
+                        border.width: picked ? 2 : 1
+                        border.color: picked ? Theme.accent : Theme.border
+
+                        Rectangle {
+                            width: Math.min(block.width, block.modelData.transition * timeline.pps)
+                            height: parent.height
+                            visible: width > 0
+                            color: "#66a3e635"
+                        }
+                        Text {
+                            x: Math.max(6, -block.x + 6)
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.max(0, block.width - x - 6)
+                            text: block.modelData.name
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: Theme.text
+                            font.pixelSize: 11
+                        }
+                        Repeater {
+                            model: block.modelData.keys
+                            delegate: Rectangle {
+                                required property real modelData
+                                readonly property bool dragged: timeline.keyDrag !== null && timeline.keyDrag.id === block.modelData.id
+                                                                && timeline.keyDrag.from === modelData
+                                x: (dragged ? timeline.keyDrag.to : modelData) * timeline.pps - 3.5
+                                y: block.height - 9
+                                width: 7
+                                height: 7
+                                rotation: 45
+                                color: dragged ? Theme.accent : Theme.text
+                                border.color: Theme.bg
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: timeline.controller.playhead * timeline.pps - timeline.scrollX
+            width: 1
+            height: parent.height
+            color: Theme.accent
+        }
+
+        MouseArea {
+            id: pointer
+            anchors.fill: parent
+            hoverEnabled: true
+            preventStealing: true
+            property var press: null
+            property string hoverMode: ""
+            cursorShape: timeline.tool === "cut" ? Qt.CrossCursor
+                       : (press && press.dragging ? press.mode : hoverMode) === "move" ? Qt.SizeAllCursor
+                       : (press && press.dragging ? press.mode : hoverMode) === "key" ? Qt.PointingHandCursor
+                       : (press && press.dragging ? press.mode : hoverMode) !== "" ? Qt.SizeHorCursor : Qt.ArrowCursor
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+
+            function hit(mx, my) {
+                const row = timeline.rowAt(my)
+                const rows = timeline.controller.rows
+                if (row < 0 || row >= rows.length)
+                    return null
+                for (const clip of rows[row].clips) {
+                    const left = clip.start * timeline.pps - timeline.scrollX
+                    const right = left + clip.duration * timeline.pps
+                    // Diamonds sit on the lower edge and may stick out of the clip by half their width.
+                    if (my + timeline.scrollY - row * timeline.rowHeight > timeline.rowHeight - 14) {
+                        for (const key of clip.keys)
+                            if (Math.abs(left + key * timeline.pps - mx) <= 5)
+                                return { clip: clip, mode: "key", row: row, key: key }
+                    }
+                    if (mx < left || mx >= right)
+                        continue
+                    const edge = Math.min(7, (right - left) / 4)
+                    const mode = mx - left < edge ? "trimStart" : right - mx <= edge ? "trimEnd" : "move"
+                    return { clip: clip, mode: mode, row: row }
+                }
+                return null
+            }
+            function finish() {
+                if (press && press.mode === "key") {
+                    const drag = timeline.keyDrag
+                    timeline.keyDrag = null
+                    if (drag && drag.to !== drag.from)
+                        timeline.controller.moveClipKeys(drag.id, drag.from, drag.to)
+                } else if (press && press.dragging) {
+                    timeline.controller.endDrag()
+                }
+                press = null
+            }
+
+            onPressed: mouse => {
+                timeline.interacted()
+                const found = hit(mouse.x, mouse.y)
+                const time = (mouse.x + timeline.scrollX) / timeline.pps
+                if (mouse.button === Qt.RightButton) {
+                    press = null
+                    if (found) {
+                        if (timeline.controller.selection.indexOf(found.clip.id) < 0)
+                            timeline.controller.select(found.clip.id, false)
+                        clipMenu.popup()
+                    } else {
+                        const rows = timeline.controller.rows
+                        const row = timeline.rowAt(mouse.y)
+                        laneMenu.trackId = row >= 0 && row < rows.length ? rows[row].id : ""
+                        laneMenu.popup()
+                    }
+                    return
+                }
+                if (found && timeline.tool === "cut") {
+                    press = null
+                    timeline.controller.splitClipAt(found.clip.id, time)
+                    return
+                }
+                if (!found) {
+                    timeline.controller.clearSelection()
+                    timeline.controller.playhead = time
+                    press = { scrub: true }
+                    return
+                }
+                if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) {
+                    timeline.controller.select(found.clip.id, true)
+                    press = null
+                    return
+                }
+                if (timeline.controller.selection.indexOf(found.clip.id) < 0)
+                    timeline.controller.select(found.clip.id, false)
+                if (found.mode === "key") {
+                    timeline.controller.playhead = found.clip.start + found.key
+                    timeline.keyDrag = { id: found.clip.id, from: found.key, to: found.key }
+                    press = { scrub: false, id: found.clip.id, mode: "key", row: found.row, x: mouse.x,
+                              y: mouse.y, key: found.key, length: found.clip.duration, dragging: false }
+                    return
+                }
+                press = { scrub: false, id: found.clip.id, mode: found.mode, row: found.row,
+                          x: mouse.x, contentX: mouse.x + timeline.scrollX, y: mouse.y, dragging: false }
+            }
+            onPositionChanged: mouse => {
+                if (!pressed) {
+                    const found = hit(mouse.x, mouse.y)
+                    hoverMode = found ? found.mode : ""
+                    return
+                }
+                if (!press)
+                    return
+                if (press.scrub) {
+                    timeline.controller.playhead = (mouse.x + timeline.scrollX) / timeline.pps
+                    return
+                }
+                if (press.mode === "key") {
+                    if (Math.abs(mouse.x - press.x) < 3 && timeline.keyDrag.to === press.key)
+                        return
+                    const fps = timeline.controller.composition.fps
+                    const to = Math.round((press.key + (mouse.x - press.x) / timeline.pps) * fps) / fps
+                    timeline.keyDrag = { id: press.id, from: press.key, to: Math.max(0, Math.min(press.length, to)) }
+                    return
+                }
+                let next = press
+                if (!next.dragging) {
+                    if (Math.abs(mouse.x - next.x) < 4 && Math.abs(mouse.y - next.y) < 4)
+                        return
+                    timeline.zoom = timeline.pps // the scale must not move under the drag
+                    timeline.controller.beginDrag(next.mode, next.id)
+                    next = Object.assign({}, next, { dragging: true })
+                    press = next
+                }
+                timeline.controller.drag((mouse.x + timeline.scrollX - next.contentX) / timeline.pps,
+                                         timeline.rowAt(mouse.y) - next.row, 8 / timeline.pps)
+            }
+            onReleased: {
+                // A plain click on one clip of a larger selection narrows it to that clip.
+                if (press && !press.scrub && !press.dragging && press.mode !== "key")
+                    timeline.controller.select(press.id, false)
+                finish()
+            }
+            onCanceled: finish()
+            onDoubleClicked: mouse => {
+                const found = hit(mouse.x, mouse.y)
+                if (found && found.clip.precompId !== "") {
+                    press = null
+                    timeline.controller.openComposition(found.clip.precompId)
+                }
+            }
+            onWheel: wheel => {
+                if (wheel.modifiers & Qt.ControlModifier) {
+                    timeline.zoomBy(Math.pow(1.0015, wheel.angleDelta.y), wheel.x)
+                    return
+                }
+                const sideways = wheel.angleDelta.x !== 0 ? wheel.angleDelta.x
+                               : (wheel.modifiers & Qt.ShiftModifier) || timeline.maxScrollY <= 0 ? wheel.angleDelta.y : 0
+                if (sideways !== 0)
+                    timeline.scrollX = Math.max(0, Math.min(timeline.maxScrollX, timeline.scrollX - sideways))
+                else
+                    timeline.scrollY = Math.max(0, Math.min(timeline.maxScrollY, timeline.scrollY - wheel.angleDelta.y / 2))
+            }
+        }
+
+        DropArea {
+            anchors.fill: parent
+            keys: ["moga/asset"]
+            onDropped: drop => {
+                const rows = timeline.controller.rows
+                const row = timeline.rowAt(drop.y)
+                timeline.controller.addAssetToTimeline(drop.source.assetId, (drop.x + timeline.scrollX) / timeline.pps,
+                                                       row >= 0 && row < rows.length ? rows[row].id : "")
+                drop.accept()
+            }
+        }
+    }
+
+    Menu {
+        id: clipMenu
+        MenuItem {
+            text: "Split at Playhead"
+            onTriggered: timeline.controller.splitAtPlayhead()
+        }
+        MenuItem {
+            text: "Duplicate"
+            onTriggered: timeline.controller.duplicateSelection()
+        }
+        MenuItem {
+            text: "Pre-compose Selected…"
+            onTriggered: timeline.controller.precomposeSelection()
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: "Add Dissolve"
+            onTriggered: timeline.controller.setTransitionKind("dissolve")
+        }
+        MenuItem {
+            text: "Remove Transition"
+            onTriggered: timeline.controller.setTransitionKind("")
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: "Delete"
+            onTriggered: timeline.controller.deleteSelection(false)
+        }
+        MenuItem {
+            text: "Ripple Delete"
+            onTriggered: timeline.controller.deleteSelection(true)
+        }
+    }
+
+    Menu {
+        id: laneMenu
+        readonly property var audioTracks: timeline.controller.rows.filter(t => t.kind === "audio")
+        readonly property var audio: audioTracks.find(t => t.id === trackId)
+        Menu {
+            id: duckMenu
+            title: "Duck Under"
+            enabled: !!laneMenu.audio && !laneMenu.audio.locked
+            function choose(voice, db) {
+                if (laneMenu.audio) timeline.controller.setDucking(laneMenu.trackId, voice, db)
+            }
+            MenuItem {
+                text: "None"
+                checkable: true
+                checked: !laneMenu.audio?.duckUnder
+                onTriggered: duckMenu.choose("", laneMenu.audio.duckDB)
+            }
+            Instantiator {
+                model: laneMenu.audioTracks.filter(t => t.id !== laneMenu.trackId)
+                delegate: MenuItem {
+                    required property var modelData
+                    text: modelData.label
+                    checkable: true
+                    checked: laneMenu.audio?.duckUnder === modelData.id
+                    onTriggered: {
+                        const id = modelData.id, db = laneMenu.audio.duckDB
+                        const target = laneMenu.trackId
+                        Qt.callLater(() => timeline.controller.setDucking(target, id, db))
+                    }
+                }
+                onObjectAdded: (index, object) => duckMenu.insertItem(1 + index, object)
+                onObjectRemoved: (index, object) => duckMenu.removeItem(object)
+            }
+            MenuSeparator {}
+            component Amount: MenuItem {
+                required property int db
+                text: "Down " + db + " dB"
+                checkable: true
+                checked: laneMenu.audio?.duckDB === -db
+                onTriggered: duckMenu.choose(laneMenu.audio.duckUnder, -db)
+            }
+            Amount { db: 6 }
+            Amount { db: 12 }
+            Amount { db: 18 }
+            Amount { db: 24 }
+        }
+        property string trackId
+        MenuItem {
+            text: "Add Video Track"
+            onTriggered: timeline.controller.addTrack("video")
+        }
+        MenuItem {
+            text: "Add Audio Track"
+            onTriggered: timeline.controller.addTrack("audio")
+        }
+        MenuSeparator {}
+        MenuItem {
+            text: "Delete Track"
+            enabled: laneMenu.trackId !== ""
+            onTriggered: timeline.controller.removeTrack(laneMenu.trackId)
+        }
+    }
+
+    ScrollBar {
+        x: timeline.headerWidth + 1
+        anchors.bottom: parent.bottom
+        width: timeline.laneWidth
+        height: 10
+        orientation: Qt.Horizontal
+        policy: ScrollBar.AlwaysOn
+        visible: timeline.maxScrollX > 0
+        size: timeline.laneWidth / timeline.contentWidth
+        position: timeline.scrollX / timeline.contentWidth
+        onPositionChanged: if (pressed) timeline.scrollX = position * timeline.contentWidth
+    }
+}
