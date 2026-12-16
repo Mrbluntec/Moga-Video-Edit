@@ -1,0 +1,3 @@
+// Windows resource script: gives moga_video_edit.exe its Explorer / taskbar / Alt-Tab icon.
+// MogaVideoEdit.ico is built from the macOS AppIcon set (MogaVideoEdit/Assets.xcassets/AppIcon.appiconset/icon_512x512@2x.png).
+IDI_APPICON ICON "MogaVideoEdit.ico"

@@ -10,6 +10,7 @@
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
@@ -76,6 +77,7 @@ int main(int argc, char *argv[])
     QGuiApplication::setApplicationName(QStringLiteral("Moga Video Edit"));
     QGuiApplication::setOrganizationName(QStringLiteral("MogaGod"));
     QGuiApplication::setApplicationVersion(QStringLiteral("0.2.0"));
+    QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/MogaVideoEdit-256.png")));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     QCommandLineParser parser;
@@ -93,7 +95,10 @@ int main(int argc, char *argv[])
     const QCommandLineOption themeOption(QStringLiteral("theme"),
                                          QStringLiteral("Draw with <name> (auto, moga, dark, grey, amber, light) for this run, e.g. with --screenshot."),
                                          QStringLiteral("name"));
-    parser.addOptions({screenshot, selftest, noMcp, themeOption});
+    const QCommandLineOption sizeOption(QStringLiteral("size"),
+                                        QStringLiteral("Window size <WxH> in logical pixels, e.g. 1480x890 with --screenshot (the offscreen screen is only 800x600)."),
+                                        QStringLiteral("WxH"));
+    parser.addOptions({screenshot, selftest, noMcp, themeOption, sizeOption});
     parser.process(app);
 
     const QStringList files = parser.positionalArguments();
@@ -173,6 +178,11 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    if (parser.isSet(sizeOption)) {
+        const QStringList wh = parser.value(sizeOption).split(QLatin1Char('x'));
+        if (wh.size() == 2 && wh[0].toInt() > 0 && wh[1].toInt() > 0)
+            window->resize(wh[0].toInt(), wh[1].toInt());
+    }
     if (testing) {
         const QString out = QDir::current().absoluteFilePath(parser.value(selftest));
         const QString media = QDir::current().absoluteFilePath(files.first());

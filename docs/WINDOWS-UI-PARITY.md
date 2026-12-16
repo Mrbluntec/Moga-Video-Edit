@@ -88,3 +88,22 @@ Fuentes: `MogaVideoEdit/MCP/MCPCatalog.swift` (efectos `FXLibrary.all`, formatos
 - No se ejecutó ninguna de las dos apps ni se compararon píxeles: todas las medidas salen del código fuente. Las alturas de componentes de Mac que viven en vistas no leídas (`PresetCard`, `LiveTimecodeField`, `SettingsView`, `InspectorView`, `ExportSheet` formatos) figuran como no verificado.
 - `rg` no funcionaba en el entorno; las búsquedas se hicieron con `Select-String` y lectura directa. Puede haber coincidencias fuera de los archivos citados.
 - No se tocó `MogaVideoEdit/` ni ningún archivo bajo `windows/`.
+
+## Segunda pasada: parecido visual con la captura real de la Mac (por inspección de imagen)
+
+Capturas en `C:\Users\migue\moga-ui-compare\` (`windows-before-1480x890.png`, `after-1920x1030.png`, `after-clips-1920x1030.png`; render con `moga_video_edit --screenshot <png> --size 1920x1030 <proyecto>`, opción `--size` nueva en `main.cpp`).
+
+Cambiado (QML):
+- Paleta: `Theme.primary` (lila `#B794F4` en Moga; en los otros temas sigue el acento) para botones primarios, pestaña activa, interruptor y herramienta activa. El lima queda solo para Export, chips activos (Snap/Skim), playhead y MB.
+- Barra superior única: botón Home con icono, menús File..Help, pestañas de proyecto sin caja (la caja solo con más de una pestaña), selector de workspace («Editing», abre los cinco presets reales) y Export. Sin fila de menú aparte.
+- Dock izquierdo/centro/derecho: pestañas con icono; las no seleccionadas se reducen al icono cuando no caben (con tooltip). Cabecera MEDIA con iconos (lista/miniaturas, texto, sólido, importar). Estado vacío con icono lila y botón lila «Import media».
+- Viewer: estado vacío con icono, texto y botón lila; botón de play blanco redondo, timecode grande en blanco; la fila de transporte pasa a modo estrecho por debajo de 1000 px (antes se solapaba con los botones de la derecha).
+- Inspector sin selección: «Sequence» con secciones FRAME, FRAME RATE (solo lectura), CAMERA y LIGHT (botones teal/ámbar que añaden cámara 50 mm / luz puntual reales), MOTION BLUR (interruptor real del master del secuencia).
+- Timeline: herramienta activa como baldosa lila; chips activos (Snap/Skim) como píldora lima; timecode en blanco.
+
+Sigue distinto / pendiente (no se dibuja porque no funciona):
+- Magic (atenuado en la Mac), Strip, Sticky, Audio chips; icono de candado en la pestaña de composición; filas «+ Video»/«+ Audio» y columnas con ojo/candado (aquí hay botones V/L/M/S).
+- FRAME (preset 1920x1080 y campos W x H) y FRAME RATE editables, CAMERA/LIGHT «On», DYNAMIC RANGE SDR: no hay API en el controlador para cambiarlos; se muestran los valores en solo lectura.
+- Barra de título nativa de Windows y menús en texto (no hay semáforo de ventana); el texto de estado sigue en la barra.
+- Márgenes seguros apagados por defecto (en la Mac la preferencia también parte de apagada; la captura de referencia los tenía activados).
+- Regla del timeline en 00:00:00:00 en lugar de 0:02; la altura del timeline (preset 430) es mayor que la de la captura Mac.

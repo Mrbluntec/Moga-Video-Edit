@@ -238,15 +238,15 @@ Rectangle {
             visible: tool.glyph !== ""
             anchors.centerIn: parent
             name: tool.glyph
-            tint: tool.active ? Theme.accent : Theme.text
+            tint: tool.active ? Theme.primary : Theme.text
         }
+        // An active tool is a lilac tile; an active chip (Snap, Skim, ...) is the lime pill of the Mac.
         Rectangle {
-            anchors.bottom: parent.bottom
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: parent.width - 8
-            height: 2
-            visible: parent.active
-            color: Theme.accent
+            anchors.fill: parent
+            radius: 6
+            visible: tool.active
+            color: tool.glyph !== "" ? Theme.primarySoft : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
+            border.color: tool.glyph !== "" ? Theme.primary : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.7)
         }
     }
 
@@ -404,7 +404,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             leftPadding: 6
             text: timeline.controller.playheadTimecode
-            color: Theme.accent
+            color: Theme.text
             font.pixelSize: 13
             font.family: Theme.mono
         }

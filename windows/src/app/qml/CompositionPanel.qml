@@ -188,6 +188,25 @@ PanelFrame {
                 anchors.centerIn: parent
                 visible: panel.comp.duration <= 0
                 spacing: 8
+                Canvas {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 44
+                    height: 36
+                    onPaint: {
+                        const g = getContext("2d")
+                        g.reset()
+                        g.strokeStyle = Theme.primary
+                        g.fillStyle = Theme.primary
+                        g.lineWidth = 2
+                        g.strokeRect(5, 2, 34, 32)
+                        for (let i = 0; i < 4; ++i) {
+                            g.fillRect(8, 6 + i * 7, 3, 3)
+                            g.fillRect(33, 6 + i * 7, 3, 3)
+                        }
+                        g.fillRect(15, 14, 14, 1.5)
+                        g.fillRect(15, 20, 14, 1.5)
+                    }
+                }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: "Start with your media"
@@ -197,12 +216,17 @@ PanelFrame {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    text: "Drag media to the timeline"
+                    width: 260
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: "Import video, audio, images, or 3D models to begin editing."
                     color: Theme.faint
                     font.pixelSize: 12
                 }
                 MogaButton {
                     anchors.horizontalCenter: parent.horizontalCenter
+                    primary: true
+                    implicitHeight: 30
                     text: "Import media"
                     onClicked: panel.importRequested()
                 }
@@ -212,7 +236,7 @@ PanelFrame {
         Rectangle {
             id: transport
             // Narrow docks put the buttons above the timecode and the options.
-            readonly property bool wide: width >= 660
+            readonly property bool wide: width >= 1000
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -236,8 +260,9 @@ PanelFrame {
                         id: timecode
                         visible: !typing.visible
                         text: panel.controller.playheadTimecode
-                        color: Theme.accent
-                        font.pixelSize: transport.wide ? 20 : 13
+                        color: Theme.text
+                        font.weight: Font.Medium
+                        font.pixelSize: transport.wide ? 24 : 13
                         font.family: Theme.mono
                         TapHandler {
                             onTapped: {
@@ -307,12 +332,12 @@ PanelFrame {
                             width: 18
                             height: 18
                             name: panel.controller.playing ? "pause" : "play"
-                            tint: Theme.accentText
+                            tint: Theme.bg
                         }
                     }
                     background: Rectangle {
                         radius: 23
-                        color: play.down ? Qt.darker(Theme.accent, 1.2) : Theme.accent
+                        color: play.down ? Qt.darker(Theme.text, 1.25) : Theme.text
                         border.width: 5
                         border.color: play.hovered ? Theme.control : Theme.button
                     }

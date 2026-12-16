@@ -217,7 +217,6 @@ PanelFrame {
         Text {
             x: 10
             anchors.verticalCenter: parent.verticalCenter
-            visible: parent.width >= 340
             text: "MEDIA"
             color: Theme.faint
             font.pixelSize: 10
@@ -229,28 +228,16 @@ PanelFrame {
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             spacing: 4
-            MogaButton {
-                visible: panel.width >= 300
-                text: "Grid"
-                checkable: true
-                checked: panel.grid
-                onClicked: panel.grid = true
-            }
-            MogaButton {
-                visible: panel.width >= 300
-                text: "List"
-                checkable: true
-                checked: !panel.grid
-                onClicked: panel.grid = false
-            }
-            MogaButton { text: "Text"; onClicked: panel.controller.addTitle() }
-            MogaButton { text: "Solid"; onClicked: panel.controller.addSolid() }
-            MogaButton { text: "Import"; onClicked: panel.importRequested() }
+            IconButton { glyph: panel.grid ? "list" : "grid"; tip: panel.grid ? "View as List" : "View as Thumbnails"; onClicked: panel.grid = !panel.grid }
+            IconButton { glyph: "textT"; tip: "Add Text"; onClicked: panel.controller.addTitle() }
+            IconButton { glyph: "solid"; tip: "Add Solid"; onClicked: panel.controller.addSolid() }
+            IconButton { glyph: "import"; tip: "Import Media (Ctrl+I)"; onClicked: panel.importRequested() }
         }
     }
 
     TextField {
         id: search
+        visible: panel.controller.media.length > 0
         x: 8
         y: header.height
         width: parent.width - 16
@@ -421,6 +408,13 @@ PanelFrame {
         width: parent.width - 32
         spacing: 8
         visible: panel.controller.media.length === 0
+        TransportIcon {
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: "media"
+            tint: Theme.primary
+            width: 40
+            height: 40
+        }
         Text {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
@@ -433,13 +427,15 @@ PanelFrame {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            text: "Bring in video, audio, or images to start editing."
+            text: "Bring in video, audio, images, or 3D models to start editing."
             color: Theme.faint
             font.pixelSize: 11
         }
         MogaButton {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "Import Media…"
+            primary: true
+            implicitHeight: 28
+            text: "Import media"
             onClicked: panel.importRequested()
         }
         Text {

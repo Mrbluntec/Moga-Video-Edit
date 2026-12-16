@@ -10,8 +10,10 @@ Item {
     signal closeOthersRequested()
     implicitHeight: 28
     ListView {
-        anchors.fill: parent
-        anchors.rightMargin: 30
+        id: list
+        x: 0
+        height: parent.height
+        width: Math.max(0, Math.min(contentWidth, strip.width - 30))
         orientation: ListView.Horizontal
         clip: true
         spacing: 2
@@ -22,10 +24,10 @@ Item {
             required property int index
             required property string modelData
             readonly property bool unsaved: strip.controller.tabDirty[index] === true
-            width: Math.min(176, Math.max(100, label.implicitWidth + 44 + (unsaved ? 12 : 0)))
+            width: Math.min(176, Math.max(64, label.implicitWidth + 44 + (unsaved ? 12 : 0)))
             height: strip.height
             radius: 4
-            color: ListView.isCurrentItem ? Theme.raised : mouse.containsMouse ? Theme.hover : Theme.panel
+            color: ListView.isCurrentItem && strip.controller.tabs.length > 1 ? Theme.raised : mouse.containsMouse ? Theme.hover : "transparent"
             Rectangle {
                 id: dot
                 objectName: "tabDot_" + tab.index
@@ -65,6 +67,7 @@ Item {
                 anchors.right: parent.right
                 width: 26
                 height: parent.height
+                visible: mouse.containsMouse || tab.ListView.isCurrentItem
                 text: "×"
                 Accessible.name: "Close project"
                 focusPolicy: Qt.NoFocus
@@ -85,7 +88,7 @@ Item {
         }
     }
     ToolButton {
-        anchors.right: parent.right
+        x: list.width + 2
         width: 28
         height: parent.height
         text: "+"

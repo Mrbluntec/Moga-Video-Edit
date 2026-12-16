@@ -49,9 +49,10 @@ PanelFrame {
         width: parent ? parent.width : 0
         Item {
             width: parent.width
-            height: 26
+            height: 30
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 3
                 text: (section.open ? "▾  " : "▸  ") + section.title.toUpperCase()
                 color: Theme.dim
                 font.pixelSize: 10
@@ -77,6 +78,27 @@ PanelFrame {
             visible: section.open
             spacing: 2
             bottomPadding: 4
+        }
+    }
+
+    component AddLayerButton: Button {
+        id: add
+        property color tone: Theme.primary
+        width: parent ? parent.width : 0
+        height: 30
+        focusPolicy: Qt.NoFocus
+        contentItem: Text {
+            text: add.text
+            color: add.tone
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 7
+            color: Qt.rgba(add.tone.r, add.tone.g, add.tone.b, add.down ? 0.26 : add.hovered ? 0.2 : 0.12)
+            border.color: Qt.rgba(add.tone.r, add.tone.g, add.tone.b, 0.6)
         }
     }
 
@@ -254,31 +276,117 @@ PanelFrame {
             width: parent.width - 8
 
             Column {
+                id: sequence
                 width: parent.width
                 visible: !panel.has
-                spacing: 4
-                Text {
-                    text: "Sequence"
-                    color: Theme.text
-                    font.pixelSize: 13
-                    font.bold: true
-                }
-                Repeater {
-                    model: [
-                        "Composition: " + panel.comp.name,
-                        "Frame: " + panel.comp.width + " × " + panel.comp.height,
-                        "Frame rate: " + Number(panel.comp.fps.toFixed(3)) + " fps",
-                        "Duration: " + panel.controller.timecode(panel.comp.duration)
-                    ]
-                    delegate: Text {
-                        required property string modelData
-                        width: parent.width
-                        text: modelData
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        color: Theme.dim
-                        font.pixelSize: 11
+                spacing: 2
+                readonly property var shutter: panel.comp.motionBlur ?? {}
+                Row {
+                    spacing: 8
+                    bottomPadding: 6
+                    TransportIcon { name: "inspector"; tint: Theme.dim; anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        text: "Sequence"
+                        color: Theme.text
+                        font.pixelSize: 14
+                        font.bold: true
                     }
+                }
+                Section {
+                    title: "Frame"
+                    // Read-only: the size follows the first clip (or the project's preset); the Mac's editable fields are pending.
+                    Rectangle {
+                        width: parent.width
+                        height: 30
+                        radius: 7
+                        color: Theme.field
+                        border.color: Theme.stroke
+                        Text {
+                            x: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: panel.comp.width + " × " + panel.comp.height
+                            font.pixelSize: 12
+                            color: Theme.text
+                        }
+                    }
+                }
+                Section {
+                    title: "Frame Rate"
+                    Rectangle {
+                        width: parent.width
+                        height: 30
+                        radius: 7
+                        color: Theme.field
+                        border.color: Theme.stroke
+                        Text {
+                            x: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Number(panel.comp.fps.toFixed(3)) + " fps"
+                            font.pixelSize: 12
+                            color: Theme.text
+                        }
+                    }
+                }
+                Section {
+                    title: "Camera"
+                    AddLayerButton {
+                        objectName: "addCameraLayer"
+                        text: "Add Animatable Camera Layer"
+                        tone: "#2DD4BF"
+                        onClicked: panel.controller.addCamera3D(50)
+                    }
+                }
+                Section {
+                    title: "Light"
+                    AddLayerButton {
+                        objectName: "addLightLayer"
+                        text: "Add Animatable Light Layer"
+                        tone: "#F2C14E"
+                        onClicked: panel.controller.addLight3D("point")
+                    }
+                }
+                Section {
+                    title: "Motion Blur"
+                    Item {
+                        width: parent.width
+                        height: 30
+                        Text {
+                            x: 2
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Enable"
+                            color: Theme.text
+                            font.pixelSize: 12
+                        }
+                        Rectangle {
+                            id: blurSwitch
+                            objectName: "toggle_sequenceBlur"
+                            readonly property bool on: sequence.shutter.enabled ?? true
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 34
+                            height: 18
+                            radius: 9
+                            color: on ? Theme.primary : Theme.control
+                            Rectangle {
+                                x: blurSwitch.on ? parent.width - width - 2 : 2
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14
+                                height: 14
+                                radius: 7
+                                color: Theme.text
+                            }
+                            TapHandler { onTapped: panel.controller.setSequenceMotionBlur("enabled", !blurSwitch.on) }
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width
+                    topPadding: 6
+                    wrapMode: Text.WordWrap
+                    text: "Duration: " + panel.controller.timecode(panel.comp.duration) + "  ·  " + panel.comp.name
+                    textFormat: Text.PlainText
+                    color: Theme.faint
+                    font.pixelSize: 10
                 }
             }
 

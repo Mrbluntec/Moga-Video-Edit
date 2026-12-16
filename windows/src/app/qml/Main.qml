@@ -546,12 +546,37 @@ ApplicationWindow {
         }
     }
 
-    menuBar: MenuBar {
+    // Title bar: the project tab, what just happened, and Export.
+    header: Rectangle {
         visible: !window.viewerOnly && !window.showHome
+        implicitHeight: 40
+        color: Theme.panel
+        Rectangle {
+            id: homeFrame
+            x: 8
+            anchors.verticalCenter: parent.verticalCenter
+            width: 30
+            height: 28
+            radius: 7
+            color: homeArea.containsMouse ? Theme.buttonHover : Theme.raised
+            border.color: Theme.hairline
+            TransportIcon { anchors.centerIn: parent; name: "home"; tint: Theme.text }
+            MouseArea { id: homeArea; anchors.fill: parent; hoverEnabled: true; onClicked: window.goHome() }
+            ToolTip.visible: homeArea.containsMouse && window.active
+            ToolTip.delay: 600
+            ToolTip.text: "Home"
+            Accessible.name: "Home"
+            Accessible.role: Accessible.Button
+        }
+    MenuBar {
+        id: appMenu
+        anchors.left: homeFrame.right
+        anchors.leftMargin: 6
+        anchors.verticalCenter: parent.verticalCenter
         delegate: BarMenuItem {}
         background: Rectangle {
             implicitHeight: 26
-            color: Theme.bg
+            color: "transparent"
         }
 
         MogaMenu {
@@ -798,26 +823,14 @@ ApplicationWindow {
         }
     }
 
-    // Title bar: the project tab, what just happened, and Export.
-    header: Rectangle {
-        visible: !window.viewerOnly && !window.showHome
-        implicitHeight: 36
-        color: Theme.panel
-        MogaButton {
-            id: homeButton
-            x: 8
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Home"
-            onClicked: window.goHome()
-        }
         ProjectTabs {
             id: projectTab
             enabled: !window.controller.exporting
-            anchors.left: homeButton.right
-            anchors.leftMargin: 8
+            anchors.left: appMenu.right
+            anchors.leftMargin: 10
             anchors.verticalCenter: parent.verticalCenter
-            width: parent.width * 0.43
-            height: 30
+            width: Math.min(parent.width * 0.34, 560)
+            height: 28
             onNewRequested: window.newProject(1920,1080,30)
             onCloseRequested: window.guarded(() => window.controller.closeTab())
             onCloseOthersRequested: window.closeOthers()
@@ -841,6 +854,28 @@ ApplicationWindow {
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
+            MogaButton {
+                id: workspaceButton
+                objectName: "workspaceButton"
+                anchors.verticalCenter: undefined
+                text: "  " + (workspace.workspaces.find(w => w.key === workspace.current)?.name ?? "Editing")
+                onClicked: workspaceMenu.popup(0, height + 4)
+                TransportIcon { x: 8; anchors.verticalCenter: parent.verticalCenter; name: "layout"; tint: Theme.dim }
+                leftPadding: 24
+                MogaMenu {
+                    id: workspaceMenu
+                    Repeater {
+                        model: workspace.workspaces
+                        delegate: MogaMenuItem {
+                            required property var modelData
+                            text: modelData.name.replace("&", "&&")
+                            checkable: true
+                            checked: workspace.current === modelData.key
+                            onTriggered: workspace.applyPreset(modelData.key)
+                        }
+                    }
+                }
+            }
             MogaButton {
                 visible: window.controller.exporting
                 text: "Exporting " + Math.round(window.controller.exportProgress * 100) + "%"

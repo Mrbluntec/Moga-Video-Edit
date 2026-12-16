@@ -115,6 +115,84 @@ Canvas {
             path([5.8, 10.2, 11.2, 2.8])
             path([10.2, 10.2, 4.8, 2.8])
             break
+        case "media": // film frame
+            g.strokeRect(2.5, 2.5, 11, 11)
+            g.fillRect(2.5, 5.5, 11, 0.01)
+            path([5.5, 2.5, 5.5, 13.5])
+            path([10.5, 2.5, 10.5, 13.5])
+            path([2.5, 6, 5.5, 6]); path([2.5, 10, 5.5, 10]); path([10.5, 6, 13.5, 6]); path([10.5, 10, 13.5, 10])
+            break
+        case "fx": // sparkle
+            g.beginPath()
+            g.moveTo(8, 1.5); g.lineTo(9.4, 6.6); g.lineTo(14.5, 8); g.lineTo(9.4, 9.4)
+            g.lineTo(8, 14.5); g.lineTo(6.6, 9.4); g.lineTo(1.5, 8); g.lineTo(6.6, 6.6)
+            g.closePath()
+            g.stroke()
+            break
+        case "aa": // type
+            path([2, 12.5, 5.5, 3.5, 9, 12.5])
+            path([3.3, 9.5, 7.7, 9.5])
+            g.beginPath(); g.arc(11.6, 10.4, 2, 0, Math.PI * 2); g.stroke()
+            path([13.6, 8.4, 13.6, 12.5])
+            break
+        case "palette":
+            g.beginPath(); g.arc(8, 8, 5.6, 0, Math.PI * 2); g.stroke()
+            for (const d of [[5.2, 6.2], [8, 4.6], [10.8, 6.2]]) { g.beginPath(); g.arc(d[0], d[1], 0.9, 0, Math.PI * 2); g.fill() }
+            g.beginPath(); g.arc(9.4, 10.6, 1.6, 0, Math.PI * 2); g.stroke()
+            break
+        case "program": // monitor
+            g.strokeRect(2, 3, 12, 8)
+            path([6, 13.5, 10, 13.5])
+            break
+        case "source": // play in frame
+            g.strokeRect(2.5, 3.5, 11, 9)
+            g.beginPath(); g.moveTo(6.8, 6); g.lineTo(10.4, 8); g.lineTo(6.8, 10); g.closePath(); g.fill()
+            break
+        case "inspector": // sliders
+            path([2.5, 5, 13.5, 5]); path([2.5, 11, 13.5, 11])
+            g.fillRect(5, 3.2, 2.4, 3.6); g.fillRect(9.5, 9.2, 2.4, 3.6)
+            break
+        case "info":
+            g.beginPath(); g.arc(8, 8, 5.6, 0, Math.PI * 2); g.stroke()
+            path([8, 7.2, 8, 11]); g.fillRect(7.3, 4.6, 1.4, 1.4)
+            break
+        case "home":
+            g.beginPath(); g.moveTo(2.5, 8); g.lineTo(8, 3); g.lineTo(13.5, 8); g.stroke()
+            g.beginPath(); g.moveTo(4, 7.2); g.lineTo(4, 13); g.lineTo(12, 13); g.lineTo(12, 7.2); g.stroke()
+            break
+        case "plus":
+            path([8, 3.5, 8, 12.5]); path([3.5, 8, 12.5, 8])
+            break
+        case "list":
+            path([6, 4.5, 13.5, 4.5]); path([6, 8, 13.5, 8]); path([6, 11.5, 13.5, 11.5])
+            g.fillRect(2.5, 3.8, 1.6, 1.6); g.fillRect(2.5, 7.2, 1.6, 1.6); g.fillRect(2.5, 10.7, 1.6, 1.6)
+            break
+        case "grid":
+            g.strokeRect(2.5, 2.5, 4.5, 4.5); g.strokeRect(9, 2.5, 4.5, 4.5)
+            g.strokeRect(2.5, 9, 4.5, 4.5); g.strokeRect(9, 9, 4.5, 4.5)
+            break
+        case "textT":
+            path([3.5, 4, 12.5, 4]); path([8, 4, 8, 12.5])
+            break
+        case "solid":
+            g.fillRect(3, 3, 10, 10)
+            break
+        case "import": // tray with an arrow
+            path([8, 2.5, 8, 9.5]); path([5, 6.8, 8, 9.8, 11, 6.8])
+            path([2.8, 9.5, 2.8, 13, 13.2, 13, 13.2, 9.5])
+            break
+        case "layout":
+            g.strokeRect(2.5, 3, 11, 10)
+            path([2.5, 6, 13.5, 6]); path([6.5, 6, 6.5, 13])
+            break
+        case "lock":
+            g.strokeRect(3.5, 7.5, 9, 6)
+            g.beginPath(); g.arc(8, 7, 2.6, Math.PI, 0); g.stroke()
+            break
+        case "eye":
+            g.beginPath(); g.moveTo(1.8, 8); g.quadraticCurveTo(8, 1.5, 14.2, 8); g.quadraticCurveTo(8, 14.5, 1.8, 8); g.stroke()
+            g.beginPath(); g.arc(8, 8, 1.9, 0, Math.PI * 2); g.fill()
+            break
         case "fullScreen":
             path([3, 6.5, 3, 3, 6.5, 3])
             path([9.5, 3, 13, 3, 13, 6.5])

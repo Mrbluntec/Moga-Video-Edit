@@ -14,7 +14,7 @@ Button {
         TransportIcon {
             id: picture
             anchors.centerIn: parent
-            tint: button.checked ? Theme.accent : Theme.text
+            tint: button.checked ? Theme.primary : Theme.text
             opacity: button.enabled ? 1 : 0.35
         }
     }

@@ -95,5 +95,9 @@ QtObject {
     readonly property color tabSelected: resolved === "moga" ? Qt.rgba(0.655, 0.545, 0.980, 0.18) : Qt.rgba(ink.r, ink.g, ink.b, 0.16)
     readonly property color tabLine: resolved === "moga" ? "#B794F4" : accent
 
+    // Primary buttons and selected states: the Mac's lilac in the Moga theme; lime / orange stay for Export and active chips.
+    readonly property color primary: resolved === "moga" ? "#B794F4" : accent
+    readonly property color primaryText: resolved === "moga" ? "#1A1030" : p.onText
+    readonly property color primarySoft: Qt.rgba(primary.r, primary.g, primary.b, 0.16)
     readonly property string mono: Qt.platform.os === "windows" ? "Consolas" : "Menlo"
 }

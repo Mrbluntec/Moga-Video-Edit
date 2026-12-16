@@ -15,6 +15,7 @@ AppPublisher=Moga
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=..\resources\MogaVideoEdit.ico
 UninstallDisplayName={#AppName}
 LicenseFile=..\LICENSE
 InfoBeforeFile=..\THIRD-PARTY-NOTICES.txt

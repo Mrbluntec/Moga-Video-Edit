@@ -79,7 +79,9 @@ if(MOGA_BUILD_APP)
     target_link_libraries(moga_video_edit PRIVATE
         moga_media Qt6::Gui Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network)
     set_target_properties(moga_video_edit PROPERTIES WIN32_EXECUTABLE TRUE)
+    qt_add_resources(moga_video_edit app_icon PREFIX /icons BASE resources FILES resources/MogaVideoEdit-256.png)
     if(WIN32)
+        target_sources(moga_video_edit PRIVATE resources/MogaVideoEdit.rc) # embeds the .ico in the exe (same art as the Mac icon)
         target_link_libraries(moga_video_edit PRIVATE user32) # MessageBoxW for startup failures (the GUI build has no console)
     endif()
 

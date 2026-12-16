@@ -39,6 +39,17 @@ Rectangle {
 
     color: Theme.panel
 
+    readonly property var glyphs: ({media: "media", effects: "fx", textShape: "aa", color: "palette", program: "program",
+                                    source: "source", inspector: "inspector", info: "info"})
+    function fullWidth(key) { return 60 + 7 * (titles[key] ?? key).length }
+    // When the labels do not all fit, the tabs that are not selected shrink to their icon (as on the Mac).
+    readonly property bool crowded: {
+        let sum = 0
+        for (const k of panels)
+            sum += fullWidth(k) + 2
+        return sum > width - (side === "center" ? 100 : 40)
+    }
+
     // The "Info" panel: what is open and what is selected.
     component Card: Rectangle {
         id: card
@@ -129,7 +140,8 @@ Rectangle {
                                                    || dock.sideBySide && (modelData === "program" || modelData === "source")
                     objectName: "tab_" + modelData
                     // Tabs share the bar when they would not fit at their own size.
-                    width: Math.min(heading.implicitWidth + 36,
+                    readonly property bool compact: dock.crowded && !active
+                    width: compact ? 30 : Math.min(dock.fullWidth(modelData),
                                     (bar.width - (dualButton.visible ? 90 : 40)) / Math.max(1, dock.panels.length))
                     height: 26
                     radius: 6
@@ -151,10 +163,21 @@ Rectangle {
                             }
                         }
                     }
+                    TransportIcon {
+                        id: tabIcon
+                        x: tab.compact ? 7 : 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: dock.glyphs[tab.modelData] ?? "media"
+                        tint: tab.active ? Theme.text : Theme.dim
+                    }
+                    ToolTip.visible: tab.compact && hover.hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: dock.titles[tab.modelData] ?? tab.modelData
                     Text {
                         id: heading
-                        x: 10
-                        width: Math.max(0, tab.width - 28)
+                        visible: !tab.compact
+                        x: 30
+                        width: Math.max(0, tab.width - 52)
                         anchors.verticalCenter: parent.verticalCenter
                         text: dock.titles[tab.modelData] ?? tab.modelData
                         elide: Text.ElideRight
@@ -168,7 +191,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 14
                         horizontalAlignment: Text.AlignHCenter
-                        visible: tab.active || hover.hovered
+                        visible: !tab.compact && (tab.active || hover.hovered)
                         text: "×"
                         color: closeHover.hovered ? Theme.text : Theme.faint
                         font.pixelSize: 13
