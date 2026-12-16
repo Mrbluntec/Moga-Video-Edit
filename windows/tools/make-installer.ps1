@@ -1,6 +1,6 @@
 param(
     [string]$Iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-    [string]$Version = "0.1.0"
+    [string]$Version = "0.2.0"
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
