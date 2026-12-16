@@ -1,3 +1,4 @@
+#include "analyze.h"
 #include "projectcontroller.h"
 #include "trackrun.h"
 #include "lottieexport.h"
@@ -269,7 +270,7 @@ bool ProjectController::saveFile(const QString &path)
     QString error;
     for (int i = 0; i < m_tabs.size(); ++i) {
         const auto &other = m_tabs.at(i).session.filePath();
-        if (i != m_active && !other.isEmpty() && QFileInfo(other) == QFileInfo(path)) {
+        if (i != m_active && !other.isEmpty() && sameFile(other, path)) {
             setStatus(QStringLiteral("That project is open in another tab."), true);
             return false;
         }
@@ -1035,6 +1036,90 @@ void ProjectController::importUrls(const QList<QUrl> &urls)
 }
 
 void ProjectController::removeAsset(const QString &assetId) { removeAssets({assetId}); }
+
+bool ProjectController::setAssetNote(const QString &assetId, const QJsonObject &note)
+{
+    const MediaAsset *found = asset(assetId);
+    if (!found)
+        return false;
+    MediaAsset changed = *found;
+    changed.raw.insert(QStringLiteral("mogaNote"), note);
+    const bool done = m_session.updateAsset(changed);
+    refresh();
+    return done;
+}
+
+int ProjectController::cutSilences()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    QString trackId;
+    bool locked = false;
+    for (const Track &t : std::as_const(m_view.videoTracks)) {
+        if (std::any_of(m_view.clips.cbegin(), m_view.clips.cend(),
+                        [&](const Clip &c) { return c.trackId == t.id && c.kind == QLatin1String("video"); })) {
+            trackId = t.id;
+            locked = t.locked;
+            break;
+        }
+    }
+    if (trackId.isEmpty() || locked) {
+        setStatus(locked ? QStringLiteral("The main video track is locked, so nothing was changed.")
+                         : QStringLiteral("There are no video shots on the timeline."), false);
+        return 0;
+    }
+    QList<Clip> shots, picked;
+    for (const Clip &c : std::as_const(m_view.clips)) {
+        if (c.trackId != trackId || c.kind != QLatin1String("video"))
+            continue;
+        shots << c;
+        if (m_selection.contains(c.id))
+            picked << c;
+    }
+    if (!picked.isEmpty())
+        shots = picked;
+
+    QList<QPair<double, double>> cuts; // timeline seconds
+    int heard = 0, cutShots = 0;
+    QHash<QString, std::optional<QList<analyze::Span>>> listened; // each file is decoded once
+    for (const Clip &c : std::as_const(shots)) {
+        const MediaAsset *a = c.assetId ? asset(*c.assetId) : nullptr;
+        if (!a || a->isOffline() || !a->hasAudio || std::abs(c.speed - 1) > 1e-3 || c.raw.value("reversed").toBool()
+            || c.raw.contains("ramp"))
+            continue;
+        const double from = c.sourceStart, to = c.sourceStart + c.duration;
+        // The whole file's background level sets the threshold, not just this shot's part.
+        if (!listened.contains(a->id))
+            listened.insert(a->id, analyze::soundSpans(a->resolvedPath, 0, a->duration));
+        const auto &talk = listened[a->id];
+        if (!talk)
+            continue;
+        ++heard;
+        const QList<analyze::Span> pauses = analyze::pausesToCut(*talk, from, to);
+        cutShots += !pauses.isEmpty();
+        for (const analyze::Span &p : pauses)
+            cuts << qMakePair(c.start + (p.start - from), c.start + (p.end - from));
+    }
+    if (cuts.isEmpty()) {
+        setStatus(heard ? QStringLiteral("No silences long enough to cut.")
+                        : QStringLiteral("No shot at normal speed with sound to listen to."), false);
+        return 0;
+    }
+    // The picture track and the tracks its shots' own sound is on are cut and moved together.
+    QStringList links, tracks{trackId};
+    for (const Clip &c : std::as_const(m_view.clips))
+        if (c.trackId == trackId && c.linkId)
+            links << *c.linkId;
+    for (const Clip &c : std::as_const(m_view.clips))
+        if (c.linkId && links.contains(*c.linkId) && !tracks.contains(c.trackId))
+            tracks << c.trackId;
+    double seconds = 0;
+    const int count = m_session.cutRanges(tracks, cuts, &seconds);
+    refresh();
+    setStatus(count ? QStringLiteral("Cut %1 silences (%2 seconds) from %3 shots.").arg(count).arg(seconds, 0, 'f', 1).arg(cutShots)
+                    : QStringLiteral("No silences long enough to cut."), false);
+    return count;
+}
 
 void ProjectController::removeAssets(const QStringList &assetIds)
 {

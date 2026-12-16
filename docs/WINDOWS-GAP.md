@@ -57,7 +57,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | E. Effects panel pro | Drag&drop a clip/timeline, miniaturas generadas, vista galeria, grupo Adjust | M | `ToolPanel.qml` + `thumbnailprovider.h` |
 | F. Audio | medidores, Audio Scrubbing (mixer ya existe), true peak, Voice Isolation (necesita modelo, decidir libreria) | L | `media/mixer.cpp`, `loudness.cpp` |
 | G. Captions | Transcripcion (whisper.cpp u otro), caption track, estilos, quemado en render, corregir palabras | L | `media/captions.*` solo exporta SRT; ver `docs/WINDOWS-MAGIC.md` |
-| H. Medios y Magic | carpetas enlazadas, analisis (`analyze_media`), notas, `look_at_media`, `download_media`, AgentConnect + Magic Local | L | `mcptools.cpp` unsupported() |
+| H. Medios y Magic | carpetas enlazadas, AgentConnect + Magic Local (analisis, notas, `look_at_media`, `download_media` y cortar silencios: **HECHO batch H**) | L | `media/analyze.*`, `mcp/mcpmedia.cpp` |
 | I. Export | menu de codec, Shape/reframe, Background, HDR, FCPXML; MP3/HEVC/AV1/DNxHR/EXR dependen del build de FFmpeg | M-L | `ExportSheet.qml`, `exporter.*` |
 | J. GPU | QRhi/shaders para FX, transiciones, 3D; RAM preview | L | fase 4 pendiente |
 | K. 3D modelos | render de .obj/.glb/.usdz, extrusion, primitivas, DoF, sombras | L | `layer3d.h`, `renderer.cpp` |
@@ -293,10 +293,10 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Media | Make Proxies / usar proxies | HAS | `media/proxy.cpp`, `makeProxies` | - | - |
 | Media | Match Sequence to Clip | HAS | `matchSequenceTo` | - | - |
 | Media | Carpetas enlazadas (link/sync/relink/reload/remove folder, arbol) | MISSING | `mcpedit.cpp:228,241,785` | M | M |
-| Media | Analisis (beats, mejores momentos, caras), SceneTags, busqueda | MISSING | `mcptools.cpp:20-25` | L | M |
-| Media | Notas por medio | MISSING | `mcptools.cpp:23` | S | L |
-| Media | Frame grid (`look_at_media`/ContactSheet) | MISSING | `mcptools.cpp:22` | S | L |
-| Media | Descarga de medios (`download_media`) | MISSING | `mcptools.cpp:19` | M | L |
+| Media | Analisis (beats, mejores momentos, caras), SceneTags, busqueda | PARTIAL (batch H): `analyze_media` mide momentos y beats; sin caras, estetica, SceneTags ni busqueda | `media/analyze.cpp` | L | M |
+| Media | Notas por medio | HAS (batch H): `note_media` + `notes` en `list_media`, guardadas en el proyecto (Mac: en disco por archivo; Mac descarta la clave al regrabar) | `mcp/mcpmedia.cpp` | - | - |
+| Media | Frame grid (`look_at_media`/ContactSheet) | HAS (batch H) | `media/analyze.cpp` | - | - |
+| Media | Descarga de medios (`download_media`) | HAS (batch H): solo https, 200 MB, solo audio, Sources.txt; rechaza hosts locales literales (no resuelve DNS) | `mcp/mcpdownload.cpp` | - | - |
 | Media | Medios prometidos (Photos, Mail) -> copia en "From Photos" | n/a Windows | - | - | - |
 | Media | 3D models (.obj .glb .gltf .usdz .dae .stl): importar | PARTIAL: aceptados como asset, no se dibujan | `core/editsession.cpp:1587,1674`, `renderer.cpp:1238` | L | M |
 | Media | Extrusion 3D de shapes/logos (Silhouette) | MISSING | sin hits | L | M |
@@ -351,10 +351,11 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 |---|---|---|---|---|---|
 | Magic | Boton Magic + popover (Claude / ChatGPT / Antigravity / Local) | MISSING | sin hits "magic" en qml | L | H |
 | Magic | Magic Local (AutoPlanner, LocalBrain, LocalImprover...) | MISSING | `mcptools.cpp:26-27` | L | M |
+| Magic | Local: cortar pausas | PARTIAL (batch H): Clip > Cut Silences, por energia de audio (no oye palabras: musica cuenta como sonido), un solo undo | `media/analyze.cpp`, `app/projectcontroller.cpp` | - | - |
 | Magic | Borrador MCP (`MCPDraft`), un solo undo por run | MISSING | sin hits | L | M |
 | Magic | Menciones @playhead, @selected, @in-out, @clip, @marker, @folder | MISSING | sin hits | M | M |
 | Magic | Magic Show (cursores), Thinking, Presence, History | MISSING | sin hits | M | L |
-| Magic | `auto_edit`, `analyze_media`, `color_match` | MISSING (calculo local, no IA: se podria portar) | `mcptools.cpp:20,26,31` | L | M |
+| Magic | `auto_edit`, `color_match` | MISSING (calculo local, no IA: se podria portar) | `mcptools.cpp` unsupported() | L | M |
 
 ### 17. Settings
 
@@ -406,8 +407,8 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
 | MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
-| MCP | 104 tools listadas: 86 reales, 18 "not supported on Windows yet" | PARTIAL | `mcp/mcptools.cpp:18-37` | - | - |
-| MCP | Unsupported (18): download_media, analyze_media, get_transcript, look_at_media, note_media, search_media, set_captions, auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor, list_shortcuts, set_shortcut | MISSING | idem | M-L | M |
+| MCP | 104 tools listadas: 90 reales, 14 "not supported on Windows yet" (batch H) | PARTIAL | `mcp/mcptools.cpp` | - | - |
+| MCP | Unsupported (14): get_transcript, search_media, set_captions, auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor, list_shortcuts, set_shortcut | MISSING | idem | M-L | M |
 | MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, formats/codecs, reframe, HDR | PARTIAL | `mcpedit.cpp:124,228,241,785,1296,1383,1442,1477,1617,1626,1642` | M | M |
 | MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
 | MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |

@@ -164,6 +164,10 @@ public:
 
     // --- Media and clips ---
     Q_INVOKABLE void importUrls(const QList<QUrl> &urls);
+    bool setAssetNote(const QString &assetId, const QJsonObject &note); // note_media; saved in the project
+    // Clip > Cut Silences: takes the quiet stretches out of the main video track's shots (the selected ones,
+    // else all), with their linked sound, as one undo step. Returns how many were cut.
+    Q_INVOKABLE int cutSilences();
     Q_INVOKABLE void removeAsset(const QString &assetId);
     Q_INVOKABLE void removeAssets(const QStringList &assetIds); // one undo step
     Q_INVOKABLE int clipsUsing(const QStringList &assetIds) const; // in every composition

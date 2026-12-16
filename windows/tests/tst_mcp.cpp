@@ -1,5 +1,7 @@
 // The MCP server: the catalogue of the Mac app, the HTTP transport on loopback, the validation of
 // arguments, and a real edit session driven through the tools.
+#include "analyze.h"
+#include "mcpdownload.h"
 #include "mcpserver.h"
 #include "projectcontroller.h"
 
@@ -12,6 +14,9 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSet>
+#include <QPainter>
+#include <QStandardPaths>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -20,6 +25,42 @@ using namespace moga::mcp;
 
 namespace {
 QString dataPath(const QString &name) { return QString::fromUtf8(MOGA_TEST_DATA) + QLatin1Char('/') + name; }
+
+// 16-bit mono WAV of `seconds`, its samples given by `at(time)`.
+template <typename F> QByteArray wav(double seconds, F at)
+{
+    constexpr int rate = 48000;
+    const int n = int(seconds * rate);
+    QByteArray out;
+    QDataStream s(&out, QIODevice::WriteOnly);
+    s.setByteOrder(QDataStream::LittleEndian);
+    s.writeRawData("RIFF", 4);
+    s << quint32(36 + n * 2);
+    s.writeRawData("WAVEfmt ", 8);
+    s << quint32(16) << quint16(1) << quint16(1) << quint32(rate) << quint32(rate * 2) << quint16(2) << quint16(16);
+    s.writeRawData("data", 4);
+    s << quint32(n * 2);
+    for (int i = 0; i < n; ++i)
+        s << qint16(std::lround(at(double(i) / rate) * 32000));
+    return out;
+}
+
+double tone(double t) { return 0.5 * std::sin(2 * 3.14159265358979 * 220 * t); }
+// Two bursts a second long with silence between and after.
+double talking(double t) { return t < 1 || (t >= 2.5 && t < 3.5) ? tone(t) : 0; }
+// A low thump every half second: 120 BPM.
+double clicks(double t)
+{
+    const double since = std::fmod(t, 0.5);
+    return since < 0.08 ? 0.9 * std::exp(-since * 50) * std::sin(2 * 3.14159265358979 * 80 * since) : 0;
+}
+
+void writeFile(const QString &path, const QByteArray &bytes)
+{
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(bytes);
+}
 }
 
 class TestMcp : public QObject {
@@ -67,6 +108,7 @@ class TestMcp : public QObject {
 private slots:
     void initTestCase()
     {
+        QStandardPaths::setTestModeEnabled(true); // caches and downloads stay out of the person's folders
         c = new ProjectController;
         tools = new Tools(c);
         server = new Server(tools);
@@ -189,7 +231,9 @@ private slots:
             QVERIFY2(names.contains(QLatin1String(n)), n);
         const QStringList real = tools->supportedNames(), none = tools->unsupportedNames();
         QCOMPARE(real.size() + none.size(), tools->names().size());
-        QVERIFY(real.size() >= 72);
+        QVERIFY(real.size() >= 76);
+        for (const char *n : {"look_at_media", "note_media", "analyze_media", "download_media"})
+            QVERIFY2(real.contains(QLatin1String(n)), n);
         for (const QString &n : none)
             QVERIFY2(!tools->unsupportedReason(n).isEmpty(), qPrintable(n));
         qInfo() << "MCP tools:" << tools->names().size() << "listed," << real.size() << "implemented," << none.size()
@@ -673,6 +717,218 @@ private slots:
         QVERIFY(raw("GET /mcp HTTP/1.1\r\nHost: localhost\r\n\r\n").startsWith("HTTP/1.1 405"));
         QVERIFY(raw("POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n").startsWith("HTTP/1.1 413"));
         QVERIFY(raw("POST /elsewhere HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n").startsWith("HTTP/1.1 404"));
+    }
+    void measuresSoundAndPicture()
+    {
+        using namespace moga::analyze;
+        // Pause plan: air is kept round each stretch, only pieces of 0.3 s or more go, silence-only shots stay.
+        const QList<Span> cuts = pausesToCut({{1, 2}, {2.2, 3}, {5, 6}}, 0, 8);
+        QCOMPARE(cuts.size(), 3);
+        QCOMPARE(cuts.at(0).end, 0.88);
+        QCOMPARE(cuts.at(1).start, 3.2);
+        QCOMPARE(cuts.at(1).end, 4.88);
+        QCOMPARE(cuts.at(2).start, 6.2);
+        QVERIFY(pausesToCut({}, 0, 8).isEmpty());
+
+        QTemporaryDir dir;
+        writeFile(dir.filePath("talk.wav"), wav(4, talking));
+        const auto spans = soundSpans(dir.filePath("talk.wav"), 0, 4);
+        QVERIFY(spans.has_value());
+        QCOMPARE(spans->size(), 2);
+        QVERIFY(std::abs(spans->at(0).end - 1) < 0.05);
+        QVERIFY(std::abs(spans->at(1).start - 2.5) < 0.05);
+        QVERIFY(!soundSpans(dir.filePath("missing.wav"), 0, 4).has_value());
+
+        std::vector<float> beat;
+        for (int i = 0; i < 24000 * 30; ++i)
+            beat.push_back(float(clicks(i / 24000.0)));
+        const auto music = findBeats(beat, 24000);
+        QVERIFY(music.has_value());
+        QVERIFY2(std::abs(music->bpm - 120) < 1.5, qPrintable(QString::number(music->bpm)));
+        QVERIFY(std::abs(music->beats.at(5) - music->beats.at(4) - 0.5) < 0.02);
+        QVERIFY(!findBeats(std::vector<float>(24000 * 3), 24000).has_value()); // too short to have a tempo
+
+        QList<QImage> frames;
+        QList<double> times;
+        for (int i = 0; i < 10; ++i) {
+            QImage image(96, 54, QImage::Format_RGB32);
+            image.fill(i < 6 ? Qt::darkBlue : Qt::yellow);
+            frames << image;
+            times << i * 0.2;
+        }
+        const QList<double> shots = sceneCuts(frames, times);
+        QCOMPARE(shots.size(), 1);
+        QVERIFY(std::abs(shots.first() - 1.1) < 1e-6);
+        QVERIFY(sceneCuts(frames.mid(0, 6), times.mid(0, 6)).isEmpty());
+
+        // Detail, change and exposure of a frame.
+        FrameMeasure measure;
+        const Sample flat = measure.sample(frames.first(), 0);
+        QImage busy(160, 90, QImage::Format_RGB32);
+        for (int y = 0; y < 90; ++y)
+            for (int x = 0; x < 160; ++x)
+                busy.setPixel(x, y, (x / 4 + y / 4) % 2 ? qRgb(255, 255, 255) : qRgb(0, 0, 0));
+        const Sample detailed = measure.sample(busy, 1);
+        QVERIFY(flat.sharpness < 1 && detailed.sharpness > 100);
+        QCOMPARE(flat.motion, 0.0);
+        QVERIFY(detailed.motion > 0.2);
+        ClipAnalysis clip;
+        clip.duration = 6;
+        for (int i = 0; i < 12; ++i) // blurred first half, sharp second
+            clip.samples << Sample{0.25 + i * 0.5, 0.45, i < 6 ? 1.0 : 500.0, 0, 0.2};
+        const QList<Moment> best = bestMoments(clip, 6, 2);
+        QVERIFY(!best.isEmpty() && best.first().start >= 2.75);
+        for (int i = 1; i < best.size(); ++i)
+            QVERIFY(best.at(i).end <= best.first().start || best.at(i).start >= best.first().end);
+    }
+
+    void looksNotesAndAnalyzes()
+    {
+        QVERIFY(call("new_project", {{"width", 640}, {"height", 360}, {"fps", 30}}).value("ok").toBool());
+        const QString video = call("import_media", {{"paths", QJsonArray{dataPath("a_clip.mp4")}}})
+                                  .value("imported").toArray().first().toObject().value("id").toString();
+        QJsonObject raw;
+        bool isError = false;
+        call("look_at_media", {{"asset_id", video}, {"frames", 4}}, &isError, &raw);
+        QVERIFY(!isError);
+        const QJsonArray content = raw.value("content").toArray();
+        QCOMPARE(content.size(), 2);
+        QCOMPARE(content.at(0).toObject().value("mimeType").toString(), QStringLiteral("image/jpeg"));
+        const QImage sheet = QImage::fromData(QByteArray::fromBase64(content.at(0).toObject().value("data").toString().toLatin1()), "JPEG");
+        QVERIFY(sheet.width() > sheet.height() && sheet.width() > 600); // four across
+        QVERIFY(content.at(1).toObject().value("text").toString().contains("Frames at "));
+        QVERIFY(content.at(1).toObject().value("text").toString().contains("Save what you see"));
+
+        const QJsonObject analysis = call("analyze_media", {{"asset_id", video}, {"moment_length", 1}}, &isError);
+        QVERIFY2(!isError, qPrintable(analysis.value("text").toString()));
+        QVERIFY(!analysis.value("best_moments").toArray().isEmpty());
+        const double brightness = analysis.value("average_brightness").toDouble();
+        QVERIFY(brightness > 0 && brightness < 1);
+        QVERIFY(!analysis.contains("has_faces")); // not measured, so not claimed
+        QCOMPARE(call("analyze_media", {{"asset_id", video}, {"moment_length", 1}}).value("best_moments"), analysis.value("best_moments")); // cached
+
+        QVERIFY(call("note_media", {{"asset_id", video}, {"notes", "0-2s test card"}}).value("saved").toBool());
+        QCOMPARE(call("list_media", {}).value("media").toArray().first().toObject().value("notes").toString(),
+                 QStringLiteral("0-2s test card"));
+        QTemporaryDir dir;
+        const QString project = dir.filePath("notes.mogaproj");
+        QVERIFY(errorOf("save_project_as", {{"path", project}}).isEmpty());
+        QVERIFY(call("new_project", {}).value("ok").toBool());
+        QVERIFY(errorOf("open_project", {{"path", project}}).isEmpty());
+        QCOMPARE(call("list_media", {}).value("media").toArray().first().toObject().value("notes").toString(),
+                 QStringLiteral("0-2s test card"));
+        QVERIFY(errorOf("note_media", {{"asset_id", "nothing"}, {"notes", "x"}}).contains("No library item"));
+
+        writeFile(dir.filePath("beat.wav"), wav(30, clicks));
+        const QString song = call("import_media", {{"paths", QJsonArray{dir.filePath("beat.wav")}}})
+                                 .value("imported").toArray().first().toObject().value("id").toString();
+        const QJsonObject beats = call("analyze_media", {{"asset_id", song}}, &isError);
+        QVERIFY2(!isError, qPrintable(beats.value("text").toString()));
+        QVERIFY(std::abs(beats.value("bpm").toDouble() - 120) < 1.5);
+        QVERIFY(beats.value("bar_starts").toArray().size() >= 4);
+        QVERIFY(errorOf("look_at_media", {{"asset_id", song}}).contains("sound only"));
+    }
+
+    void cutsSilences()
+    {
+        // A video with two bursts of sound, made by exporting one.
+        QTemporaryDir dir;
+        writeFile(dir.filePath("talk.wav"), wav(4.5, talking));
+        QVERIFY(call("new_project", {{"width", 320}, {"height", 180}, {"fps", 30}}).value("ok").toBool());
+        const QString sound = call("import_media", {{"paths", QJsonArray{dir.filePath("talk.wav")}}})
+                                  .value("imported").toArray().first().toObject().value("id").toString();
+        QVERIFY(call("add_solid", {{"color", "#336699"}, {"duration", 4.5}}).value("ok").toBool());
+        QVERIFY(call("add_clip", {{"asset_id", sound}, {"start", 0}}).value("ok").toBool());
+        const QString name = QStringLiteral("moga-silence-%1").arg(QDateTime::currentMSecsSinceEpoch());
+        bool isError = false;
+        const QJsonObject done = call("export", {{"name", name}, {"format", "mp4"}, {"wait", true}}, &isError);
+        QVERIFY2(!isError, qPrintable(done.value("text").toString()));
+        const QString path = done.value("path").toString();
+
+        QVERIFY(call("new_project", {{"width", 320}, {"height", 180}, {"fps", 30}}).value("ok").toBool());
+        const QString video = call("import_media", {{"paths", QJsonArray{path}}})
+                                  .value("imported").toArray().first().toObject().value("id").toString();
+        QVERIFY(call("add_clip", {{"asset_id", video}, {"start", 0}, {"track", "V1"}}).value("ok").toBool());
+        const double before = c->composition().value("duration").toDouble();
+        QCOMPARE(c->cutSilences(), 2);
+        const double after = c->composition().value("duration").toDouble();
+        QVERIFY2(std::abs(after - 2.52) < 0.2, qPrintable(QString::number(after)));
+        // Picture and sound stay the same length and together.
+        const QJsonArray clips = call("get_project", {}).value("clips").toArray();
+        double videoLength = 0, audioLength = 0;
+        for (const QJsonValue &v : clips) {
+            const QJsonObject o = v.toObject();
+            (o.value("kind").toString() == QLatin1String("audio") ? audioLength : videoLength) += o.value("duration").toDouble();
+        }
+        if (audioLength > 0)
+            QVERIFY(std::abs(videoLength - audioLength) < 0.05);
+        QCOMPARE(c->cutSilences(), 0); // already tight
+        c->undo();
+        QCOMPARE(c->composition().value("duration").toDouble(), before); // one step
+        QFile::remove(path);
+    }
+
+    void downloadsOnlyAudioOverHttps()
+    {
+        const QByteArray sound = wav(2, tone);
+        QTcpServer web;
+        QVERIFY(web.listen(QHostAddress::LocalHost, 0));
+        connect(&web, &QTcpServer::newConnection, this, [&] {
+            QTcpSocket *socket = web.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+                if (!socket->canReadLine())
+                    return;
+                const QByteArray target = socket->readLine().split(' ').value(1);
+                socket->readAll();
+                QByteArray head = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n", body = sound;
+                if (target == "/page")
+                    head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n", body = "<html></html>";
+                else if (target == "/junk.mp3")
+                    body = QByteArray(2000, 'x');
+                else if (target == "/missing")
+                    head = "HTTP/1.1 404 Not Found\r\n", body = "no";
+                else if (target == "/elsewhere")
+                    head = "HTTP/1.1 302 Found\r\nLocation: http://10.0.0.1/a.wav\r\n", body = {};
+                else if (target == "/away")
+                    head = "HTTP/1.1 302 Found\r\nLocation: file:///C:/Windows/win.ini\r\n", body = {};
+                socket->write(head + "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        const QString base = QStringLiteral("http://127.0.0.1:%1").arg(web.serverPort());
+        const auto args = [](const QString &url) {
+            return QJsonObject{{"url", url}, {"name", "Song: a/b"}, {"source_page", "test"}, {"licence", "CC0"}};
+        };
+        QTemporaryDir dir;
+        QVERIFY(call("new_project", {}).value("ok").toBool());
+        QVERIFY(errorOf("save_project_as", {{"path", dir.filePath("d.mogaproj")}}).isEmpty());
+
+        QVERIFY(errorOf("download_media", args("file:///C:/Windows/win.ini")).contains("https"));
+        QVERIFY(errorOf("download_media", args(base + "/a.wav")).contains("https")); // plain http, no test hook
+        QVERIFY(errorOf("download_media", args("https://192.168.1.1/a.mp3")).contains("local network"));
+        QVERIFY(errorOf("download_media", args("https://localhost/a.mp3")).contains("local network"));
+
+        moga::mcp::downloadLimits().allowLoopbackHttp = true;
+        bool isError = false;
+        const QJsonObject out = call("download_media", args(base + "/a.wav"), &isError);
+        QVERIFY2(!isError, qPrintable(out.value("text").toString()));
+        const QString saved = out.value("added").toObject().value("saved_to").toString();
+        QCOMPARE(QFileInfo(saved).fileName(), QStringLiteral("Song  a b.wav"));
+        QCOMPARE(QFileInfo(saved).size(), sound.size());
+        QCOMPARE(call("list_media", {}).value("media").toArray().size(), 1);
+        QFile sources(QFileInfo(saved).absolutePath() + "/Sources.txt");
+        QVERIFY(sources.open(QIODevice::ReadOnly));
+        QVERIFY(sources.readAll().contains("Licence: CC0"));
+
+        QVERIFY(errorOf("download_media", args(base + "/page")).contains("web page"));
+        QVERIFY(errorOf("download_media", args(base + "/junk.mp3")).contains("isn't audio"));
+        QVERIFY(errorOf("download_media", args(base + "/missing")).contains("404"));
+        QVERIFY(!errorOf("download_media", args(base + "/away")).isEmpty()); // a redirect to a file is refused
+        QVERIFY(errorOf("download_media", args(base + "/elsewhere")).contains("https")); // as is one to plain http elsewhere
+        moga::mcp::downloadLimits().maxBytes = 1000;
+        QVERIFY(errorOf("download_media", args(base + "/a.wav")).contains("too big"));
+        moga::mcp::downloadLimits() = {};
+        QCOMPARE(QDir(QFileInfo(saved).absolutePath()).entryList(QDir::Files).size(), 2); // nothing refused was left behind
     }
 };
 

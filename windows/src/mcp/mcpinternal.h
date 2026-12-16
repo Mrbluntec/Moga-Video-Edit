@@ -11,6 +11,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QThreadPool>
 
 #include <cmath>
 #include <functional>
@@ -39,11 +40,17 @@ struct Context {
 
     const EditSession &s() const { return c.session(); }
     Composition view() const { return c.session().activeComposition(); }
+
+    QObject jobs;     // where background results come back to, and what owns transfers
+    QThreadPool pool; // declared after `jobs`: destroyed first, waiting for its work
 };
 
 void registerRead(Registry &registry, Context &ctx);
 void registerEdit(Registry &registry, Context &ctx);
 void registerFiles(Registry &registry, Context &ctx); // export_lottie, package_project
+
+void registerMedia(Registry &registry, Context &ctx); // look_at, note, analyze, download
+QString mediaNote(const MediaAsset &asset); // the note saved by note_media, empty when none or outdated
 
 // --- Argument access (all throw ToolError) ---------------------------------------------------------
 constexpr double kHuge = 1.0e7; // the cap of any number that has no range of its own

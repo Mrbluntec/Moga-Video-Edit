@@ -123,6 +123,9 @@ public:
     std::optional<std::pair<double, double>> transitionSpan(const QString &clipId) const;
     QStringList splitAt(double time, const QStringList &clipIds = {}); // empty = all under `time`
     bool deleteClips(const QStringList &clipIds, bool ripple = false);
+    // Takes these stretches out of the unlocked tracks named (splitting what crosses an edge) and closes each
+    // gap on those tracks, as one undo step. Returns how many stretches were cut; `seconds` gets their length.
+    int cutRanges(const QStringList &trackIds, const QList<QPair<double, double>> &ranges, double *seconds = nullptr);
     QStringList duplicate(const QStringList &clipIds);
     // Copy / Cut / Paste (EditorModel+Clipboard.swift). copyClips takes the clips named plus their linked
     // partners on unlocked tracks, with times measured from the earliest, and the media they play.

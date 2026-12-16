@@ -5,6 +5,13 @@ Investigación de solo lectura (2026-12-15). Fuentes: `MogaVideoEdit/Magic/*.swi
 Todo lo marcado **[sin medir]** es una estimación mía, no una medición; los tamaños de modelos son de memoria y hay que
 verificarlos antes de comprometerlos en el instalador.
 
+## 0. Estado tras batch H (2026-12-16)
+
+Hecho de la rebanada 1: 1a `look_at_media`, 1b `note_media` + `notes` (guardadas **en el proyecto**, no por archivo en disco), 1c `download_media`, 1d/1e `analyze_media` (video, foto y beats con FFT propia), 1f cortar silencios (menu Clip > Cut Silences; no es una herramienta MCP porque Mac tampoco la tiene), 1g deteccion de planos (`analyze::sceneCuts`, **sin consumidor todavia**: la usara `auto_edit`).
+MCP: 86 reales antes, 90 despues, de 104 listadas. Pendiente: 1h `auto_edit`, 1i `color_match`, 1j `magic`, rebanadas 2-4.
+Sin caras ni estetica (se omiten las claves, no se informan como cero). El corte de silencios decodifica en el hilo de la interfaz (**sin medir** en clips largos).
+Umbral: suelo = percentil 10, voz = percentil 95 de ventanas de 20 ms; umbral max(-50, suelo+8, pico-30) dB, o -50 si la diferencia es < 12 dB. Probado solo con tonos sinteticos, no con voz real.
+
 ## 1. Qué es Magic en Mac
 
 Un botón «Magic» en la barra superior abre un popover (380 px) con tres pestañas: **Claude**, **ChatGPT** (y **Antigravity**) y **Local**.

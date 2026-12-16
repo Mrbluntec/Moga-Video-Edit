@@ -16,19 +16,15 @@ namespace {
 const QMap<QString, QString> &unsupported()
 {
     static const QMap<QString, QString> table{
-        {"download_media", "downloading media from the web is not implemented"},
-        {"analyze_media", "media analysis (best moments, tempo, beats) is not implemented"},
         {"get_transcript", "speech recognition is not implemented"},
-        {"look_at_media", "frame grids of library items are not implemented"},
-        {"note_media", "notes saved per library item are not implemented"},
-        {"search_media", "it needs media analysis and transcripts, which are not implemented"},
+        {"search_media", "it needs picture tagging and transcripts, which are not implemented"},
         {"set_captions", "captions need speech recognition, which is not implemented"},
-        {"auto_edit", "auto edit needs the AI agent connections, which are not implemented"},
-        {"magic", "Magic needs the AI agent connections, which are not implemented"},
+        {"auto_edit", "the auto edit planner (computed locally on the Mac, without AI) is not ported yet"},
+        {"magic", "Magic (its AI agent runs, and their status) is not ported yet"},
         {"add_primitive", "3D primitives are not implemented (parity phase 7)"},
         {"clear_recents", "the recent projects list is owned by the window, not the editor"},
         {"reveal_properties", "it only changes what the Mac timeline shows"},
-        {"color_match", "AI colour match is not implemented"},
+        {"color_match", "the colour match solver (computed locally on the Mac, without AI) is not ported yet"},
         {"motion_sequence", "Motion Tools are not implemented"},
         {"motion_keys", "Motion Tools are not implemented"},
         {"motion_anchor", "the 2D anchor point is not implemented"},
@@ -145,6 +141,14 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
                 annotations.insert("x-moga-supported", false);
                 def.insert("annotations", annotations);
             }
+            // Supported, but with less than the Mac: said in the description an agent reads.
+            static const QMap<QString, QString> partial{
+                {"list_media", "On Windows: no folders, picture tags or speech."},
+                {"analyze_media", "On Windows faces and aesthetics are not measured."},
+                {"note_media", "On Windows the note is saved in the project file."},
+            };
+            if (const auto note = partial.constFind(name); note != partial.constEnd())
+                def.insert("description", def.value("description").toString() + QLatin1Char(' ') + *note);
             d->definitions.insert(name, def);
             m_definitions.append(def);
         }
@@ -152,6 +156,7 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
     registerRead(d->registry, d->ctx);
     registerEdit(d->registry, d->ctx);
     registerFiles(d->registry, d->ctx);
+    registerMedia(d->registry, d->ctx);
     QObject::connect(controller, &ProjectController::exportFinished, this, [this](bool okay) {
         d->ctx.lastExport.has = true;
         d->ctx.lastExport.ok = okay;

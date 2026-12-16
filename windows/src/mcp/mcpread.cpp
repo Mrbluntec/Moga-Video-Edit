@@ -124,8 +124,12 @@ void registerRead(Registry &r, Context &ctx)
 
     r.sync.insert("list_media", [x](const QJsonObject &) -> QJsonValue {
         QJsonArray media;
-        for (const MediaAsset &a : x->s().project().assets)
-            media.append(assetJson(a));
+        for (const MediaAsset &a : x->s().project().assets) {
+            QJsonObject o = assetJson(a);
+            if (const QString note = mediaNote(a); !note.isEmpty())
+                o.insert("notes", note);
+            media.append(o);
+        }
         return QJsonObject{{"media", media}};
     });
 

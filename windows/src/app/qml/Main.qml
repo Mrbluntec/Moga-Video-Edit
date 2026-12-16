@@ -665,6 +665,7 @@ ApplicationWindow {
             MogaMenuItem { text: "New Composition"; onTriggered: window.controller.createComposition() }
             MogaMenuItem { text: "Add Dissolve"; keys: "Ctrl+D"; enabled: clipMenu.picked; onTriggered: window.addDissolve() }
             MogaMenuItem { text: "Even Out Audio Levels"; onTriggered: window.controller.evenOutLevels() }
+            MogaMenuItem { objectName: "cutSilences"; text: "Cut Silences"; onTriggered: window.controller.cutSilences() }
             MogaMenuItem { text: "Duplicate"; keys: "Ctrl+Shift+D"; enabled: clipMenu.picked; onTriggered: window.controller.duplicateSelection() }
             MogaMenuItem { text: "Detach Audio"; keys: "Ctrl+Shift+L"; enabled: clipMenu.picked; onTriggered: window.controller.detachAudio() }
             MogaMenuItem { text: "Freeze Frame"; keys: "Alt+F"; enabled: clipMenu.picked; onTriggered: window.controller.freezeFrame() }

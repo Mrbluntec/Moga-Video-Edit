@@ -2257,6 +2257,50 @@ bool EditSession::deleteClips(const QStringList &clipIds, bool ripple)
                 });
 }
 
+int EditSession::cutRanges(const QStringList &trackIds, const QList<QPair<double, double>> &ranges, double *seconds)
+{
+    commitGesture();
+    int count = 0;
+    double total = 0;
+    const bool done = edit(QStringLiteral("Cut Silences"), false, [&](Project &p) {
+        QSet<QString> tracks(trackIds.begin(), trackIds.end());
+        for (const QList<Track> *list : {&p.videoTracks, &p.audioTracks})
+            for (const Track &t : *list)
+                if (t.locked)
+                    tracks.remove(t.id);
+        QList<QPair<double, double>> ordered = ranges;
+        std::sort(ordered.begin(), ordered.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        const auto splitAll = [&](double t) {
+            QSet<QString> ids;
+            for (const Clip &c : std::as_const(p.clips))
+                if (tracks.contains(c.trackId) && c.start < t - kEps && c.end() > t + kEps)
+                    ids.insert(c.id);
+            splitClips(p, ids, t);
+        };
+        double limit = std::numeric_limits<double>::max(); // ranges never overlap the one already cut
+        for (const auto &range : std::as_const(ordered)) {
+            const double a = snapFrame(p, range.first), b = std::min(limit, snapFrame(p, range.second));
+            if (tracks.isEmpty() || !(b - a > kEps))
+                continue;
+            splitAll(a);
+            splitAll(b);
+            p.clips.removeIf([&](const Clip &c) {
+                return tracks.contains(c.trackId) && c.start >= a - kEps && c.end() <= b + kEps;
+            });
+            for (Clip &c : p.clips)
+                if (tracks.contains(c.trackId) && c.start >= b - kEps)
+                    c.start = std::max(0.0, c.start - (b - a));
+            limit = a;
+            total += b - a;
+            ++count;
+        }
+        return count > 0;
+    });
+    if (seconds)
+        *seconds = done ? total : 0;
+    return done ? count : 0;
+}
+
 QStringList EditSession::duplicate(const QStringList &clipIds)
 {
     QStringList created;
