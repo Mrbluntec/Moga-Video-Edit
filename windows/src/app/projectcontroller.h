@@ -51,6 +51,8 @@ class ProjectController : public QObject {
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
     Q_PROPERTY(double rate READ rate NOTIFY playingChanged)
     Q_PROPERTY(QImage frame READ frame NOTIFY frameChanged)
+    // Meters: [left, right] in dBFS by audio track id ("" = output) while playing; empty when stopped.
+    Q_PROPERTY(QVariantMap levels READ levels NOTIFY levelsChanged)
     Q_PROPERTY(int previewDivisor READ previewDivisor WRITE setPreviewDivisor NOTIFY previewDivisorChanged)
     Q_PROPERTY(bool snapping READ snapping WRITE setSnapping NOTIFY snappingChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY exportChanged)
@@ -237,6 +239,18 @@ public:
     Q_INVOKABLE QString applyLook(const QString &name);
     Q_INVOKABLE QString applyTransition(const QString &kind);
     Q_INVOKABLE QString applyTextAnimation(const QString &preset);
+    // The panel's Adjust group (Color, Hue/Saturation, Levels, Mask, Green Screen, Vector Masks,
+    // Drop Shadow): switches that section on for the selected clips, one undo step.
+    Q_INVOKABLE QString applyAdjust(const QString &name);
+    // Track level (dB); a drag is beginEdit, any number of these, endEdit.
+    Q_INVOKABLE void setTrackGain(const QString &trackId, double db);
+    QVariantMap levels() const { return m_levels; }
+    int scrubCount() const { return m_player.scrubCount(); } // tests
+    double scrubPeak() const { return m_player.scrubPeak(); }
+    // Dragging an item from the panel: whether the clip takes it (type: fx, transition, look, adjust,
+    // text), and the drop itself, which picks the clip and applies it like a double-click.
+    Q_INVOKABLE bool effectAccepts(const QString &type, const QString &clipId) const;
+    Q_INVOKABLE QString dropEffect(const QString &type, const QString &id, const QString &clipId);
 
     // Inspector. A drag is beginEdit, any number of setClipValue, endEdit: one undo step.
     Q_INVOKABLE void beginEdit(const QString &name);
@@ -421,6 +435,7 @@ signals:
     void selectedChanged();
     void playheadChanged();
     void playingChanged();
+    void levelsChanged();
     void frameChanged();
     void previewDivisorChanged();
     void snappingChanged();
@@ -477,6 +492,7 @@ private:
     QPointF frameToPicture(double x, double y, moga::viewer::Layer *layer = nullptr) const;
     moga::MaskBoxTool::Metrics maskMetrics(double pictureHeight, const moga::viewer::Layer &layer) const;
     moga::Composition m_view; // timeline of the composition shown
+    QVariantMap m_levels;
     ProjectSnapshot m_snapshot;  // what the preview and the sound read: proxies where there are any
     ProjectSnapshot m_original;  // what an export reads: always the originals
     Player m_player;

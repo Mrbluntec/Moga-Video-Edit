@@ -363,6 +363,21 @@ PanelFrame {
                 anchors.rightMargin: 10
                 y: transport.wide ? (transport.height - height) / 2 : transport.height - height - 4
                 spacing: 6
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    Repeater {
+                        model: 2
+                        delegate: LevelMeter {
+                            required property int index
+                            objectName: "outputMeter" + index
+                            controller: panel.controller
+                            side: index
+                            width: 4
+                            height: transport.wide ? 44 : 22
+                        }
+                    }
+                }
                 IconButton {
                     id: guidesButton
                     objectName: "guidesButton"

@@ -14,6 +14,30 @@ PanelFrame {
     signal editingDone
     title: "Inspector"
 
+    // A panel item dropped here goes to the selected clip.
+    DropArea {
+        objectName: "inspectorDrop"
+        parent: panel
+        anchors.fill: parent
+        z: 10
+        keys: ["moga/effect"]
+        onDropped: drop => {
+            const item = drop.source.effect, controller = panel.controller
+            if (!panel.has || !controller.effectAccepts(item.type, panel.clip.id))
+                return
+            const id = panel.clip.id
+            Qt.callLater(() => controller.notify(controller.dropEffect(item.type, item.id, id)))
+            drop.accept()
+        }
+        Rectangle {
+            anchors.fill: parent
+            visible: parent.containsDrag && panel.has
+            color: "transparent"
+            border.color: Theme.accent
+            border.width: 2
+        }
+    }
+
     readonly property var easeKeys: ["linear", "easeIn", "easeOut", "easeInOut", "hold", "back", "elastic", "bounce", "bezier"]
     readonly property var easeLabels: ["Linear", "Ease In", "Ease Out", "Easy Ease", "Hold", "Back", "Elastic", "Bounce", "Bezier"]
 

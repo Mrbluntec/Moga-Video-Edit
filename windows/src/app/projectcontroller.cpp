@@ -76,6 +76,19 @@ ProjectController::ProjectController(QObject *parent) : QObject(parent)
         requestFrame();
     };
     connect(&m_player, &Player::positionChanged, this, follow);
+    connect(&m_player, &Player::levelsMeasured, this, [this](const AudioLevels &levels) {
+        const auto db = [](float peak) { return peak > 0.001f ? 20 * std::log10(double(peak)) : -60.0; };
+        m_levels.clear();
+        for (auto it = levels.cbegin(); it != levels.cend(); ++it)
+            m_levels.insert(it.key(), QVariantList{db(it.value()[0]), db(it.value()[1])});
+        emit levelsChanged();
+    });
+    connect(this, &ProjectController::playingChanged, this, [this] {
+        if (!m_player.isPlaying() && !m_levels.isEmpty()) { // the meters empty the moment it stops
+            m_levels.clear();
+            emit levelsChanged();
+        }
+    });
     connect(&m_player, &Player::reachedEnd, this, [this, follow](double time) {
         follow(time);
         emit playingChanged();
@@ -652,6 +665,7 @@ QVariantList ProjectController::rows() const
                            {"duckUnder", track.duckUnder.value_or(QString())},
                            {"duckDB", track.duckDB},
                            {"muted", track.muted},
+                           {"gainDB", track.gainDB},
                            {"solo", track.solo},
                            {"locked", track.locked},
                            {"clips", items}};
@@ -950,6 +964,8 @@ void ProjectController::setPlayhead(double seconds)
     m_playhead = frame;
     if (m_player.isPlaying())
         m_player.play(m_playhead, m_player.rate());
+    else if (pref(QStringLiteral("timeline.audioScrub"), false).toBool())
+        m_player.scrub(m_playhead);
     emit playheadChanged();
     emit selectedChanged();
     requestFrame();
@@ -1764,6 +1780,80 @@ QString appliedTo(int count, const QString &what)
 {
     return QStringLiteral("%1 applied to %2 clip%3.").arg(what).arg(count).arg(count == 1 ? "" : "s");
 }
+}
+
+bool ProjectController::effectAccepts(const QString &type, const QString &clipId) const
+{
+    const Clip *c = clip(clipId);
+    if (!c)
+        return false;
+    for (const QList<Track> *list : {&m_view.videoTracks, &m_view.audioTracks})
+        for (const Track &t : *list)
+            if (t.id == c->trackId && t.locked)
+                return false;
+    if (type == QLatin1String("text"))
+        return c->kind == QLatin1String("text");
+    if (type == QLatin1String("look"))
+        return c->kind == QLatin1String("video") || c->kind == QLatin1String("image");
+    if (type == QLatin1String("fx"))
+        return isVisual(*c) && c->kind != QLatin1String("text");
+    return (type == QLatin1String("transition") || type == QLatin1String("adjust")) && isVisual(*c);
+}
+
+void ProjectController::setTrackGain(const QString &trackId, double db)
+{
+    if (m_session.setTrackGain(trackId, db))
+        refresh();
+}
+
+QString ProjectController::applyAdjust(const QString &name)
+{
+    // Section switched on; empty for the vector mask, which is added. The graded ones need footage.
+    static const QHash<QString, std::pair<QString, bool>> sections{
+        {"Color", {"grade.off", true}},          {"Hue/Saturation", {"hueSaturation.on", true}},
+        {"Levels", {"levels.on", true}},         {"Mask", {"mask.on", false}},
+        {"Green Screen", {"greenScreen.on", false}}, {"Vector Masks", {QString(), false}},
+        {"Drop Shadow", {"dropShadow.on", false}}};
+    const auto it = sections.constFind(name);
+    if (it == sections.constEnd())
+        return QStringLiteral("Unknown adjustment.");
+    const auto [path, footageOnly] = *it;
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.beginGesture(name);
+    int n = 0;
+    for (const QString &id : std::as_const(m_selection)) {
+        if (!effectAccepts(footageOnly ? QStringLiteral("look") : QStringLiteral("adjust"), id))
+            continue;
+        bool changed = false;
+        if (path.isEmpty())
+            changed = !clip(id)->raw.value(QLatin1String("vectorMasks")).toArray().isEmpty() ? false
+                      : m_session.addVectorMask(id, QStringLiteral("rectangle")) >= 0;
+        else
+            changed = m_session.setAdjustment(id, path, path == QLatin1String("grade.off") ? 0 : 1);
+        n += changed;
+    }
+    m_session.commitGesture();
+    refresh();
+    return n == 0 ? QStringLiteral("Nothing to add: select a %1 that does not have it yet.")
+                        .arg(footageOnly ? "video or photo" : "picture clip")
+                  : appliedTo(n, name);
+}
+
+QString ProjectController::dropEffect(const QString &type, const QString &id, const QString &clipId)
+{
+    if (!effectAccepts(type, clipId))
+        return QStringLiteral("That clip does not take this.");
+    select(clipId, false);
+    if (type == QLatin1String("fx"))
+        return applyEffect(id);
+    if (type == QLatin1String("transition"))
+        return applyTransition(id);
+    if (type == QLatin1String("look"))
+        return applyLook(id);
+    if (type == QLatin1String("text"))
+        return applyTextAnimation(id);
+    return applyAdjust(id);
 }
 
 QString ProjectController::applyEffect(const QString &kind)

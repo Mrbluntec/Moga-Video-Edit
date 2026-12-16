@@ -215,6 +215,7 @@ Item {
             onEditingDone: root.host.focusBack()
             onAssetDragged: (assetId, name, position) => {
                 const p = root.mapFromItem(null, position.x, position.y)
+                ghost.effect = null
                 ghost.assetId = assetId
                 ghost.label = name
                 ghost.x = p.x
@@ -234,6 +235,8 @@ Item {
             mode: "effects"
             controller: root.host.controller
             onEditingDone: root.host.focusBack()
+            onItemDragged: (item, position) => root.dragItem(item, position)
+            onItemDropped: root.dropItem()
         }
     }
     Slot {
@@ -243,6 +246,8 @@ Item {
             mode: "textShape"
             controller: root.host.controller
             onEditingDone: root.host.focusBack()
+            onItemDragged: (item, position) => root.dragItem(item, position)
+            onItemDropped: root.dropItem()
         }
     }
     Slot {
@@ -252,6 +257,8 @@ Item {
             mode: "color"
             controller: root.host.controller
             onEditingDone: root.host.focusBack()
+            onItemDragged: (item, position) => root.dragItem(item, position)
+            onItemDropped: root.dropItem()
         }
     }
     Slot {
@@ -287,8 +294,21 @@ Item {
             onEditingDone: root.host.focusBack()
         }
     }
+    function dragItem(item, position) {
+        const p = root.mapFromItem(null, position.x, position.y)
+        ghost.effect = item
+        ghost.label = item.name
+        ghost.x = p.x
+        ghost.y = p.y
+        ghost.active = true
+    }
+    function dropItem() {
+        ghost.Drag.drop()
+        ghost.active = false
+    }
     Rectangle {
         id: ghost
+        property var effect: null // the panel item being dragged; null while a media asset is
         property string assetId
         property string label
         property bool active: false
@@ -301,7 +321,7 @@ Item {
         opacity: 0.85
         z: 100
         Drag.active: active
-        Drag.keys: ["moga/asset"]
+        Drag.keys: effect ? ["moga/effect"] : ["moga/asset"]
         Text {
             id: ghostText
             anchors.centerIn: parent

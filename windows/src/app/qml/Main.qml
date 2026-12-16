@@ -796,6 +796,7 @@ ApplicationWindow {
             MogaMenuItem { text: "Sticky Edges"; keys: "Shift+R"; checkable: true; checked: timeline.sticky; onTriggered: timeline.toggleSticky() }
             MogaMenuItem { text: "Filmstrips"; checkable: true; checked: timeline.filmstrips; onTriggered: timeline.toggleFilmstrips() }
             MogaMenuItem { text: "Skimming"; keys: "K"; checkable: true; checked: timeline.skimming; onTriggered: timeline.toggleSkimming() }
+            MogaMenuItem { text: "Audio Scrubbing"; keys: "Shift+S"; checkable: true; checked: timeline.audioScrub; onTriggered: timeline.toggleAudioScrub() }
             MogaMenuItem { text: "Loop Playback"; keys: "L"; checkable: true; checked: viewer.loop; onTriggered: viewer.loop = checked }
             MogaSeparator {}
             MogaMenuItem { text: "Full Screen Viewer"; keys: "F"; onTriggered: window.toggleViewerOnly() }
@@ -1009,6 +1010,7 @@ ApplicationWindow {
                 case Qt.Key_A: timeline.tool = "select"; break
                 case Qt.Key_N: c.snapping = !c.snapping; break
                 case Qt.Key_R: if (shift) timeline.toggleSticky(); else used = false; break
+                case Qt.Key_S: if (shift) timeline.toggleAudioScrub(); else used = false; break
                 case Qt.Key_I: c.setRangePoint(true); break
                 case Qt.Key_O: c.setRangePoint(false); break
                 case Qt.Key_X: if (shift) c.clearRange(); else used = false; break

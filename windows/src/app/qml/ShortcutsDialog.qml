@@ -25,7 +25,7 @@ Dialog {
         { name: "TOOLS", rows: [["Selection Tool", "V / A"], ["Cut Tool", "C"], ["Pen Tool", "G"], ["Snapping", "N"],
             ["Delete Mask Point (Pen)", "Delete"]] },
         { name: "PLAYBACK", rows: [["Play / Pause", "Space"], ["Back / Forward One Frame", "Left / Right"],
-            ["Previous / Next Edit", "Up / Down"], ["Skimming", "K"], ["Loop", "L"], ["Sticky Edges", "Shift+R"],
+            ["Previous / Next Edit", "Up / Down"], ["Skimming", "K"], ["Loop", "L"], ["Sticky Edges", "Shift+R"], ["Audio Scrubbing", "Shift+S"],
             ["Go to Start / End", "Home / End"], ["Full Screen Viewer", "F"]] },
         { name: "MARKS", rows: [["Set In", "I"], ["Set Out", "O"], ["Clear In", "Alt+I"], ["Clear Out", "Alt+O"],
             ["Clear In and Out", "Shift+X"], ["Add Marker", "M"]] },

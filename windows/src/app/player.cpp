@@ -71,6 +71,13 @@ struct AudioWorker::Impl {
     bool int16 = false;
     std::vector<float> mix;
     std::vector<qint16> pcm;
+    // Peaks of each mixed chunk, by the sample frame it ends at, until it has been heard.
+    std::deque<std::pair<qint64, AudioLevels>> ahead;
+    std::unique_ptr<QAudioSink> scrubSink; // kept open between bursts, so they start at once
+    QIODevice *scrubIo = nullptr;
+    QAudioDevice scrubDevice;
+    bool scrubInt16 = false;
+    std::unique_ptr<AudioMixer> scrubMixer;
 };
 
 AudioWorker::AudioWorker() : d(std::make_unique<Impl>()) {}
@@ -80,6 +87,8 @@ void AudioWorker::start(const ProjectSnapshot &project, const QString &compId, d
                         float volume)
 {
     stop();
+    d->scrubSink.reset();
+    d->scrubIo = nullptr;
     const QAudioDevice device = QMediaDevices::defaultAudioOutput();
     if (device.isNull())
         return;
@@ -132,7 +141,74 @@ void AudioWorker::stop()
     }
     d->io = nullptr;
     d->project.reset();
+    d->ahead.clear();
+    {
+        const std::lock_guard lock(m_levelMutex);
+        m_levels.clear();
+    }
     m_clock = -1;
+}
+
+AudioLevels AudioWorker::takeLevels()
+{
+    const std::lock_guard lock(m_levelMutex);
+    AudioLevels result;
+    result.swap(m_levels);
+    return result;
+}
+
+void AudioWorker::scrub(const ProjectSnapshot &project, const QString &compId, double time, float volume)
+{
+    constexpr int kBurst = kRate * 8 / 100; // 80 ms, as the Mac
+    if (!project || d->sink)
+        return;
+    if (!d->scrubMixer)
+        d->scrubMixer = std::make_unique<AudioMixer>();
+    std::vector<float> mix(size_t(kBurst) * 2, 0.f);
+    d->scrubMixer->mix(*project, compId, time, kBurst, mix.data());
+    float peak = 0;
+    for (int n = 0; n < kBurst; ++n) {
+        const float ramp = std::min({1.f, n / 96.f, (kBurst - n) / 160.f}); // no clicks
+        for (int c = 0; c < 2; ++c) {
+            float &s = mix[size_t(n) * 2 + size_t(c)];
+            s *= ramp;
+            peak = std::max(peak, std::abs(s));
+        }
+    }
+    m_scrubPeak = peak;
+    ++m_scrubs;
+
+    const QAudioDevice device = QMediaDevices::defaultAudioOutput();
+    if (device.isNull())
+        return;
+    if (!d->scrubSink || d->scrubDevice != device) {
+        QAudioFormat format;
+        format.setSampleRate(kRate);
+        format.setChannelCount(2);
+        format.setSampleFormat(QAudioFormat::Float);
+        d->scrubInt16 = !device.isFormatSupported(format);
+        if (d->scrubInt16)
+            format.setSampleFormat(QAudioFormat::Int16);
+        d->scrubDevice = device;
+        d->scrubSink = std::make_unique<QAudioSink>(device, format);
+        d->scrubSink->setBufferSize(format.bytesForDuration(100'000));
+        d->scrubIo = d->scrubSink->start();
+    }
+    if (!d->scrubIo)
+        return;
+    d->scrubSink->setVolume(volume);
+    const int bytesPerFrame = d->scrubSink->format().bytesPerFrame();
+    const qint64 frames = std::min<qint64>(d->scrubSink->bytesFree() / bytesPerFrame, kBurst);
+    if (frames <= 0)
+        return;
+    if (d->scrubInt16) {
+        std::vector<qint16> pcm(mix.size());
+        for (std::size_t i = 0; i < mix.size(); ++i)
+            pcm[i] = qint16(std::lround(std::clamp(mix[i], -1.f, 1.f) * 32767.f));
+        d->scrubIo->write(reinterpret_cast<const char *>(pcm.data()), frames * bytesPerFrame);
+    } else {
+        d->scrubIo->write(reinterpret_cast<const char *>(mix.data()), frames * bytesPerFrame);
+    }
 }
 
 void AudioWorker::feed()
@@ -142,7 +218,14 @@ void AudioWorker::feed()
     const qint64 frames = std::min<qint64>(d->sink->bytesFree() / d->bytesPerFrame, kRate / 5);
     if (frames > 0) {
         d->mix.assign(std::size_t(frames) * 2, 0.f);
-        d->mixer->mix(*d->project, d->compId, d->origin + double(d->written) / kRate, int(frames), d->mix.data());
+        // In short chunks, so the meters follow the sound closely.
+        for (qint64 at = 0; at < frames; at += 1024) {
+            const int count = int(std::min<qint64>(1024, frames - at));
+            AudioLevels levels;
+            d->mixer->mix(*d->project, d->compId, d->origin + double(d->written + at) / kRate, count,
+                          d->mix.data() + at * 2, &levels);
+            d->ahead.emplace_back(d->written + at + count, std::move(levels));
+        }
         const char *bytes = reinterpret_cast<const char *>(d->mix.data());
         if (d->int16) {
             d->pcm.resize(d->mix.size());
@@ -155,7 +238,22 @@ void AudioWorker::feed()
             d->written += sent / d->bytesPerFrame;
     }
     const qint64 queued = std::max<qint64>(0, d->sink->bufferSize() - d->sink->bytesFree()) / d->bytesPerFrame;
-    m_clock = d->origin + double(std::max<qint64>(0, d->written - queued)) / kRate;
+    const qint64 heard = std::max<qint64>(0, d->written - queued);
+    m_clock = d->origin + double(heard) / kRate;
+    const std::lock_guard lock(m_levelMutex);
+    const auto merge = [this](const AudioLevels &levels) {
+        for (auto it = levels.cbegin(); it != levels.cend(); ++it) {
+            auto &peak = m_levels[it.key()];
+            for (size_t c = 0; c < 2; ++c)
+                peak[c] = std::max(peak[c], it.value()[c]);
+        }
+    };
+    while (!d->ahead.empty() && d->ahead.front().first <= heard) {
+        merge(d->ahead.front().second);
+        d->ahead.pop_front();
+    }
+    if (!d->ahead.empty())
+        merge(d->ahead.front().second);
 }
 
 double AudioWorker::clock(quint64 serial) const
@@ -242,8 +340,33 @@ void Player::pause()
     QMetaObject::invokeMethod(audio, [audio] { audio->stop(); });
 }
 
+void Player::scrub(double time)
+{
+    if (m_playing || !m_project)
+        return;
+    m_scrubTime = time;
+    if (m_scrubPending)
+        return;
+    m_scrubPending = true;
+    // Once per turn of the event loop: a fast drag only sounds where it is now.
+    QTimer::singleShot(0, this, [this] {
+        m_scrubPending = false;
+        if (m_playing || !m_project)
+            return;
+        AudioWorker *audio = m_audio;
+        QMetaObject::invokeMethod(audio, [audio, p = m_project, c = m_compId, t = m_scrubTime, v = m_volume] {
+            audio->scrub(p, c, t, v);
+        });
+    });
+}
+
 void Player::tick()
 {
+    if (m_rate == 1) {
+        const AudioLevels levels = m_audio->takeLevels();
+        if (!levels.isEmpty())
+            emit levelsMeasured(levels);
+    }
     const double wall = m_origin + m_rate * double(m_wall.elapsed()) / 1000.0;
     double time = wall;
     if (m_rate == 1) {

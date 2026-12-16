@@ -302,6 +302,7 @@ public:
     QString addTrack(const QString &kind); // "video" | "audio"
     bool removeTrack(const QString &trackId);
     bool setDucking(const QString &trackId, const QString &voiceId, double db);
+    bool setTrackGain(const QString &trackId, double db); // audio track level, -60..+12 dB
     bool setTrackFlag(const QString &trackId, TrackFlag flag, bool on);
     QString addMarker(double time, const QString &name = {}, const QString &tint = QStringLiteral("yellow"));
     enum class RangeAction { SetIn, SetOut, Clear };

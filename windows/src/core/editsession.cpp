@@ -3563,6 +3563,21 @@ bool EditSession::setDucking(const QString &trackId, const QString &voiceId, dou
     });
 }
 
+bool EditSession::setTrackGain(const QString &trackId, double db)
+{
+    if (!std::isfinite(db))
+        return false;
+    return edit(QStringLiteral("Track Level"), false, [&](Project &p) {
+        for (Track &t : p.audioTracks) {
+            if (t.id != trackId)
+                continue;
+            t.gainDB = std::clamp(db, -60.0, 12.0);
+            return true;
+        }
+        return false;
+    });
+}
+
 bool EditSession::setTrackFlag(const QString &trackId, TrackFlag which, bool on)
 {
     static const char *const names[] = {"Ocultar pista", "Silenciar pista", "Solo", "Bloquear pista"};

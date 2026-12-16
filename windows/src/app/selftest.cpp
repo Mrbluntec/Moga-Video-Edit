@@ -5,6 +5,7 @@
 #include "thumbnail.h"
 #include "projectcontroller.h"
 #include "startup.h"
+#include "thumbnailprovider.h"
 
 #include <QDeadlineTimer>
 #include <QDir>
@@ -331,6 +332,135 @@ void gestureChecks(ProjectController &c, QQuickWindow *window, Input &input, con
     c.setPref(QStringLiteral("timeline.filmstrips"), true);
 }
 
+// Batch E: panel items dragged onto clips and the Inspector, the Adjust group and the thumbnails.
+void effectChecks(ProjectController &c, QQuickWindow *window, Input &input, const QUrl &media)
+{
+    window->setProperty("showHome", false);
+    c.newProject(1920, 1080, 30);
+    c.importUrls({media});
+    spin(200);
+    if (!check(!c.media().isEmpty(), "effects: import"))
+        return;
+    c.addAssetToTimeline(c.media().first().toMap().value("id").toString(), 0);
+    QString video, audio;
+    for (const Clip &clip : clips(c))
+        (clip.kind == "video" ? video : audio) = clip.id;
+    QObject *shell = window->findChild<QObject *>("editingWorkspace");
+    if (shell)
+        QMetaObject::invokeMethod(shell, "applyPreset", Q_ARG(QVariant, QVariant(QStringLiteral("editing"))));
+    if (shell)
+        QMetaObject::invokeMethod(shell, "showPanel", Q_ARG(QVariant, QVariant(QStringLiteral("effects"))));
+    spin(300);
+    fitTimeline(window);
+    c.clearSelection();
+
+    QImage plain = EffectThumbProvider::sample();
+    check(EffectThumbProvider::render("fx/gaussianBlur") != plain, "an effect thumbnail shows the effect");
+    check(!c.colorLooks().isEmpty()
+              && EffectThumbProvider::render("look/" + QString::fromUtf8(QUrl::toPercentEncoding(c.colorLooks().first())))
+                     != plain,
+          "a look thumbnail shows the look");
+
+    QQuickItem *row = nullptr;
+    for (const QVariant &d : c.effectCatalog()) {
+        if (d.toMap().value("category").toString() != "blur")
+            continue;
+        row = find(window->contentItem(), "tool_fx_" + d.toMap().value("kind").toString());
+        break;
+    }
+    if (!check(row, "effects: the first blur row is on screen"))
+        return;
+    const QPointF from = row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
+    const auto fxCount = [&] { return clipById(c, video)->raw.value("fx").toArray().size(); };
+    input.drag(from, clipPoint(c, window, audio, 0.5));
+    check(fxCount() == 0 && !clipById(c, audio)->raw.contains("fx"), "an effect does not land on audio");
+    input.drag(from, clipPoint(c, window, video, 0.5));
+    check(waitFor([&] { return fxCount() == 1; }, 1000) && c.selection().contains(video),
+          "dragging an effect onto a clip applies it and picks the clip");
+    c.undo();
+    check(fxCount() == 0, "the effect drop is one undo step");
+
+    QQuickItem *inspector = find(window->contentItem(), QStringLiteral("inspectorDrop"));
+    if (check(inspector && inspector->isVisible(), "effects: the Inspector takes drops")) {
+        spin(100);
+        input.drag(from, inspector->mapToScene(QPointF(inspector->width() / 2, inspector->height() / 2)));
+        check(waitFor([&] { return fxCount() == 1; }, 1000), "dropping on the Inspector applies to the picked clip");
+        c.undo();
+    }
+
+    c.select(video, false);
+    for (const char *name : {"Color", "Hue/Saturation", "Levels", "Mask", "Green Screen", "Vector Masks", "Drop Shadow"}) {
+        const QJsonObject before = clipById(c, video)->raw;
+        c.applyAdjust(QLatin1String(name));
+        check(clipById(c, video)->raw != before, name);
+        c.undo();
+        check(clipById(c, video)->raw == before, "the adjustment is one undo step");
+    }
+    check(c.dropEffect("look", c.colorLooks().value(0), video).contains("applied")
+              && c.dropEffect("transition", "dissolve", video).contains("added")
+              && clipById(c, video)->transitionIn,
+          "looks and transitions drop onto a clip");
+    for (const QVariant &track : c.rows())
+        for (const QVariant &item : track.toMap().value("clips").toList())
+            if (item.toMap().value("id").toString() == video) {
+                c.toggleTrackFlag(track.toMap().value("id").toString(), "locked");
+                break;
+            }
+    check(!c.effectAccepts("fx", video), "a locked track takes no drop");
+}
+
+// Batch F: track level, level meters and audio scrubbing.
+void audioChecks(ProjectController &c, QQuickWindow *window, Input &input, const QUrl &media)
+{
+    c.newProject(1920, 1080, 30);
+    c.setPref(QStringLiteral("timeline.audioScrub"), false);
+    c.importUrls({media});
+    spin(200);
+    if (!check(!c.media().isEmpty(), "audio: import"))
+        return;
+    c.addAssetToTimeline(c.media().first().toMap().value("id").toString(), 0);
+    const auto gain = [&] { return c.session().activeComposition().audioTracks.first().gainDB; };
+    const QString track = c.session().activeComposition().audioTracks.first().id;
+    spin(150);
+    QQuickItem *pill = find(window->contentItem(), QStringLiteral("trackGain_A1"));
+    if (check(pill, "audio: the track header has its level")) {
+        const QPointF at = pill->mapToScene(QPointF(pill->width() / 2, pill->height() / 2));
+        input.drag(at, at - QPointF(40, 0));
+        check(gain() < -4, "dragging the track level lowers it");
+        c.undo();
+        check(near(gain(), 0, 0.01), "the track level drag is one undo step");
+    }
+    c.setTrackGain(track, 40);
+    check(near(gain(), 12, 0.01), "the track level stops at +12 dB");
+    c.undo();
+
+    const int before = c.scrubCount();
+    c.setPlayhead(1.0);
+    spin(100);
+    check(c.scrubCount() == before, "no sound on scrubbing while it is off");
+    input.key(Qt::Key_S, Qt::ShiftModifier);
+    check(c.pref("timeline.audioScrub").toBool(), "Shift+S turns Audio Scrubbing on");
+    c.setPlayhead(0.5);
+    check(waitFor([&] { return c.scrubCount() > before; }, 3000) && c.scrubPeak() > 0.01,
+          "moving the playhead sounds the mix there");
+    input.key(Qt::Key_S, Qt::ShiftModifier);
+    check(!c.pref("timeline.audioScrub").toBool(), "Shift+S turns it off again");
+
+    c.setPlayhead(0);
+    check(c.levels().isEmpty(), "stopped meters are empty");
+    c.togglePlay();
+    const auto level = [&](const QString &id) { return c.levels().value(id).toList().value(0, -60).toDouble(); };
+    QQuickItem *meter = find(window->contentItem(), QStringLiteral("trackMeter_A1"));
+    const bool heard = waitFor([&] { return level(track) > -50 && level(QString()) > -50; }, 3000);
+    check(heard, "playing lights the track and output meters");
+    check(meter && meter->property("level").toDouble() > -50, "the header meter shows it");
+    c.togglePlay();
+    spin(50);
+    check(c.levels().isEmpty() && (!(meter = find(window->contentItem(), QStringLiteral("trackMeter_A1")))
+                                   || meter->property("level").toDouble() <= -60),
+          "stopping empties them");
+}
+
 int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDir, const QString &mediaDir,
                 const QStringList &warnings)
 {
@@ -411,16 +541,17 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         input.key(Qt::Key_Escape);
         check(!window->property("penTool").toBool(), "Escape turns the Pen tool off");
 
-        // Strip and Sticky are real switches; the Audio Scrubbing one would only store a preference.
+        // Strip, Sticky and Audio Scrubbing are real switches.
         check(find(window->contentItem(), QStringLiteral("stripChip")) != nullptr
                   && find(window->contentItem(), QStringLiteral("stickyChip")) != nullptr
-                  && find(window->contentItem(), QStringLiteral("audioChip")) == nullptr,
-              "Strip and Sticky chips, no Audio chip");
+                  && find(window->contentItem(), QStringLiteral("audioChip")) != nullptr,
+              "Strip, Sticky and Audio chips");
         input.key(Qt::Key_R, Qt::ShiftModifier);
         check(flag("timeline.sticky"), "Shift+R turns Sticky Edges on");
         input.key(Qt::Key_R, Qt::ShiftModifier);
         input.key(Qt::Key_S, Qt::ShiftModifier);
-        check(!flag("timeline.sticky") && !flag("timeline.audioScrub"), "Shift+R off; Shift+S stores nothing");
+        check(!flag("timeline.sticky") && flag("timeline.audioScrub"), "Shift+R off; Shift+S turns scrubbing on");
+        input.key(Qt::Key_S, Qt::ShiftModifier);
 
         QQuickItem *tl = find(window->contentItem(), QStringLiteral("timeline"));
         const double before = tl->property("pps").toDouble();
@@ -1522,6 +1653,8 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         c.discardRecovery();
     }
     gestureChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
+    effectChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
+    audioChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
     for (const QString &warning : warnings)
         std::printf("     %s\n", qPrintable(warning));
     check(warnings.isEmpty(), "no QML warnings");

@@ -198,7 +198,7 @@ struct AudioMixer::Impl {
 
     // Adds a composition's sound to `out`.
     void addComposition(const Project &project, const Composition &comp, double start, int frames,
-                        float *out, int depth)
+                        float *out, int depth, AudioLevels *levels = nullptr)
     {
         const bool solo = std::any_of(comp.audioTracks.begin(), comp.audioTracks.end(),
                                       [](const Track &t) { return t.solo; });
@@ -215,7 +215,7 @@ struct AudioMixer::Impl {
                 }
             }
             std::vector<float> bus;
-            if (!spans.empty()) bus.resize(size_t(frames) * 2);
+            if (!spans.empty() || levels) bus.resize(size_t(frames) * 2);
             for (const Clip &clip : comp.clips)
                 if (clip.trackId == track.id && clip.kind == QLatin1String("audio"))
                     addClip(project, comp, clip, timeline::dbToLinear(track.gainDB), start, frames,
@@ -223,6 +223,7 @@ struct AudioMixer::Impl {
             if (bus.empty()) continue;
             const double low = timeline::dbToLinear(std::max(-60.0, track.duckDB));
             auto first = spans.begin();
+            std::array<float, 2> peak{0.f, 0.f};
             for (int n = 0; n < frames; ++n) {
                 const double t = start + n / kRate;
                 while (first != spans.end() && first->second + 0.5 < t) ++first;
@@ -233,9 +234,13 @@ struct AudioMixer::Impl {
                 }
                 for (size_t ch = 0; ch < 2; ++ch) {
                     const size_t i = size_t(n) * 2 + ch;
-                    out[i] += bus[i] * float(gain);
+                    const float sample = bus[i] * float(gain);
+                    out[i] += sample;
+                    peak[ch] = std::max(peak[ch], std::abs(sample));
                 }
             }
+            if (levels)
+                levels->insert(track.id, peak);
         }
         // Precomp layers live on video tracks; a soloed audio track silences them.
         if (solo || depth >= timeline::kMaxPrecompDepth)
@@ -268,7 +273,7 @@ AudioMixer::AudioMixer() : d(std::make_unique<Impl>()) {}
 AudioMixer::~AudioMixer() = default;
 
 void AudioMixer::mix(const Project &project, const QString &compId, double startTime, int frames,
-                     float *interleavedStereo)
+                     float *interleavedStereo, AudioLevels *levels)
 {
     if (frames <= 0 || !interleavedStereo)
         return;
@@ -277,7 +282,15 @@ void AudioMixer::mix(const Project &project, const QString &compId, double start
         return;
     ++d->block;
     const Composition comp = project.view(compId);
-    d->addComposition(project, comp, startTime, frames, interleavedStereo, 0);
+    if (levels)
+        levels->clear();
+    d->addComposition(project, comp, startTime, frames, interleavedStereo, 0, levels);
+    if (levels) {
+        std::array<float, 2> peak{0.f, 0.f};
+        for (size_t i = 0; i < size_t(frames) * 2; ++i)
+            peak[i % 2] = std::max(peak[i % 2], std::abs(interleavedStereo[i]));
+        levels->insert(QString(), peak);
+    }
     for (size_t i = 0; i < size_t(frames) * 2; ++i)
         interleavedStereo[i] = std::clamp(interleavedStereo[i], -1.f, 1.f);
 }

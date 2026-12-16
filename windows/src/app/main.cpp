@@ -155,6 +155,7 @@ int main(int argc, char *argv[])
     engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
     engine.addImageProvider(QStringLiteral("wave"), new WaveformProvider);
     engine.addImageProvider(QStringLiteral("skim"), new SkimProvider);
+    engine.addImageProvider(QStringLiteral("fxthumb"), new EffectThumbProvider);
     engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}, {"history", QVariant::fromValue(&history)}, {"showHome", startsOnHome(testing, capture, files, opened)}});
     QStringList loadProblems;
     QObject::connect(&engine, &QQmlApplicationEngine::warnings, &engine, [&loadProblems](const QList<QQmlError> &list) {

@@ -16,15 +16,17 @@ Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (
 
 Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y/Z en el visor HECHOS. Vistas/orbita 3D y HUD de camara NO hechos (no es barato: requiere camara de inspeccion en el render). Conteos no recontados.
 
+Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo Adjust, medidores, track level y Audio Scrubbing HECHOS (ver filas). Voice Isolation NO (falta motor). Conteos no recontados.
+
 ## Top 25 huecos (MISSING/PARTIAL) por impacto en un editor de video
 
 1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
 2. **Transcripcion + captions** (generar, caption track, estilo, corregir palabras, quemar en el video): Windows solo exporta `.srt` si el proyecto ya trae captions. L, H.
 3. **Interaccion directa en el visor**: titulos, gizmo X/Y/Z y target de tracking **HECHO (batch D)**; **sigue MISSING**: HUD de camara y vistas/orbita 3D. M, M.
 4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi, sin RAM-preview/Disk cache). L, H.
-5. **Panel Effects**: arrastrar sobre clip/timeline, miniaturas, galeria, grupo Adjust, presets Stylize (Windows: solo doble clic). M, H.
+5. **Panel Effects**: arrastrar sobre clip e Inspector, miniaturas (FX y Looks) y grupo Adjust **HECHO (batch E)**; **falta**: vista galeria, presets Stylize, miniaturas de transiciones. S, L.
 6. **Gestos del timeline**: marquee, asas de fundido, rubber band de ganancia y borde de transicion **HECHO (batch B)**; **sigue MISSING**: hover-scrub de clip. S, L.
-7. **Audio metering y scrub**: medidores por pista y de salida, Audio Scrubbing, track level en cabecera. M, H.
+7. ~~Audio metering y scrub~~ **HECHO (batch F)**: medidores por pista y de salida, Audio Scrubbing (Shift+S), track level en cabecera.
 8. ~~**Editor de Shape y de Particulas en el Inspector**~~ **HECHO (batch C)**.
 9. ~~**Sticky Edges** y **Filmstrips**~~ **HECHO (batch B)**: Shift+R / chip Sticky (trim), chip Strip.
 10. **Export**: codec menu (HEVC, AV1, DNxHR, ProRes XQ, CineForm, UT, QT-RLE), Shape/reframe 9:16-1:1-4:5, Background, HDR HLG, MP3, EXR, FCPXML (parte limitada por el FFmpeg LGPL). M-L, M-H.
@@ -82,7 +84,7 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 | Inspector | Particles: Sprite, Rate, Life, Speed, Direction, Spread, Gravity, Size/End size, Origin X/Y, Line width, Seed, Fade/End colour, Start filled | HAS (batch C; `tst_batchc`, selftest) | `InspectorPanel.qml` seccion Particles, `EditSession::setParticles` | - | - |
 | Inspector | Playback: Volume, Speed | HAS | `InspectorPanel.qml:620-632` | - | - |
 | Inspector | Speed ramp con grafico de 4 puntos | HAS | `InspectorPanel.qml:633-796` | - | - |
-| Inspector | Voice Isolation (Amount, voz/polish) | MISSING (renderer lo marca no soportado) | `media/renderer.cpp` (add "Voice isolation") | L | M |
+| Inspector | Voice Isolation (Amount, voz/polish) | MISSING (batch F: omitido; lo enlazado de FFmpeg no incluye avfilter ni hay modelo de separacion) | `media/renderer.cpp` (add "Voice isolation") | L | M |
 | Inspector | Transform: Scale, Position X/Y, Rotation, Opacity, Blend mode (17) | HAS | `InspectorPanel.qml:798-841`, `media/blend.h` | - | - |
 | Inspector | Transform: Anchor 2D | MISSING (`motion_anchor` unsupported) | `mcp/mcptools.cpp:34` | M | M |
 | Inspector | Transform: botones Frame / Safe 80% / alinear (6 iconos) | PARTIAL: Align/Distribute existen en menu Clip, no en Inspector | `app/qml/Main.qml` Clip > Align | S | L |
@@ -121,8 +123,8 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 |---|---|---|---|---|---|
 | Effects | 59 FX (47 `FXLibrary` + 12 Deathcore): mismos `kind` | HAS (CPU) | `core/fxcatalog.cpp:7-65`, `media/fx*.cpp` | - | - |
 | Effects | Aplicar FX por doble clic | HAS | `ToolPanel.qml` (`applyEffect`) | - | - |
-| Effects | Aplicar FX arrastrando desde el panel al clip/timeline | MISSING | `ToolPanel.qml` sin Drag; TimelinePanel DropArea solo `moga/asset` (:963) | M | H |
-| Effects | Miniaturas / vista galeria / grupo Adjust del panel | MISSING | `ToolPanel.qml` | M | M |
+| Effects | Aplicar FX arrastrando desde el panel al clip/timeline | HAS (batch E: tambien looks, transiciones, Adjust y animaciones de texto, al clip o al Inspector; un paso de deshacer) | `ToolPanel.qml`, `TimelinePanel.qml`, `ProjectController::dropEffect` | - | - |
+| Effects | Miniaturas / vista galeria / grupo Adjust | PARTIAL (batch E: miniaturas de FX y Looks y grupo Adjust sin Blend, que ya esta siempre en el Inspector; **falta** vista galeria) | `ToolPanel.qml`, `thumbnailprovider.h` | S | L |
 | Effects | Grupos Blur&Sharpen, Light&Glow, Distort, Retro, Stylize, Color, Looks | HAS (lista por texto) | `ToolPanel.qml` | - | - |
 | Effects | Presets Stylize (Mirror, Vignette...) de un clic | PARTIAL: solo FX de categoria stylize; presets de `Stylize.presets` no | `ToolPanel.qml` | S | L |
 | Effects | Looks integrados + Deathcore (15) | HAS | `media/looks.cpp` | - | - |
@@ -138,7 +140,7 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 | Transitions | Add Dissolve en playhead (Ctrl+D) | HAS | `Main.qml:660` | - | - |
 | Transitions | Transicion In/Out por clip + longitud | HAS | `InspectorPanel.qml:1619-1650`, `setTransitionKind/Duration` | - | - |
 | Transitions | Arrastrar el borde de la transicion en el timeline | HAS (batch B: 0.1-5 s, un paso de deshacer, el dip crece a ambos lados) | `TimelinePanel.qml` (`transitionMark`), `EditSession::transitionSpan` | - | - |
-| Transitions | Aplicar desde el panel por drag | MISSING | ver Effects | M | M |
+| Transitions | Aplicar desde el panel por drag | HAS (batch E) | ver Effects | - | - |
 | Transitions | Menu contextual Transition In/Out (por clip) | PARTIAL: Add Dissolve / Remove Transition | `TimelinePanel.qml:960-1000` | S | L |
 
 ### 4. Text / Shapes / Particles / Color panels
@@ -209,7 +211,7 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 | Timeline | Freeze Frame, Reverse, Detach Audio, Even Out Levels | HAS | `Main.qml` Clip | - | - |
 | Timeline | Copy/Paste Properties; Match Sequence to Clip; Reveal in Media | HAS | `Main.qml:733-740` | - | - |
 | Timeline | Chips Cam/Light/Null, Pen, Select/Cut, T Text, Solid | HAS | `TimelinePanel.qml` toolbar | - | - |
-| Timeline | Soltar efecto arrastrado desde el panel | MISSING | ver Effects | M | H |
+| Timeline | Soltar efecto arrastrado desde el panel | HAS (batch E: resalta el clip que lo acepta) | ver Effects | - | - |
 | Timeline | Soltar medios con vista previa de borde (drop outline) | PARTIAL: DropArea `moga/asset` | `TimelinePanel.qml:963` | S | L |
 | Timeline | Previsualizar el fotograma al arrastrar un borde | no verificado | - | S | L |
 | Timeline | Undo/Redo con nombre ("Undo Split") | PARTIAL: Undo/Redo sin nombre | `Main.qml:646-647` | S | L |
@@ -231,7 +233,7 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 | Viewer | Target de tracking / handles de planar | HAS (batch D: target de punto arrastrable; Mac tampoco tiene handles de planar en el visor) | `ViewerLayerControls.qml` | - | - |
 | Viewer | 3D viewport: Active Cam, Orbit, Top/Front/Left/Right, Reset Orbit | MISSING | sin hits "orbit" | L | M |
 | Viewer | HUD de camara 3D | MISSING | - | S | L |
-| Viewer | Medidor de nivel de salida (L/R) | MISSING | sin hits "meter" | M | M |
+| Viewer | Medidor de nivel de salida (L/R) | HAS (batch F: pico real de la mezcla) | `LevelMeter.qml`, `mixer.cpp` | - | - |
 | Viewer | Menu "+" de camara/luz 3D con presets de lente | PARTIAL: menu Clip con presets; no en el visor | `Main.qml` New 3D Camera | S | L |
 | Viewer | Aviso de funciones no soportadas | HAS (extra de Windows) | `CompositionPanel.qml` ("This project uses features...") | - | - |
 | Viewer | Source Monitor (Mark In/Out, insertar rango) | HAS | `SourceMonitor.qml`, `insertAssetRange` | - | - |
@@ -248,8 +250,8 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 | Audio | Even Out Levels | HAS (medicion 50 ms) | `evenOutLevels` | - | - |
 | Audio | Loudness BS.1770 al exportar (-14/-16/-23) | HAS (pico de muestra, no true-peak) | `media/loudness.cpp` | S | L |
 | Audio | True peak limiter | MISSING | sin `limiter` | S | L |
-| Audio | Medidores de pista y salida (Meters.swift) | MISSING | - | M | H |
-| Audio | Audio Scrubbing (sonar al arrastrar el playhead) | MISSING (retirado) | `TimelinePanel.qml:17-20`, mixer existe | M | M |
+| Audio | Medidores de pista y salida (Meters.swift) | HAS (batch F: pico L/R de la mezcla real; en pista se muestra el mayor) | `mixer.cpp`, `player.cpp`, `LevelMeter.qml` | - | - |
+| Audio | Audio Scrubbing (sonar al arrastrar el playhead) | HAS (batch F: rafaga de 80 ms de la mezcla; Shift+S, chip Audio, menu View) | `player.cpp` (`AudioWorker::scrub`) | - | - |
 | Audio | Voice Isolation / AudioEnhancer (3 stems) | MISSING | `renderer.cpp` aviso | L | M |
 | Audio | Waveform del clip | HAS | `thumbnail`/`WaveformProvider` | - | - |
 | Audio | Detach Audio | HAS | `detachAudio` | - | - |
@@ -380,7 +382,7 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 | Menus | Clip (todo el menu: split ... Add Track) | HAS | `Main.qml:650-780` | - | - |
 | Menus | Mark (In, Out, Clear, Marker) | HAS | `Main.qml:779-781` | - | - |
 | Menus | View: Zoom, Snapping, Skimming, Loop, Full Screen | HAS | `Main.qml` | - | - |
-| Menus | View: Sticky Edges, Audio Scrubbing, Filmstrips | PARTIAL: Sticky Edges y Filmstrips (batch B); falta Audio Scrubbing | ver Timeline | M | M |
+| Menus | View: Sticky Edges, Audio Scrubbing, Filmstrips | HAS (batch B + F) | ver Timeline | - | - |
 | Menus | Window: Media/Effects/Text&Shapes/Color/Inspector, Previous/Next Tab, 5 workspaces | HAS | `Main.qml` | - | - |
 | Menus | Help: Shortcuts, About, Licenses | HAS | `Main.qml:820` | - | - |
 | Menus | Import Lottie | HAS (extra Windows) | `Main.qml` | - | - |
@@ -393,7 +395,7 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 | Shortcuts | New/Open/Save/SaveAs/Import/Export/Close/Undo/Redo | HAS (Ctrl en vez de Cmd) | `Main.qml:960-980` | - | - |
 | Shortcuts | Transport (Space, frame, edit, loop L, F), tools V/A/C, M, I/O, Shift+X | HAS | `Main.qml:990-1010` | - | - |
 | Shortcuts | Clip: split, dissolve, detach, duplicate, freeze, reverse, copy/paste props/grade, ripple, reveal | HAS | `Main.qml` | - | - |
-| Shortcuts | Sticky (Shift+R), Audio Scrubbing (Shift+S), Package (Ctrl+Shift+P) | PARTIAL: Shift+R (batch B) | ver Settings/Timeline | S | L |
+| Shortcuts | Sticky (Shift+R), Audio Scrubbing (Shift+S), Package (Ctrl+Shift+P) | PARTIAL: Shift+R (batch B), Shift+S (batch F) | ver Settings/Timeline | S | L |
 | Shortcuts | U/P/S/R/T reveal de propiedades | MISSING | `docs/WINDOWS-UI-PARITY.md` | M | M |
 | Shortcuts | G (Pen), `'` (Safe margins), Ctrl+Shift+[ ] | HAS | `Main.qml` | - | - |
 | Shortcuts | Atajos reconfigurables + `list_shortcuts/set_shortcut` | MISSING | `mcptools.cpp:35-36` | M | M |

@@ -12,6 +12,14 @@ Rectangle {
     property string note
     property var closed: ({})
     signal editingDone
+    // Dragging a row onto a clip (the window draws the ghost and drops it).
+    signal itemDragged(var item, point scenePosition)
+    signal itemDropped
+    readonly property var draggable: ["fx", "transition", "look", "adjust", "text"]
+    readonly property var adjustments: ["Color", "Hue/Saturation", "Levels", "Mask", "Green Screen", "Vector Masks", "Drop Shadow"]
+    function thumbOf(item) {
+        return item.type === "fx" || item.type === "look" ? "image://fxthumb/" + item.type + "/" + encodeURIComponent(item.id) : ""
+    }
 
     color: Theme.panel
 
@@ -31,7 +39,7 @@ Rectangle {
     readonly property var groups: {
         const catalog = controller.effectCatalog
         const fx = category => catalog.filter(d => d.category === category).map(d => ({
-            name: d.name, type: "fx", id: d.kind, tip: "Double-click to apply to the selected clip."
+            name: d.name, type: "fx", id: d.kind, tip: "Drag onto a clip, or double-click to apply to the selected clip."
         }))
         const result = []
         if (mode === "effects") {
@@ -40,7 +48,7 @@ Rectangle {
             result.push({ name: "Distort", items: fx("distort") })
             result.push({ name: "Retro", items: fx("retro") })
             result.push({ name: "Transitions", items: transitionKinds.map((k, i) => ({
-                name: transitionNames[i], type: "transition", id: k, tip: "Goes at the start of a clip that follows another." })) })
+                name: transitionNames[i], type: "transition", id: k, tip: "Drag onto a clip that follows another, or double-click: it goes at its start." })) })
             result.push({ name: "Particles", items: particles.map(p => ({
                 name: p[0], type: "particles", id: p[1], tip: "Adds an emitter at the playhead." })) })
         } else if (mode === "textShape") {
@@ -52,7 +60,9 @@ Rectangle {
             result.push({ name: "Stylize", items: fx("stylize") })
             result.push({ name: "Color", items: fx("color") })
             result.push({ name: "Looks", items: controller.colorLooks.map(l => ({
-                name: l, type: "look", id: l, tip: "Colour look." })) })
+                name: l, type: "look", id: l, tip: "Colour look. Drag onto a clip or double-click." })) })
+            result.push({ name: "Adjust", items: adjustments.map(a => ({
+                name: a, type: "adjust", id: a, tip: "Drag onto a clip or double-click: switches it on for the Inspector." })) })
         }
         const q = query.trim().toLowerCase()
         if (q === "")
@@ -66,6 +76,7 @@ Rectangle {
         case "fx": note = controller.applyEffect(item.id); break
         case "transition": note = controller.applyTransition(item.id); break
         case "look": note = controller.applyLook(item.id); break
+        case "adjust": note = controller.applyAdjust(item.id); break
         case "text": note = controller.applyTextAnimation(item.id); break
         case "shape": controller.addShape(item.id); note = item.name + " added at the playhead."; break
         case "particles": controller.addParticles(item.id); note = item.name + " added at the playhead."; break
@@ -169,10 +180,43 @@ Rectangle {
                             ToolTip.visible: rowHover.hovered
                             ToolTip.delay: 600
                             ToolTip.text: row.modelData.tip
-                            TapHandler { onDoubleTapped: panel.run(row.modelData) }
+                            objectName: "tool_" + row.modelData.type + "_" + row.modelData.id
+                            readonly property string thumb: panel.thumbOf(row.modelData)
+                            MouseArea {
+                                anchors.fill: parent
+                                preventStealing: true
+                                property point origin
+                                property bool dragging: false
+                                onPressed: mouse => { origin = Qt.point(mouse.x, mouse.y); dragging = false }
+                                onPositionChanged: mouse => {
+                                    if (!pressed || panel.draggable.indexOf(row.modelData.type) < 0)
+                                        return
+                                    if (!dragging && Math.abs(mouse.x - origin.x) + Math.abs(mouse.y - origin.y) > 8)
+                                        dragging = true
+                                    if (dragging)
+                                        panel.itemDragged(row.modelData, mapToItem(null, mouse.x, mouse.y))
+                                }
+                                onReleased: {
+                                    if (!dragging)
+                                        return
+                                    dragging = false
+                                    panel.itemDropped()
+                                }
+                                onDoubleClicked: panel.run(row.modelData)
+                            }
+                            Image {
+                                x: 22
+                                anchors.verticalCenter: parent.verticalCenter
+                                visible: row.thumb !== ""
+                                width: 32
+                                height: 20
+                                sourceSize: Qt.size(64, 40)
+                                source: row.thumb
+                                asynchronous: true
+                            }
                             Text {
-                                x: 26
-                                width: parent.width - 36
+                                x: row.thumb !== "" ? 62 : 26
+                                width: parent.width - x - 10
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: row.modelData.name
                                 textFormat: Text.PlainText

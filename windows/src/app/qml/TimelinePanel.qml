@@ -15,14 +15,17 @@ Rectangle {
         controller.setPref("timeline.skimming", skimming)
     }
     // Sticky Edges (Shift+R): a trimmed edge carries what touches the clip's end (ProjectController::drag).
-    // Filmstrips: frames along video clips. (The Mac's Audio Scrubbing is not here: Windows plays no sound
-    // while scrubbing.)
+    // Filmstrips: frames along video clips.
+    // Audio Scrubbing (Shift+S): hear the mix while the playhead is dragged, stepped or skimmed.
+    readonly property bool audioScrub: (controller.prefsRevision, controller.pref("timeline.audioScrub", false) === true)
+    function toggleAudioScrub() { controller.setPref("timeline.audioScrub", !audioScrub) }
     readonly property bool sticky: (controller.prefsRevision, controller.pref("timeline.sticky", false) === true)
     readonly property bool filmstrips: (controller.prefsRevision, controller.pref("timeline.filmstrips", true) === true)
     function toggleSticky() { controller.setPref("timeline.sticky", !sticky) }
     function toggleFilmstrips() { controller.setPref("timeline.filmstrips", !filmstrips) }
     // The marquee being drawn (lane coordinates), and the value shown by the pointer while dragging.
     property var marquee: null
+    property string effectTarget // the clip a dragged panel item would land on
     property var bubble: null
     // The Mac's gain line: 0 dB at 0.3 of the clip's height, +12 at 0.1, -60 at 0.92.
     function gainNorm(db) { return db >= 0 ? 0.3 - db / 12 * 0.2 : 0.3 - db / 60 * 0.62 }
@@ -406,11 +409,13 @@ Rectangle {
         y: timeline.toolbarY + (timeline.toolbarHeight - 24) / 2
         spacing: 4
         ToolButton {
+            visible: timeline.width >= 900 // narrower, the "+ Video" / "+ Audio" rows under the tracks do this
             text: "+ V"
             tip: "Add Video Track"
             onClicked: timeline.controller.addTrack("video")
         }
         ToolButton {
+            visible: timeline.width >= 900 // narrower, the "+ Video" / "+ Audio" rows under the tracks do this
             text: "+ A"
             tip: "Add Audio Track"
             onClicked: timeline.controller.addTrack("audio")
@@ -434,6 +439,13 @@ Rectangle {
             tip: "Filmstrips"
             active: timeline.filmstrips
             onClicked: timeline.toggleFilmstrips()
+        }
+        ToolButton {
+            objectName: "audioChip"
+            text: "Audio"
+            tip: "Audio Scrubbing (Shift+S): hear sound while dragging the playhead or skimming"
+            active: timeline.audioScrub
+            onClicked: timeline.toggleAudioScrub()
         }
         ToolButton {
             text: "Skim"
@@ -692,7 +704,7 @@ Rectangle {
                 }
                 Text {
                     x: head.modelData.kind === "video" ? 100 : 127
-                    width: head.modelData.kind === "video" ? 82 : parent.width - x - 6
+                    width: head.modelData.kind === "video" ? 82 : parent.width - x - 86
                     anchors.verticalCenter: parent.verticalCenter
                     // The selected clip of the track, or else its first one.
                     text: {
@@ -838,6 +850,42 @@ Rectangle {
                 }
             }
         }
+        // Track level and meter of the audio tracks. Counted, not listed: the pill must outlive the rows,
+        // which are rebuilt at every step of its own drag.
+        Repeater {
+            model: timeline.controller.rows.length
+            delegate: Row {
+                id: level
+                required property int index
+                readonly property var track: timeline.controller.rows[index] ?? ({})
+                visible: track.kind === "audio"
+                x: parent.width - width - 6
+                y: index * timeline.rowHeight - timeline.scrollY + 4
+                spacing: 6
+                ScrubValue {
+                    objectName: "trackGain_" + (level.track.label ?? "")
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 62
+                    height: 20
+                    value: level.track.gainDB ?? 0
+                    step: 0.2
+                    from: -60
+                    to: 12
+                    decimals: 1
+                    suffix: " dB"
+                    onStarted: timeline.controller.beginEdit("Track Level")
+                    onMoved: next => timeline.controller.setTrackGain(level.track.id, next)
+                    onFinished: timeline.controller.endEdit()
+                }
+                LevelMeter {
+                    objectName: "trackMeter_" + (level.track.label ?? "")
+                    controller: timeline.controller
+                    track: level.track.id ?? "-"
+                    width: 6
+                    height: 32
+                }
+            }
+        }
     }
 
     Item {
@@ -867,6 +915,16 @@ Rectangle {
                         id: block
                         required property var modelData
                         readonly property bool picked: timeline.controller.selection.indexOf(modelData.id) >= 0
+                        Rectangle {
+                            objectName: "effectTarget"
+                            anchors.fill: parent
+                            z: 5
+                            visible: timeline.effectTarget === block.modelData.id
+                            color: Qt.alpha(Theme.accent, 0.28)
+                            border.color: Theme.accent
+                            border.width: 2
+                            radius: 4
+                        }
                         readonly property string wave: {
                             if (block.modelData.kind !== "audio" || !block.modelData.assetId
                                 || !(block.modelData.duration > 0))
@@ -1342,6 +1400,27 @@ Rectangle {
             }
         }
 
+        DropArea {
+            anchors.fill: parent
+            keys: ["moga/effect"]
+            function clipUnder(x, y, type) {
+                const found = pointer.hit(x, y)
+                return found && timeline.controller.effectAccepts(type, found.clip.id) ? found.clip.id : ""
+            }
+            onPositionChanged: drag => timeline.effectTarget = clipUnder(drag.x, drag.y, drag.source.effect.type)
+            onExited: timeline.effectTarget = ""
+            onDropped: drop => {
+                const item = drop.source.effect
+                const id = clipUnder(drop.x, drop.y, item.type)
+                timeline.effectTarget = ""
+                if (id === "")
+                    return
+                // Deferred: applying rebuilds the rows this drag is over.
+                const controller = timeline.controller
+                Qt.callLater(() => controller.notify(controller.dropEffect(item.type, item.id, id)))
+                drop.accept()
+            }
+        }
         DropArea {
             anchors.fill: parent
             keys: ["moga/asset"]

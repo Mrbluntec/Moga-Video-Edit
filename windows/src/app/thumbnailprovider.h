@@ -1,6 +1,11 @@
 #pragma once
 
+#include "../media/fxstack.h"
+#include "../media/looks.h"
 #include "../media/thumbnail.h"
+
+#include <QJsonArray>
+#include <QPainter>
 
 #include <QQuickImageProvider>
 #include <QUrl>
@@ -89,6 +94,54 @@ public:
             result = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
             result.fill(Qt::transparent);
         }
+        if (size)
+            *size = result.size();
+        return result;
+    }
+};
+
+// Effect and look thumbnails of the Effects panel: the real effect on a small sample picture.
+// id is "fx/<kind>" or "look/<encoded name>".
+class EffectThumbProvider final : public QQuickImageProvider {
+public:
+    EffectThumbProvider() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
+
+    static QImage sample()
+    {
+        QImage image(96, 60, QImage::Format_ARGB32_Premultiplied);
+        QPainter p(&image);
+        QLinearGradient sky(0, 0, 96, 60);
+        sky.setColorAt(0, QColor(40, 70, 160));
+        sky.setColorAt(1, QColor(230, 140, 80));
+        p.fillRect(image.rect(), sky);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(250, 235, 180));
+        p.drawEllipse(QPointF(68, 18), 10, 10);
+        p.setBrush(QColor(30, 110, 70));
+        p.drawPolygon(QPolygonF{{0, 60}, {30, 24}, {58, 60}});
+        p.setBrush(Qt::white);
+        p.drawRect(QRectF(60, 36, 22, 14));
+        return image;
+    }
+    static QImage render(const QString &id)
+    {
+        const QString type = id.section(QLatin1Char('/'), 0, 0);
+        const QString name = QUrl::fromPercentEncoding(id.section(QLatin1Char('/'), 1).toUtf8());
+        QImage image = sample();
+        if (type == QLatin1String("look")) {
+            moga::looks::apply(image, {{QStringLiteral("look"), name}});
+        } else {
+            moga::Clip clip;
+            clip.raw.insert(QStringLiteral("fx"), QJsonArray{QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("THUMB")}, {QStringLiteral("kind"), name}}});
+            moga::fx::render(image, clip, 0.5, 1.3);
+        }
+        return image;
+    }
+    QImage requestImage(const QString &id, QSize *size, const QSize &) override
+    {
+        const QImage result = render(id);
         if (size)
             *size = result.size();
         return result;
