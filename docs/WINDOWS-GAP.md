@@ -12,6 +12,8 @@ Esfuerzo: S (horas), M (1-2 dias), L (varios dias o dependencia externa). Impact
 Filas inventariadas: 252 (areas 1-21). **HAS 125 | PARTIAL 32 | MISSING 93 | n/a o no verificado 2.**
 Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS, ~12 % PARTIAL, ~34 % MISSING (estimado, no recontado). Las MISSING de mas peso son captions/transcripcion, Magic, GPU, modelos 3D y copiar/pegar clips.
 
+Batch G (2026-12-16): captions y transcripcion (whisper.cpp opcional, `-DWHISPER_DIR`) HECHOS; no hay transcripcion automatica al importar, ni carpetas, ni etiquetas de imagen. Conteos sin recontar.
+
 Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (ver filas). Zoom/Axis graphs e histograma de Levels NO hechos. Los conteos de arriba no se han recontado tras este lote.
 
 Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y/Z en el visor HECHOS. Vistas/orbita 3D y HUD de camara NO hechos (no es barato: requiere camara de inspeccion en el render). Conteos no recontados.
@@ -21,7 +23,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 ## Top 25 huecos (MISSING/PARTIAL) por impacto en un editor de video
 
 1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
-2. **Transcripcion + captions** (generar, caption track, estilo, corregir palabras, quemar en el video): Windows solo exporta `.srt` si el proyecto ya trae captions. L, H.
+2. ~~Transcripcion + captions~~ **HECHO (batch G)**: whisper.cpp local en hilo propio (progreso, cancelar, auto/es/en), pista de captions, texto y estilo editables, quemado en preview y export, en el `.srt`. Falta: transcribir al importar.
 3. **Interaccion directa en el visor**: titulos, gizmo X/Y/Z y target de tracking **HECHO (batch D)**; **sigue MISSING**: HUD de camara y vistas/orbita 3D. M, M.
 4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi, sin RAM-preview/Disk cache). L, H.
 5. **Panel Effects**: arrastrar sobre clip e Inspector, miniaturas (FX y Looks) y grupo Adjust **HECHO (batch E)**; **falta**: vista galeria, presets Stylize, miniaturas de transiciones. S, L.
@@ -56,7 +58,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | D. Visor | Titulos arrastrables, gizmo X/Y/Z, target de tracking, medidor de salida, vistas 3D (Active Cam/Top/Front/Left/Right + orbita) | L | `ViewerLayerControls.qml`, `viewerxform.*` |
 | E. Effects panel pro | Drag&drop a clip/timeline, miniaturas generadas, vista galeria, grupo Adjust | M | `ToolPanel.qml` + `thumbnailprovider.h` |
 | F. Audio | medidores, Audio Scrubbing (mixer ya existe), true peak, Voice Isolation (necesita modelo, decidir libreria) | L | `media/mixer.cpp`, `loudness.cpp` |
-| G. Captions | Transcripcion (whisper.cpp u otro), caption track, estilos, quemado en render, corregir palabras | L | `media/captions.*` solo exporta SRT; ver `docs/WINDOWS-MAGIC.md` |
+| G. Captions | **HECHO (batch G)**: whisper.cpp, caption track, estilos, quemado, corregir palabras | L | `media/{speech,transcripts,captiontrack,captionpaint}.*`, `app/captioncontroller.cpp`, `mcp/mcpspeech.cpp` |
 | H. Medios y Magic | carpetas enlazadas, AgentConnect + Magic Local (analisis, notas, `look_at_media`, `download_media` y cortar silencios: **HECHO batch H**) | L | `media/analyze.*`, `mcp/mcpmedia.cpp` |
 | I. Export | menu de codec, Shape/reframe, Background, HDR, FCPXML; MP3/HEVC/AV1/DNxHR/EXR dependen del build de FFmpeg | M-L | `ExportSheet.qml`, `exporter.*` |
 | J. GPU | QRhi/shaders para FX, transiciones, 3D; RAM preview | L | fase 4 pendiente |
@@ -114,7 +116,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Inspector | Keyframe: rombo set/remove, flechas prev/next, menu de curva (9 easings), borrar todas | HAS (menu Easing; bezier sin manijas, igual que Mac) | `InspectorPanel.qml:128-200`, `stepKey/setKeyEase` | - | - |
 | Inspector | Pre-composition: boton "Open Pre-comp" | PARTIAL: doble clic en el clip abre la comp; sin seccion | `TimelinePanel.qml:946` | S | L |
 | Inspector | Null Object: texto/explicacion + parent column | PARTIAL: se crea, parent por combo | `Main.qml` New 3D Null | S | L |
-| Inspector | Caption: palabras (editar/borrar) y Style (Size, Position) | MISSING | sin hits en qml | M | M |
+| Inspector | Caption: palabras (editar/borrar) y Style (Size, Position, colores, resaltado, contorno) | HAS (lista de todas las captions; Mac muestra la seleccionada) | `InspectorPanel.qml` | - | - |
 | Inspector | Info del clip / Sequence info (panel Info) | HAS | `DockArea.qml:80-110` | - | - |
 
 ### 2. Effects (59 FX), Looks y Stylize
@@ -205,7 +207,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Timeline | Track: blend mode (columna MODE), parent (PARENT), switches 3D/MB/SW | HAS | `TimelinePanel.qml` cabeceras | - | - |
 | Timeline | Track: nivel (volumen de pista) con deslizador | MISSING | sin `trackLevel` | S | M |
 | Timeline | Duck Under otra pista | HAS | `TimelinePanel.qml` ("Duck Under","Down") | - | - |
-| Timeline | Captions track (seleccion, borrar, estilo, ocultar) | MISSING | sin hits | L | H |
+| Timeline | Captions track | PARTIAL: carril con click para ir; editar/ocultar/borrar en Inspector; sin seleccion ni Delete en el carril | `TimelinePanel.qml` | S | M |
 | Timeline | Composition tabs: +, Back to Main, badge WxH fps; rename/delete | HAS | `TimelinePanel.qml:77-207` | - | - |
 | Timeline | Pre-compose / New Composition / abrir precomp | HAS | `Main.qml`, `projectcontroller.h` | - | - |
 | Timeline | Freeze Frame, Reverse, Detach Audio, Even Out Levels | HAS | `Main.qml` Clip | - | - |
@@ -276,8 +278,8 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Export | Shape: Sequence / Vertical 9:16 / Square / Portrait 4:5 (recorte + reframe) | MISSING | `mcpedit.cpp:1642` | M | H |
 | Export | Background: Transparent/Opaque como fila propia | PARTIAL: alfa por formato elegido | `ExportSheet.qml` | S | L |
 | Export | HDR HLG (HEVC) | MISSING | `mcpedit.cpp:1442` | L | L |
-| Export | Captions SRT sidecar | HAS (ampliacion; requiere captions existentes) | `media/captions.*` | - | - |
-| Export | Captions quemadas (CaptionRenderer) | MISSING | `renderer.cpp` aviso "Captions" | L | H |
+| Export | Captions SRT sidecar | HAS (titulos y captions; ampliacion, Mac no exporta SRT) | `media/captions.*` | - | - |
+| Export | Captions quemadas (CaptionRenderer) | HAS | `media/captionpaint.*` | - | - |
 | Export | Preview en la hoja + resumen de tamano | HAS | `ExportSheet.qml` | - | - |
 | Export | Progreso, cancelar, abrir al terminar | HAS | `cancelExport`, `ExportProgress` equivalente | - | - |
 | Export | Export Lottie | HAS (alcance acotado) | `media/lottieexport.cpp` | - | - |
@@ -307,12 +309,12 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
-| Captions | Transcribe (Speech) tras importar, cache en disco | MISSING | `mcptools.cpp:21` | L | H |
-| Captions | Add Captions / caption track / editar palabras / estilo | MISSING | sin hits | L | H |
-| Captions | Karaoke (palabra activa resaltada) en render | MISSING | `renderer.cpp` aviso | L | M |
-| Captions | Speech language (Settings) | MISSING (retirado) | `SettingsDialog.qml` | S | M |
+| Captions | Transcribe (whisper.cpp), cache en disco | PARTIAL: bajo demanda, no al importar | `media/speech.*` | S | M |
+| Captions | Add Captions / caption track / editar palabras / estilo | HAS (menu Clip, Inspector) | `app/captioncontroller.cpp` | - | - |
+| Captions | Karaoke (palabra activa resaltada) en render | HAS | `media/captionpaint.cpp` | - | - |
+| Captions | Speech language (Settings): Automatico/es/en y modelo | HAS | `SettingsDialog.qml` | - | - |
 | Captions | Export SRT | HAS | `exportCaptions` | - | - |
-| Captions | Buscar por lo dicho (`search_media`) | MISSING | `mcptools.cpp:24` | L | M |
+| Captions | Buscar por lo dicho (`search_media`) | PARTIAL: `said` si; `shows` solo nombres y notas (sin etiquetado de imagen) | `mcp/mcpspeech.cpp` | L | M |
 
 ### 13. Tracking
 
@@ -365,7 +367,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Settings | Media layout Thumbnails/List | HAS | `SettingsDialog.qml:199-210` | - | - |
 | Settings | Show time as (timecode / 0:05.50) | HAS (batch A, `timeformat.cpp`, pref `timeStyle`) | `SettingsDialog.qml` | S | M |
 | Settings | Auto-save toggle | PARTIAL: intervalo fijo 15 s, texto distinto | `SettingsDialog.qml:176` | S | L |
-| Settings | Speech language | MISSING | ver Captions | S | M |
+| Settings | Speech language | HAS | `SettingsDialog.qml` | - | - |
 | Settings | FCPXML toggle | MISSING | - | S | L |
 | Settings | Pestana Shortcuts (rebind, conflictos, restaurar) | MISSING | `ShortcutsDialog.qml` es solo lista | M | M |
 | Settings | Pestana Magic (Enable Magic, Show at work, AI apps con Connect) | MISSING | sin hits | M | M |
@@ -407,8 +409,8 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
 | MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
-| MCP | 104 tools listadas: 90 reales, 14 "not supported on Windows yet" (batch H) | PARTIAL | `mcp/mcptools.cpp` | - | - |
-| MCP | Unsupported (14): get_transcript, search_media, set_captions, auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor, list_shortcuts, set_shortcut | MISSING | idem | M-L | M |
+| MCP | 104 tools listadas: 93 reales, 11 "not supported on Windows yet" (batch G) | PARTIAL | `mcp/mcptools.cpp` | - | - |
+| MCP | Unsupported (11): auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor, list_shortcuts, set_shortcut | MISSING | idem | M-L | M |
 | MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, formats/codecs, reframe, HDR | PARTIAL | `mcpedit.cpp:124,228,241,785,1296,1383,1442,1477,1617,1626,1642` | M | M |
 | MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
 | MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |

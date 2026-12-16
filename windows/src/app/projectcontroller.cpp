@@ -105,6 +105,7 @@ ProjectController::ProjectController(QObject *parent) : QObject(parent)
 
 ProjectController::~ProjectController()
 {
+    shutdownSpeech();
     if (m_proxyThread) {
         *m_cancelProxies = true;
         m_proxyThread->wait();
@@ -145,8 +146,10 @@ void ProjectController::refresh()
     if (!m_proxies.isEmpty() && pref(QStringLiteral("useProxies"), true).toBool()) {
         Project preview = project;
         for (MediaAsset &a : preview.assets)
-            if (const auto it = m_proxies.constFind(a.id); it != m_proxies.constEnd())
+            if (const auto it = m_proxies.constFind(a.id); it != m_proxies.constEnd()) {
+                a.raw.insert(QStringLiteral("mogaOriginalPath"), a.resolvedPath); // transcripts are of the original
                 a.resolvedPath = it.value();
+            }
         m_snapshot = std::make_shared<const Project>(std::move(preview));
     } else {
         m_snapshot = m_original;
@@ -156,6 +159,12 @@ void ProjectController::refresh()
     m_selection.removeIf([this](const QString &id) { return !clip(id); });
     m_playhead = std::clamp(m_playhead, 0.0, m_view.duration());
     m_warnings = unsupportedFeatures(project);
+    for (const Clip &clip : moga::captions::captionedClips(project, m_view))
+        if (clip.assetId && !transcriptOf(*clip.assetId)) {
+            m_warnings << QStringLiteral("Captions not transcribed yet");
+            break;
+        }
+    refreshCaptions();
 
     QVariantList media;
     for (const MediaAsset &a : project.assets) {
@@ -3353,6 +3362,11 @@ bool ProjectController::exportWith(const QVariantMap &settings)
 
 bool ProjectController::startExport(const ExportOptions &options)
 {
+    if (transcribing() && !moga::captions::captionedClips(m_session.project(), m_view).isEmpty()
+        && !moga::captions::hidden(m_session.project())) {
+        setStatus(QStringLiteral("Still transcribing the captions: wait for it to finish, or cancel it, then export."), true);
+        return false;
+    }
     struct Result {
         bool ok = false;
         QString error;
@@ -3563,6 +3577,10 @@ void ProjectController::setPref(const QString &key, const QVariant &value)
         setSnapping(value.toBool());
     } else if (key == QLatin1String("previewDivisor")) {
         setPreviewDivisor(value.toInt());
+    } else if (key == QLatin1String("whisperModel") || key == QLatin1String("speechLanguage")) {
+        m_speechTried.clear();
+        refresh();
+        emit speechChanged();
     } else if (key == QLatin1String("useProxies")) {
         refresh();
     } else if (key == QLatin1String("viewer.transparencyGrid")) {

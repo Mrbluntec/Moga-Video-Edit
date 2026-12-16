@@ -1,4 +1,5 @@
 #include "selftest.h"
+#include "transcripts.h"
 
 #include "probe.h"
 #include "proxy.h"
@@ -459,6 +460,49 @@ void audioChecks(ProjectController &c, QQuickWindow *window, Input &input, const
     check(c.levels().isEmpty() && (!(meter = find(window->contentItem(), QStringLiteral("trackMeter_A1")))
                                    || meter->property("level").toDouble() <= -60),
           "stopping empties them");
+}
+
+// The caption track in the window, from a transcript put on disk (no speech model needed).
+void captionChecks(ProjectController &c, QQuickWindow *window, Input &input, const QUrl &media, const QString &folder)
+{
+    qputenv("MOGA_TRANSCRIPTS_DIR", folder.toUtf8());
+    window->setProperty("showHome", false);
+    c.newProject(1920, 1080, 30);
+    c.importUrls({media});
+    spin(200);
+    if (!check(!c.media().isEmpty(), "captions: import"))
+        return;
+    const QString asset = c.media().first().toMap().value("id").toString();
+    c.addAssetToTimeline(asset, 0);
+    Transcript t;
+    t.language = QStringLiteral("auto");
+    t.words = {{0.1, 0.4, QStringLiteral("Hello")}, {0.45, 0.8, QStringLiteral("captions.")}};
+    check(transcripts::put(c.session().project().asset(asset)->resolvedPath, t), "captions: transcript saved");
+    c.clearSelection();
+    check(c.addCaptions() && !c.captionList().isEmpty(), "Add Captions lays the words on the caption track");
+    spin(200);
+    QQuickItem *lane = find(window->contentItem(), QStringLiteral("captionLane"));
+    check(lane && lane->isVisible(), "the timeline shows the caption lane");
+    QQuickItem *field = nullptr;
+    check(waitFor([&] { return (field = find(window->contentItem(), QStringLiteral("captionText"))) != nullptr; }, 3000)
+              && field->property("text").toString() == QLatin1String("Hello captions."),
+          "the inspector lists the captions");
+    if (field) {
+        QMetaObject::invokeMethod(field, "forceActiveFocus");
+        field->setProperty("text", QStringLiteral("Howdy captions."));
+        lane->forceActiveFocus(); // leaving the field commits it
+        spin(100);
+        check(c.captionList().first().toMap().value("text").toString() == QLatin1String("Howdy captions."),
+              "typing in a caption changes it");
+        c.undo();
+        check(c.captionList().first().toMap().value("text").toString() == QLatin1String("Hello captions."),
+              "and undoes in one step");
+    }
+    Q_UNUSED(input);
+    c.removeCaptionTrack();
+    spin(50);
+    check(!lane || !lane->isVisible(), "removing the captions hides the lane");
+    qunsetenv("MOGA_TRANSCRIPTS_DIR");
 }
 
 int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDir, const QString &mediaDir,
@@ -1655,6 +1699,7 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     gestureChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
     effectChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
     audioChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
+    captionChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")), out.filePath("transcripts"));
     for (const QString &warning : warnings)
         std::printf("     %s\n", qPrintable(warning));
     check(warnings.isEmpty(), "no QML warnings");

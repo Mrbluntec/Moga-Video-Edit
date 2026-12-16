@@ -46,7 +46,9 @@ Rectangle {
     readonly property int toolbarY: 30
     readonly property int toolbarHeight: 44 // the Mac's toolbar (TimelinePanel.swift)
     readonly property int rulerY: toolbarY + toolbarHeight
-    readonly property int lanesY: rulerY + 24
+    // The caption track sits above the video tracks, when there is one.
+    readonly property int captionLaneHeight: controller.captionTrack.size !== undefined ? 22 : 0
+    readonly property int lanesY: rulerY + 24 + captionLaneHeight
     // "select" or "cut": clicking a clip with the cut tool splits it there.
     property string tool: "select"
     // Times of the keyframe being dragged, in seconds into its clip.
@@ -626,6 +628,54 @@ Rectangle {
                         color: Theme.dim
                         font.pixelSize: 9
                     }
+                }
+            }
+        }
+    }
+
+    // Caption track: each caption where it is heard; a click goes there.
+    Item {
+        objectName: "captionLane"
+        visible: timeline.captionLaneHeight > 0
+        x: 1
+        y: timeline.rulerY + 24
+        width: timeline.width - 2
+        height: timeline.captionLaneHeight
+        Rectangle { anchors.fill: parent; color: Theme.lane; border.color: Theme.line }
+        Text {
+            x: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: timeline.controller.captionTrack.hidden === true ? "CAPTIONS (hidden)" : "CAPTIONS"
+            color: Theme.dim
+            font.pixelSize: 9
+            font.bold: true
+        }
+        Item {
+            x: timeline.headerWidth - 1
+            width: timeline.laneWidth
+            height: parent.height
+            clip: true
+            Repeater {
+                model: timeline.controller.captionList
+                Rectangle {
+                    required property var modelData
+                    x: modelData.start * timeline.pps - timeline.scrollX
+                    y: 2
+                    width: Math.max(2, (modelData.end - modelData.start) * timeline.pps - 1)
+                    height: parent.height - 4
+                    radius: 3
+                    clip: true
+                    color: Theme.clipVideo
+                    opacity: timeline.controller.captionTrack.hidden === true ? 0.4 : 1
+                    Text {
+                        x: 4
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: parent.modelData.text
+                        textFormat: Text.PlainText
+                        color: Theme.text
+                        font.pixelSize: 9
+                    }
+                    TapHandler { onTapped: timeline.controller.playhead = parent.modelData.start + 0.001 }
                 }
             }
         }

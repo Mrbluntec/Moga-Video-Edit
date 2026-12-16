@@ -9,6 +9,8 @@
 #include <QVariant>
 #include <QVariantMap>
 
+#include <functional>
+
 // Editing over a Document: the Windows counterpart of the editing half of the Mac app's EditorModel
 // and of the mutations of Project (MogaVideoEdit/Model/Project.swift). No GUI dependency.
 //
@@ -314,6 +316,8 @@ public:
     // The marker panel (TimelineCanvas.swift MarkerPanel): name, colour (white yellow green blue purple red)
     // and place. One undo step each; a call that changes nothing returns false.
     bool renameMarker(const QString &markerId, const QString &name);
+    // One undoable change to the project made by a layer above (captions). `body` returns false to drop it.
+    bool change(const QString &name, const std::function<bool(Project &)> &body);
     bool setMarkerTint(const QString &markerId, const QString &tint);
     bool moveMarker(const QString &markerId, double time);
 

@@ -1,4 +1,6 @@
 #include "renderer.h"
+
+#include "captionpaint.h"
 #include "clipfx.h"
 #include "looks.h"
 #include "particles.h"
@@ -1257,6 +1259,7 @@ QImage FrameRenderer::render(const Project &project, const QString &compId, doub
         return {};
     canvas.fill(transparent ? Qt::transparent : Qt::black);
     d->compose(project, comp, time, canvas, 0);
+    captions::paint(project, comp, time, canvas);
     if (canvasSize == size)
         return canvas;
 
@@ -1332,8 +1335,6 @@ QStringList unsupportedFeatures(const Project &project)
             scan(c.clips);
     if (project.mainCompSnapshot)
         scan(project.mainCompSnapshot->clips);
-    if (project.raw.value(QLatin1String("captions")).isObject())
-        add(QStringLiteral("Captions"));
     if (project.hdr.value_or(false))
         add(QStringLiteral("HDR (rendered as SDR)"));
     return out;

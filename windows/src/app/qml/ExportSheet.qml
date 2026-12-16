@@ -265,7 +265,7 @@ Dialog {
                     id: captionsBox
                     objectName: "exportCaptions"
                     checked: false
-                    text: "Also write titles as .srt"
+                    text: "Also write titles and captions as .srt"
                     focusPolicy: Qt.NoFocus
                     contentItem: Text {
                         leftPadding: 24

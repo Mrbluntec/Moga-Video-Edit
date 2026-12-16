@@ -481,6 +481,142 @@ PanelFrame {
             width: parent.width - 8
 
             Column {
+                id: captionsColumn
+                objectName: "captionsColumn"
+                width: parent.width
+                visible: panel.controller.captionTrack.size !== undefined
+                readonly property var track: panel.controller.captionTrack
+                Section {
+                    title: "Captions"
+                    Text {
+                        visible: panel.controller.transcribing
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        color: Theme.faint
+                        font.pixelSize: 10
+                        textFormat: Text.PlainText
+                        text: "Listening to " + panel.controller.transcribeName + "… "
+                              + Math.round(panel.controller.transcribeProgress * 100) + "%"
+                    }
+                    MogaButton {
+                        objectName: "captionCancel"
+                        visible: panel.controller.transcribing
+                        text: "Cancel"
+                        onClicked: panel.controller.cancelTranscription()
+                    }
+                    Text {
+                        visible: !panel.controller.transcribing && panel.controller.speechProblem !== "" && panel.controller.captionList.length === 0
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        color: Theme.faint
+                        font.pixelSize: 10
+                        text: panel.controller.speechProblem
+                    }
+                    Repeater {
+                        model: [{ key: "size", label: "Size", from: 28, to: 140, scale: 1 },
+                                { key: "position", label: "Position %", from: 10, to: 95, scale: 100 }]
+                        Item {
+                            required property var modelData
+                            width: parent ? parent.width : 0
+                            height: 26
+                            Label { text: parent.modelData.label }
+                            ScrubValue {
+                                objectName: "caption_" + parent.modelData.key
+                                x: 84
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - x
+                                from: parent.modelData.from
+                                to: parent.modelData.to
+                                step: 1
+                                decimals: 0
+                                value: (captionsColumn.track[parent.modelData.key] ?? 0) * parent.modelData.scale
+                                onStarted: panel.controller.beginEdit("Caption Style")
+                                onMoved: next => panel.controller.setCaptionStyle(parent.modelData.key, next / parent.modelData.scale)
+                                onFinished: panel.controller.endEdit()
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: [{ label: "Text", toggle: "", colorKey: "textColor" },
+                                { label: "Highlight", toggle: "highlight", colorKey: "highlightColor" },
+                                { label: "Outline", toggle: "outline", colorKey: "outlineColor" }]
+                        Item {
+                            id: captionColor
+                            required property var modelData
+                            readonly property bool on: modelData.toggle === "" || captionsColumn.track[modelData.toggle] === true
+                            width: parent ? parent.width : 0
+                            height: 28
+                            Label { text: captionColor.modelData.label }
+                            Row {
+                                x: 84
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                MogaButton {
+                                    objectName: "caption_" + captionColor.modelData.toggle
+                                    visible: captionColor.modelData.toggle !== ""
+                                    text: captionColor.on ? "On" : "Off"
+                                    onClicked: panel.controller.setCaptionStyle(captionColor.modelData.toggle, !captionColor.on)
+                                }
+                                Swatch {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: captionsColumn.track[captionColor.modelData.colorKey] ?? "white"
+                                    TapHandler {
+                                        onTapped: {
+                                            captionPicker.key = captionColor.modelData.colorKey
+                                            captionPicker.selectedColor = captionsColumn.track[captionPicker.key]
+                                            captionPicker.open()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 6
+                        MogaButton {
+                            objectName: "captionHide"
+                            text: captionsColumn.track.hidden === true ? "Show" : "Hide"
+                            onClicked: panel.controller.setCaptionStyle("hidden", captionsColumn.track.hidden !== true)
+                        }
+                        MogaButton {
+                            objectName: "captionRemove"
+                            text: "Remove All"
+                            onClicked: panel.controller.removeCaptionTrack()
+                        }
+                    }
+                    ListView {
+                        objectName: "captionEditList"
+                        width: parent.width
+                        height: Math.min(240, contentHeight)
+                        clip: true
+                        spacing: 2
+                        model: panel.controller.captionList
+                        delegate: TextField {
+                            required property var modelData
+                            objectName: "captionText"
+                            width: ListView.view.width
+                            text: modelData.text
+                            color: Theme.text
+                            font.pixelSize: 11
+                            background: Rectangle {
+                                color: Theme.lane
+                                border.color: parent.activeFocus ? Theme.accent : Theme.line
+                                radius: 3
+                            }
+                            onActiveFocusChanged: if (activeFocus) panel.controller.playhead = modelData.start + 0.001
+                            onEditingFinished: if (text !== modelData.text) panel.controller.setCaptionText(modelData.id, text)
+                        }
+                    }
+                }
+                ColorDialog {
+                    id: captionPicker
+                    property string key: "textColor"
+                    title: "Caption Color"
+                    onAccepted: panel.controller.setCaptionStyle(key, selectedColor)
+                }
+            }
+
+            Column {
                 id: sequence
                 width: parent.width
                 visible: !panel.has

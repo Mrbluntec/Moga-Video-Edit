@@ -12,6 +12,10 @@ MCP: 86 reales antes, 90 despues, de 104 listadas. Pendiente: 1h `auto_edit`, 1i
 Sin caras ni estetica (se omiten las claves, no se informan como cero). El corte de silencios decodifica en el hilo de la interfaz (**sin medir** en clips largos).
 Umbral: suelo = percentil 10, voz = percentil 95 de ventanas de 20 ms; umbral max(-50, suelo+8, pico-30) dB, o -50 si la diferencia es < 12 dB. Probado solo con tonos sinteticos, no con voz real.
 
+## 0b. Estado tras batch G (2026-12-16): rebanada 3 hecha
+
+`get_transcript`, `set_captions` y `search_media` funcionan (MCP 93 de 104). whisper.cpp 1.9.6 opcional (`-DWHISPER_DIR`, estatico, CPU AVX2), modelo ggml del usuario, sin descarga automatica. `search_media.shows` no es semantico: solo nombres de archivo y notas. Sin VAD; los tiempos por palabra son estimaciones. Medido solo con voz sintetica (SAPI), no con habla real.
+
 ## 1. Qué es Magic en Mac
 
 Un botón «Magic» en la barra superior abre un popover (380 px) con tres pestañas: **Claude**, **ChatGPT** (y **Antigravity**) y **Local**.

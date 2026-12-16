@@ -3,6 +3,7 @@
 #include "analyze.h"
 #include "mcpdownload.h"
 #include "mcpserver.h"
+#include "transcripts.h"
 #include "projectcontroller.h"
 
 #include <QElapsedTimer>
@@ -238,6 +239,74 @@ private slots:
             QVERIFY2(!tools->unsupportedReason(n).isEmpty(), qPrintable(n));
         qInfo() << "MCP tools:" << tools->names().size() << "listed," << real.size() << "implemented," << none.size()
                 << "answer 'not supported on Windows yet'";
+    }
+
+    // Captions through the tools and the controller, from a transcript already on disk (no model needed).
+    void captionsAndTranscripts()
+    {
+        QTemporaryDir dir;
+        qputenv("MOGA_TRANSCRIPTS_DIR", dir.filePath("t").toUtf8());
+        const QString path = dir.filePath("speech.wav");
+        writeFile(path, wav(4, talking));
+        QVERIFY(call("new_project", {{"width", 640}, {"height", 360}, {"fps", 30}}).value("ok").toBool());
+        c->importUrls({QUrl::fromLocalFile(path)});
+        const QString asset = c->session().project().assets.last().id;
+        moga::Transcript t;
+        t.language = "es";
+        const QStringList said{"Hola", "a", "todos,", "bienvenidos.", "Gracias"};
+        const double starts[] = {0.1, 0.4, 0.6, 1.0, 2.6};
+        for (int i = 0; i < said.size(); ++i)
+            t.words << moga::Transcript::Word{starts[i], starts[i] + 0.2, said.at(i)};
+        QVERIFY(moga::transcripts::put(c->session().project().asset(asset)->resolvedPath, t));
+
+        const QJsonObject script = call("get_transcript", {{"asset_id", asset}, {"words", true}});
+        QCOMPARE(script.value("status").toString(), QString("ready"));
+        QCOMPARE(script.value("words").toArray().size(), 5);
+        QCOMPARE(script.value("sentences").toArray().size(), 2);
+
+        const QString clip = call("add_clip", {{"asset_id", asset}}).value("clips").toArray().first().toObject().value("id").toString();
+        QVERIFY(!clip.isEmpty());
+        QJsonObject out = call("set_captions", {{"clip_ids", QJsonArray{clip}}, {"size", 80}}).value("captions").toObject();
+        QVERIFY(out.value("count").toInt() >= 2);
+        QCOMPARE(out.value("size").toDouble(), 80.0);
+        QCOMPARE(c->captionTrack().value("size").toDouble(), 80.0);
+        QCOMPARE(c->captionList().size(), out.value("count").toInt());
+        c->undo(); // one step: the track and its style go together
+        QVERIFY(c->captionTrack().isEmpty() && c->captionList().isEmpty());
+        c->redo();
+
+        out = call("set_captions", {{"edit", QJsonArray{QJsonObject{{"at", 2.65}, {"text", "Muchas gracias"}}}}})
+                  .value("captions").toObject();
+        QCOMPARE(out.value("captions").toArray().last().toObject().value("text").toString(), QString("Muchas gracias"));
+        QVERIFY(!errorOf("set_captions", {{"edit", QJsonArray{QJsonObject{{"at", 99}, {"text", "x"}}}}}).isEmpty());
+
+        const QJsonObject hit = call("search_media", {{"said", "muchas"}});
+        QCOMPARE(hit.value("found").toArray().size(), 0); // the fix is the caption's, not the file's
+        QCOMPARE(call("search_media", {{"said", "a todos"}}).value("found").toArray().size(), 1);
+        QVERIFY(call("search_media", {{"shows", "speech"}}).value("note").toString().contains("no picture tagging"));
+
+        // The controller: edit, style, hide, each one undo step; add and remove from the selection.
+        const QString first = c->captionList().first().toMap().value("id").toString();
+        const QString before = c->captionList().first().toMap().value("text").toString();
+        QVERIFY(c->setCaptionText(first, "Buenas"));
+        QCOMPARE(c->captionList().first().toMap().value("text").toString(), QString("Buenas"));
+        c->undo();
+        QCOMPARE(c->captionList().first().toMap().value("text").toString(), before);
+        c->setCaptionStyle("hidden", true);
+        QVERIFY(c->captionTrack().value("hidden").toBool());
+        c->undo();
+        QVERIFY(!c->captionTrack().value("hidden").toBool());
+        c->removeCaptionTrack();
+        QVERIFY(c->captionTrack().isEmpty());
+        c->select(clip, false);
+        QVERIFY(c->addCaptions());
+        QVERIFY(!c->captionList().isEmpty());
+        c->removeCaptions();
+        QVERIFY(c->captionTrack().isEmpty());
+        c->undo();
+        QVERIFY(!c->captionList().isEmpty());
+        QCOMPARE(call("set_captions", {{"remove", true}}).value("captions"), QJsonValue(QJsonValue::Null));
+        qunsetenv("MOGA_TRANSCRIPTS_DIR");
     }
 
     void unsupportedAnswersClearly()

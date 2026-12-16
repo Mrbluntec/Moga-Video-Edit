@@ -43,3 +43,9 @@ MCP: 84 of 104 listed tools are real.
 - 3D is CPU only: no shadows, depth of field, extrusion, PBR or models. The compositor is not GPU based (no QRhi/shaders).
 - Export formats absent from the LGPL FFmpeg: HEVC, ProRes 422/XQ, DNxHR, AV1, MP3, EXR.
 - Lottie import is basic (no paths, strokes, mattes or effects).
+
+## Captions (optional)
+
+Configure with `-DWHISPER_DIR=<whisper.cpp source folder>` (built statically, CPU with AVX2, nothing fetched).
+Without it the app builds and says captions are unavailable. Put a `ggml-*.bin` model in `models\` beside the
+exe or in `%APPDATA%\MogaVideoEdit\models`, or choose it in Settings. The model is not packaged.

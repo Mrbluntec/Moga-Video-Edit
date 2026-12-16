@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import MogaVideoEdit
 
 // Settings (Mac: Settings window). Every control is a controller preference, kept between runs.
@@ -249,7 +250,43 @@ Dialog {
                 }
             }
         }
-        // The Mac's "Speech language" is left out: Windows has no speech recognition, so it would change nothing.
+        Row2 {
+            label: "Speech language"
+            MogaCombo {
+                objectName: "prefSpeechLanguage"
+                implicitWidth: 150
+                model: ["Automatic", "Español", "English"]
+                currentIndex: Math.max(0, ["", "es", "en"].indexOf(String(dialog.value("speechLanguage", "")).slice(0, 2)))
+                onActivated: index => dialog.controller.setPref("speechLanguage", ["", "es", "en"][index])
+            }
+        }
+        Row2 {
+            label: "Speech model (whisper ggml file)"
+            Row {
+                spacing: 6
+                MogaButton { text: "Choose…"; onClicked: modelFile.open() }
+                MogaButton { text: "Default"; onClicked: dialog.controller.setPref("whisperModel", "") }
+            }
+        }
+        Text {
+            objectName: "speechStatus"
+            width: parent.width
+            wrapMode: Text.WrapAnywhere
+            color: Theme.faint
+            font.pixelSize: 10
+            textFormat: Text.PlainText
+            text: {
+                dialog.revision
+                return dialog.controller.speechProblem !== "" ? dialog.controller.speechProblem
+                                                             : "Captions are made on this computer. " + dialog.controller.pref("whisperModel", "")
+            }
+        }
+        FileDialog {
+            id: modelFile
+            title: "Choose Speech Model"
+            nameFilters: ["whisper.cpp model (ggml-*.bin *.bin)"]
+            onAccepted: dialog.controller.setPref("whisperModel", dialog.controller.localPath(selectedFile))
+        }
         Text {
             width: parent.width
             topPadding: 8

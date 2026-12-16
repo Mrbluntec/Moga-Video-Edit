@@ -49,6 +49,7 @@ void registerRead(Registry &registry, Context &ctx);
 void registerEdit(Registry &registry, Context &ctx);
 void registerFiles(Registry &registry, Context &ctx); // export_lottie, package_project
 
+void registerSpeech(Registry &registry, Context &ctx); // get_transcript, set_captions, search_media
 void registerMedia(Registry &registry, Context &ctx); // look_at, note, analyze, download
 QString mediaNote(const MediaAsset &asset); // the note saved by note_media, empty when none or outdated
 

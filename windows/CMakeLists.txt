@@ -11,6 +11,30 @@ option(MOGA_BUILD_TESTS "Build the QtTest suite" ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
 qt_standard_project_setup(REQUIRES 6.5)
 
+# Speech to text for captions: whisper.cpp built from a source folder the builder already has (MIT). Optional:
+# without WHISPER_DIR the editor builds and runs, and says captions are unavailable. Static, CPU only, and
+# nothing is fetched. Added before the warning flags so they do not apply to it.
+set(WHISPER_DIR "" CACHE PATH "whisper.cpp source folder (optional, enables captions)")
+if(WHISPER_DIR)
+    if(NOT EXISTS "${WHISPER_DIR}/include/whisper.h")
+        message(FATAL_ERROR "WHISPER_DIR=${WHISPER_DIR} has no include/whisper.h")
+    endif()
+    enable_language(C)
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW) # its option() calls keep these values
+    set(BUILD_SHARED_LIBS OFF)
+    set(WHISPER_BUILD_TESTS OFF)
+    set(WHISPER_BUILD_EXAMPLES OFF)
+    set(WHISPER_BUILD_SERVER OFF)
+    set(GGML_NATIVE OFF) # the program runs on other computers: AVX2, not "whatever this one has"
+    set(GGML_CCACHE OFF)
+    set(GGML_OPENMP OFF) # ggml's own threads; no extra runtime DLL
+    set(GGML_OPENMP_FETCH OFF)
+    set(FETCHCONTENT_FULLY_DISCONNECTED ON)
+    set(CMAKE_AUTOMOC OFF)
+    add_subdirectory("${WHISPER_DIR}" whisper EXCLUDE_FROM_ALL)
+    set(CMAKE_AUTOMOC ON)
+endif()
+
 if(MSVC)
     add_compile_options(/W4 /utf-8 /permissive-)
 else()
@@ -41,6 +65,10 @@ file(GLOB moga_media_sources CONFIGURE_DEPENDS src/media/[a-z]*.cpp src/media/[a
 qt_add_library(moga_media STATIC ${moga_media_sources})
 target_include_directories(moga_media PUBLIC src/media PRIVATE ${FFMPEG_INCLUDE_DIR})
 target_link_libraries(moga_media PUBLIC moga_core Qt6::Gui PRIVATE ${moga_ffmpeg_libs})
+if(WHISPER_DIR)
+    target_link_libraries(moga_media PRIVATE whisper)
+    target_compile_definitions(moga_media PRIVATE MOGA_HAS_WHISPER)
+endif()
 
 if(MOGA_BUILD_APP)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Multimedia Qml Quick QuickControls2 QuickDialogs2 Network)
@@ -51,6 +79,7 @@ if(MOGA_BUILD_APP)
         src/app/main.cpp src/app/recentprojects.h
         src/app/projectcontroller.h
         src/app/projectcontroller.cpp
+        src/app/captioncontroller.cpp
         src/app/player.h
         src/app/player.cpp
         src/app/selftest.h
@@ -105,7 +134,7 @@ if(MOGA_BUILD_TESTS)
         qt_add_executable(${name} ${source})
         if(name STREQUAL "tst_mcp")
             target_sources(${name} PRIVATE ${moga_mcp_sources} src/app/projectcontroller.h src/app/projectcontroller.cpp
-                src/app/player.h src/app/player.cpp)
+                src/app/captioncontroller.cpp src/app/player.h src/app/player.cpp)
             qt_add_resources(${name} mcp_catalog_test PREFIX /mcp BASE src/mcp FILES src/mcp/tools.json)
             target_include_directories(${name} PRIVATE src/app src/mcp)
             target_link_libraries(${name} PRIVATE Qt6::Network Qt6::Multimedia)

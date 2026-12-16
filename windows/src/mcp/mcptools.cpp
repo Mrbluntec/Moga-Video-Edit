@@ -16,9 +16,6 @@ namespace {
 const QMap<QString, QString> &unsupported()
 {
     static const QMap<QString, QString> table{
-        {"get_transcript", "speech recognition is not implemented"},
-        {"search_media", "it needs picture tagging and transcripts, which are not implemented"},
-        {"set_captions", "captions need speech recognition, which is not implemented"},
         {"auto_edit", "the auto edit planner (computed locally on the Mac, without AI) is not ported yet"},
         {"magic", "Magic (its AI agent runs, and their status) is not ported yet"},
         {"add_primitive", "3D primitives are not implemented (parity phase 7)"},
@@ -143,7 +140,9 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
             }
             // Supported, but with less than the Mac: said in the description an agent reads.
             static const QMap<QString, QString> partial{
-                {"list_media", "On Windows: no folders, picture tags or speech."},
+                {"list_media", "On Windows: no folders or picture tags."},
+                {"search_media", "On Windows there is no picture tagging: shows matches only file names and saved notes; said searches the transcripts."},
+                {"get_transcript", "On Windows it is heard with a local whisper.cpp model; not transcribed on import, but the first time you ask."},
                 {"analyze_media", "On Windows faces and aesthetics are not measured."},
                 {"note_media", "On Windows the note is saved in the project file."},
             };
@@ -157,6 +156,7 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
     registerEdit(d->registry, d->ctx);
     registerFiles(d->registry, d->ctx);
     registerMedia(d->registry, d->ctx);
+    registerSpeech(d->registry, d->ctx);
     QObject::connect(controller, &ProjectController::exportFinished, this, [this](bool okay) {
         d->ctx.lastExport.has = true;
         d->ctx.lastExport.ok = okay;

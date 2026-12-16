@@ -1,5 +1,7 @@
 #include "captions.h"
 
+#include "captiontrack.h"
+
 #include <QFileInfo>
 #include <QSaveFile>
 
@@ -37,10 +39,24 @@ QString captionsSrt(const Project &project, const QString &compId, double start,
             titles << &c;
     }
     std::stable_sort(titles.begin(), titles.end(), [](const Clip *a, const Clip *b) { return a->start < b->start; });
+    // Titles and, unless the caption track is hidden, the captions of what is said; in time order.
+    struct Cue {
+        double start = 0;
+        double end = 0;
+        QString text;
+    };
+    QList<Cue> cues;
+    for (const Clip *c : std::as_const(titles))
+        cues << Cue{c->start, c->end(), c->text()};
+    if (!captions::hidden(project))
+        for (const captions::Block &b : captions::blocks(project, comp))
+            if (b.end > start && b.start < stop)
+                cues << Cue{b.start, b.end, b.text()};
+    std::stable_sort(cues.begin(), cues.end(), [](const Cue &a, const Cue &b) { return a.start < b.start; });
     QString out;
     int index = 0;
-    for (const Clip *c : titles) {
-        QString text = c->text();
+    for (const Cue &c : std::as_const(cues)) {
+        QString text = c.text;
         text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
         QStringList lines;
         for (const QString &line : text.split(QLatin1Char('\n')))
@@ -48,7 +64,7 @@ QString captionsSrt(const Project &project, const QString &compId, double start,
                 lines << line;
         out += QStringLiteral("%1\n%2 --> %3\n%4\n\n")
                    .arg(++index)
-                   .arg(stamp(std::max(c->start, start) - start), stamp(std::min(c->end(), stop) - start), lines.join(QLatin1Char('\n')));
+                   .arg(stamp(std::max(c.start, start) - start), stamp(std::min(c.end, stop) - start), lines.join(QLatin1Char('\n')));
     }
     return out;
 }
@@ -63,7 +79,7 @@ bool exportCaptions(const Project &project, const QString &compId, const QString
         return false;
     };
     if (srt.isEmpty())
-        return fail(QStringLiteral("There are no titles to export as captions."));
+        return fail(QStringLiteral("There are no titles or captions to export."));
     if (!overwrite && QFileInfo::exists(path))
         return fail(QStringLiteral("%1 already exists.").arg(QFileInfo(path).fileName()));
     QSaveFile file(path);

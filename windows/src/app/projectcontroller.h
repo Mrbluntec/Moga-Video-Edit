@@ -1,11 +1,13 @@
 #pragma once
 
+#include "captiontrack.h"
 #include "editsession.h"
 #include "exporter.h"
 #include "maskboxtool.h"
 #include "pentool.h"
 #include "player.h"
 #include "projectio.h"
+#include "speech.h"
 #include "viewerxform.h"
 
 #include <QColor>
@@ -21,6 +23,7 @@
 #include <QVariantMap>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -72,7 +75,40 @@ class ProjectController : public QObject {
     // Clips that Copy / Cut left for Paste (shared by every open project, as on the Mac).
     Q_PROPERTY(int clipboardCount READ clipboardCount NOTIFY clipboardChanged)
 
+    // Captions (the Mac's caption track) and the speech to text that feeds them.
+    Q_PROPERTY(QVariantMap captionTrack READ captionTrack NOTIFY captionsChanged) // empty without a track
+    Q_PROPERTY(QVariantList captionList READ captionList NOTIFY captionsChanged)
+    Q_PROPERTY(QString speechProblem READ speechProblem NOTIFY speechChanged) // why nothing can be transcribed
+    Q_PROPERTY(bool transcribing READ transcribing NOTIFY speechChanged)
+    Q_PROPERTY(double transcribeProgress READ transcribeProgress NOTIFY speechChanged)
+    Q_PROPERTY(QString transcribeName READ transcribeName NOTIFY speechChanged)
+
 public:
+    using SpeechDone = std::function<void(const QString &error)>; // empty: the transcript is there
+
+    QVariantMap captionTrack() const { return m_captionTrack; }
+    QVariantList captionList() const { return m_captionList; }
+    QString speechProblem() const;
+    QString speechLanguage() const; // "auto", "es" or "en"
+    QString speechModel() const;
+    bool transcribing() const { return !m_speechJobs.isEmpty(); }
+    double transcribeProgress() const { return m_speechProgress; }
+    QString transcribeName() const { return m_speechJobs.isEmpty() ? QString() : m_speechJobs.first().name; }
+    std::optional<moga::Transcript> transcriptOf(const QString &assetId) const;
+    // Queues a file; `done` is called (perhaps at once) when its transcript is ready or cannot be made.
+    void transcribe(const QString &assetId, const SpeechDone &done = {});
+    Q_INVOKABLE void cancelTranscription();
+    Q_INVOKABLE bool addCaptions();    // the picked clips' speech, or everyone talking
+    bool captionClips(const QSet<QString> &ids);
+    Q_INVOKABLE void removeCaptions(); // from the picked clips
+    Q_INVOKABLE void removeCaptionTrack();
+    Q_INVOKABLE QString localPath(const QUrl &url) const { return url.toLocalFile(); }
+    Q_INVOKABLE bool setCaptionText(const QString &blockId, const QString &text); // "" leaves the words out
+    // size, position, highlight, outline, textColor, highlightColor, outlineColor or hidden. A drag is
+    // beginEdit, any number of these, endEdit.
+    Q_INVOKABLE void setCaptionStyle(const QString &key, const QVariant &value);
+    QList<moga::captions::Block> captionBlocks() const;
+
     explicit ProjectController(QObject *parent = nullptr);
     ~ProjectController() override;
 
@@ -452,6 +488,8 @@ signals:
     void clipboardChanged();
     void penChanged();
     void maskToolChanged();
+    void captionsChanged();
+    void speechChanged();
 
 private:
     void setStatus(const QString &message, bool isError);
@@ -468,6 +506,24 @@ private:
     void removeRecovery();
     const moga::MediaAsset *asset(const QString &id) const;
     bool startExport(const moga::ExportOptions &options);
+    struct SpeechJob {
+        QString assetId, path, name;
+        double duration = 0;
+        QString language, model;
+        QList<SpeechDone> waiting;
+    };
+    void startSpeech();
+    void finishSpeech(const moga::speech::Result &result);
+    void shutdownSpeech();
+    void hearCaptioned();
+    void refreshCaptions();
+    QList<SpeechJob> m_speechJobs; // the first one is running
+    QThread *m_speechThread = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_cancelSpeech;
+    double m_speechProgress = 0;
+    QSet<QString> m_speechTried; // assets already queued for their captions
+    QVariantMap m_captionTrack;
+    QVariantList m_captionList;
 
     struct Tab {
         moga::EditSession session;

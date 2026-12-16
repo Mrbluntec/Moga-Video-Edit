@@ -1312,6 +1312,11 @@ bool EditSession::edit(const QString &name, bool drag, Body body)
     return true;
 }
 
+bool EditSession::change(const QString &name, const std::function<bool(Project &)> &body)
+{
+    return edit(name, false, [&body](Project &p) { return body(p); });
+}
+
 void EditSession::pushUndo(Project before, quint64 revision, const QString &name)
 {
     m_undo.append({std::move(before), revision, name, {}});
