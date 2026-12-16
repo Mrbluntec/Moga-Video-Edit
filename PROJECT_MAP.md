@@ -43,7 +43,7 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 | `Engine/MediaStore.swift`, `Exporter.swift`, `LottieExporter.swift`, `FCPXMLExporter.swift` | Alpha en entrada/salida (ProRes 4444/XQ, HEVC Alpha, DNxHR HQX/HQ/SQ, QT Animation RLE, CineForm HD, Ut Video, FFV1 Lossless, WebM/MKV VP9/AV1, GIF, APNG, PNG/OpenEXR seq), códecs pro (`FFmpeg.fullBinary`), proxies `.mov`, Lottie 5.7, Package Project | jarvis-code | smoke-tested en FFmpeg y compilado |
 | `Model/MotionBlur.swift`, `Engine/TimelineCompositor.swift` | **Motion blur estilo AE**: interruptor por capa (`Clip.motionBlur`, columna del timeline e Inspector), maestro `MB` y Shutter Angle/Phase/Samples por composición; MCP `set_transform motion_blur` y `set_sequence motion_blur|shutter_angle|shutter_phase|motion_blur_samples` | jarvis-code | verificado por píxel en exportación y visor (2026-12-06), `4b987fa` en `origin/moga` |
 | `MCP/` (`MCPTools.swift`, `MCPCatalog.swift`, `MCPApp.swift`) + `Magic/` | **95 herramientas MCP** en `:47920` (incluye Pre-compose/Composiciones, capas 3D cámara/luz/null, alineación/distribución, keyframes universales, formatos/códecs export, Safe Margins, Viewport 3D y Pen Tool AE Stroke); Magic con Antigravity (`agy`), Claude, Codex y Local | jarvis-code | servidor vivo verificado |
-| `windows/` | Moga para Windows: `moga_core` + `moga_media` (FFmpeg) + editor Qt Quick; 3D en CPU (`media/layer3d.h`) y Lottie básico (`media/lottieimport.cpp`) | jarvis-code | ctest 13/13; MCP 84/104 reales |
+| `windows/` | Moga para Windows: `moga_core` + `moga_media` (FFmpeg) + editor Qt Quick; 3D en CPU (`media/layer3d.h`) y Lottie básico (`media/lottieimport.cpp`) | jarvis-code | ctest 21/21; MCP 86/104 reales |
 | `scripts/` (`install-app.sh`, `transitions-bank.sh`, `effects-bank.sh`, `selftest.sh`) | Compilación/limpieza `._*`/firma en disco interno/instalación + bancos de comprobación + el arnés de la app | jarvis-code | funcionando en cada build; el arnés (`--selftest`) necesita margen para el solver (abajo) |
 
 ## Decisiones y trampas
@@ -108,21 +108,27 @@ Pila: Swift 5 · SwiftUI + AppKit · AVFoundation · Core Image · Metal + Scene
 
 ## Checkpoint Windows · cierre del 15-12-2026 (reanudar aquí)
 
-**Estado:** `windows/` (C++20 · Qt 6.10.3 · FFmpeg) compila y pasa `ctest` **13/13** con selftest. Cambios aprobados por Opus con reservas y subidos en un commit a `origin/moga` (`feat(windows): vector mask strokes, FFV1/WebM/GIF/APNG/PNG-sequence export, loudness normalization, SRT captions`; ver `git log`). Nunca `upstream`.
+**Estado (actualizado, `7897c61`):** `windows/` (C++20 · Qt 6.10.3 · FFmpeg) compila y pasa `ctest` **21/21** y `app_selftest` (exit 0, sin avisos QML), todo OFFSCREEN. MCP **86/104** reales, 18 «not supported on Windows yet». Nunca `upstream`. Instalador Inno Setup y release `windows-v0.1.0` (pre-release, sin firma) están DESACTUALIZADOS respecto al build actual: no se ha publicado uno nuevo (SHA del build actual `26AD768E…D7FD6C`, release `C5484EC0…`).
 
-**Lo nuevo de hoy:** 3D en el compositor CPU (capas con perspectiva, cámara, luces; MCP 84/104 reales) e import Lottie básico (`ProjectController::importLottie`, sin menú); reservas nuevas 19–22 en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md). Antes: parenting y motion blur (CPU) hechos; máscaras vectoriales Bézier y trazos de máscara hechos (faltan control Wave/Miter en inspector); proxies, Settings/About/Shortcuts, pestañas con punto, In/Out y 7 workspaces; servidor MCP en 127.0.0.1:47920 con 104 herramientas listadas, 78 reales (+ tracking punto/planar, pitch granular; `windows/` ahora AGPL-3.0) y 26 «not supported on Windows yet». Ahora reales: set_parent, freeze_frame, reverse_clip, detach_audio, align_clips, distribute_clips, close_gaps, ripple_trim, copy_properties, even_out_levels, make_proxies, reload_media, set_settings (parcial). Siguen sin soporte (31): 3D, tracking, IA, descargas, Lottie, package, Motion Tools, list_shortcuts/set_shortcut (atajos fijos en QML).
+**Hecho desde el cierre anterior:** auditoría de robustez (`tst_robust`: rutas con espacios/ñ/CJK, medios corruptos, cancelación y errores de export; aviso al cerrar durante export; error visible si falla la carga QML); 69 avisos MSVC /W4 medidos, 14 propios corregidos; `THIRD-PARTY-NOTICES.txt` en paquete e instalador; `docs/WINDOWS-SIGNING.md` (sin firmar). Paridad de UI con Mac (tabla en [`docs/WINDOWS-UI-PARITY.md`](docs/WINDOWS-UI-PARITY.md)): atajos (Ctrl+W cierra pestaña, K skimming, L loop), Home siempre al arrancar (excepto `--open/--selftest/--screenshot` y abrir archivo), pestañas de composición con «+» y Back, paneles Effects/Text&Shapes/Color, menú Clip, Safe Margins, visor con tablero alfa/zoom/caja de selección (mover, escalar, rotar verificados por píxeles), Pen Bézier real, caja de máscara rect/elipse (extensión Windows: Mac solo en Inspector), 6 temas Mac con selector, Export Lottie y Package Project reales, 59 FX y 42 transiciones listadas como en Mac.
 
-**Talleres:**
-- `C:\Users\migue\moga-win-build-relevo` — el nuestro: `release-test.bat` (build + ctest) y `selftest-bat.bat`. El selftest necesita la ruta con espacios `F:\antigravity\Moga Video Edit\windows\tests\data`.
-- `C:\Users\migue\moga-win-build` — del otro agente; evitarlo.
+**Histórico del cierre anterior (cifras superadas por el Estado de arriba):** 3D en el compositor CPU (capas con perspectiva, cámara, luces; MCP 84/104 reales) e import Lottie básico (`ProjectController::importLottie`, sin menú); reservas nuevas 19–22 en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md). Antes: parenting y motion blur (CPU) hechos; máscaras vectoriales Bézier y trazos de máscara hechos (faltan control Wave/Miter en inspector); proxies, Settings/About/Shortcuts, pestañas con punto, In/Out y 7 workspaces; servidor MCP en 127.0.0.1:47920 con 104 herramientas listadas, 78 reales (+ tracking punto/planar, pitch granular; `windows/` ahora AGPL-3.0) y 26 «not supported on Windows yet». Ahora reales: set_parent, freeze_frame, reverse_clip, detach_audio, align_clips, distribute_clips, close_gaps, ripple_trim, copy_properties, even_out_levels, make_proxies, reload_media, set_settings (parcial). Siguen sin soporte (31): 3D, tracking, IA, descargas, Lottie, package, Motion Tools, list_shortcuts/set_shortcut (atajos fijos en QML).
+
+**Taller:** `C:\Users\migue\moga-win-build-E` (repo en `E:\antigravity\Moga Video Edit`; F: ya no existe). Scripts `moga-win-build-E-run.bat` (build + ctest) y `moga-win-selftest-run.bat`.
+
+**NO verificado / pendiente de verificar:**
+- GUI con ratón en escritorio real y capturas lado a lado con Mac: NUNCA hecho (solo offscreen; el permiso de escritorio solo se aprueba en el PC, no por Remote Control).
+- DPI real 125–200 % (a 2× offscreen 800×600 Inspector y toolbar del timeline se recortan), DLL/FFmpeg ausente (solo error del loader), disco lleno en export.
+- Aspecto de guías, tablero alfa, zoom, temas en ventana real; handle de rotación a escala 1 queda sobre la imagen y no se puede agarrar.
+- Lottie exportado no probado en un reproductor real; módulos Qt empaquetados no confirmados como LGPL; precios de `WINDOWS-SIGNING.md` no comprobados.
 
 **Pendientes priorizados:**
-1. Reservas de Opus abiertas en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md#reservas-de-opus-2026-12-15): gesto del Inspector (2), `quint16` en motion blur (5), `tabDirty()` (6), y nuevas 9 (secuencia PNG borra carpeta antes del rename), 10 (captions sobrescribe `.srt`), 11 (loudness usa pico de muestra, no true peak), 12 (`strokeWidth` sin límite).
-2. Fase 4: compositor GPU (QRhi/shaders).
-3. Fase 7: 3D (faltan sombras, profundidad de campo, extrusión, primitivas, modelos, parent de cámara/luz); Lottie sin menú.
-4. Fase 9: tracking, Magic, análisis de medios.
-5. MCP: 44 herramientas «not supported on Windows yet».
-6. Máscaras: control de Wave/Miter en inspector y selector de color libre. Fase 8: pitch.
+1. Verificación visual real (GUI con ratón, DPI) — bloqueada por permiso de escritorio.
+2. Reservas abiertas en [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md): 11 (loudness pico de muestra, no true peak), 13–22; `tabDirty()` (6) sin verificar.
+3. Fase 4: compositor GPU (QRhi/shaders) — requiere Deathcore (F: desconectado; AGPL autorizado).
+4. Quitados de la UI hasta que existan: Sticky Edges, Audio Scrubbing, Filmstrips, Strip, Shift+R/S, Package por atajo, «Speech language»; faltan atajos U/P/S/R/T (sin filas de propiedades), Settings «Show time as», atajos configurables, tiradores de estrella/polígono, 5 temas ya hechos.
+5. 3D: sombras, profundidad de campo, extrusión, primitivas. MCP restante (18): análisis/IA/voz, descargas, Motion Tools, `list_shortcuts`/`set_shortcut`, primitivas 3D.
+6. Publicar instalador/release nuevo y firmar (certificado OV/EV; ver `docs/WINDOWS-SIGNING.md`): requiere orden expresa del Señor.
 
 ## Checkpoint Mac · auditoría de lanzamiento 2026-12-15 (sesión /moga)
 
