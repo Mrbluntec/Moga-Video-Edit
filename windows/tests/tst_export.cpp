@@ -279,12 +279,115 @@ private slots:
         o.alpha = false;
         o.codec = "ffv1";
         QVERIFY(!exportMovie(p, {}, o, {}, &error) && error.contains("ffv1"));
-        o.codec = "hevc";
-        QVERIFY(!exportMovie(p, {}, o, {}, &error) && error.contains("hevc"));
+        o.codec = "theora";
+        QVERIFY(!exportMovie(p, {}, o, {}, &error) && error.contains("theora"));
         o.codec.clear();
         o.loudness = -3;
         QVERIFY(!exportMovie(p, {}, o, {}, &error) && error.contains("LUFS"));
         QVERIFY(QDir(dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty());
+    }
+
+    // Every codec the sheet offers, in every format it offers it in: export, then read the file back.
+    void everyOfferedCodecWrites()
+    {
+        QTemporaryDir dir;
+        Project p = solidProject(writeSine(dir.filePath("tone.wav"), 1, -12));
+        p.clips[0].start = 0.2; // the first frames are empty, so transparency shows
+        p.clips[0].duration = 0.8;
+        const QMap<QString, QString> expected{
+            {"h264", "h264"}, {"hevc", "hevc"}, {"av1", "av1"}, {"vp9", "vp9"}, {"ffv1", "ffv1"},
+            {"prores422hq", "prores"}, {"prores422", "prores"}, {"prores422lt", "prores"}, {"prores422proxy", "prores"},
+            {"prores4444", "prores"}, {"prores4444xq", "prores"}, {"dnxhr_hqx", "dnxhd"}, {"dnxhr_hq", "dnxhd"},
+            {"dnxhr_sq", "dnxhd"}, {"qtrle", "qtrle"}, {"cineform", "cfhd"}, {"utvideo", "utvideo"},
+            {"gif", "gif"}, {"apng", "apng"}, {"png", "png"}, {"exr", "exr"}};
+        for (const char *id : {"h264", "hevc", "av1", "vp9", "ffv1", "prores422hq", "prores422", "prores422lt",
+                               "prores422proxy", "prores4444", "prores4444xq", "dnxhr_hqx", "dnxhr_hq", "dnxhr_sq",
+                               "qtrle", "cineform", "utvideo", "gif", "apng", "png", "exr"})
+            QVERIFY2(std::any_of(exportCodecs().cbegin(), exportCodecs().cend(),
+                                 [id](const ExportCodec &c) { return qstrcmp(c.id, id) == 0; }), id);
+        int written = 0;
+        for (const ExportCodec &codec : exportCodecs())
+            for (const QString &format : codec.formats)
+                for (const bool alpha : {false, true}) {
+                    if (alpha && !codec.alpha)
+                        continue;
+                    const bool sequence = format.endsWith("_sequence");
+                    const QString what = QStringLiteral("%1 in %2%3").arg(codec.id, format, alpha ? " +alpha" : "");
+                    ExportOptions o;
+                    o.sequence = sequence;
+                    o.path = dir.filePath(QStringLiteral("%1-%2-%3").arg(codec.id, format).arg(int(alpha))
+                                          + (sequence ? QString() : "." + format));
+                    o.codec = codec.id;
+                    o.alpha = alpha;
+                    o.width = 320;
+                    o.height = 184; // multiples of 8, DNxHR's minimum
+                    QString error;
+                    QVERIFY2(exportMovie(p, {}, o, {}, &error), qPrintable(what + ": " + error));
+                    QString file = o.path;
+                    if (sequence)
+                        file = QDir(o.path).entryInfoList(QDir::Files, QDir::Name).value(0).absoluteFilePath();
+                    AVFormatContext *in = nullptr;
+                    QVERIFY2(avformat_open_input(&in, file.toUtf8().constData(), nullptr, nullptr) == 0, qPrintable(what));
+                    QVERIFY2(avformat_find_stream_info(in, nullptr) >= 0, qPrintable(what));
+                    const int v = av_find_best_stream(in, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+                    QVERIFY2(v >= 0, qPrintable(what));
+                    const AVCodecParameters *par = in->streams[v]->codecpar;
+                    QCOMPARE(QString(avcodec_get_name(par->codec_id)), expected.value(codec.id));
+                    QCOMPARE(par->width, 320);
+                    QCOMPARE(par->height, 184);
+                    const bool sound = !sequence && format != "gif" && format != "apng";
+                    QVERIFY2((av_find_best_stream(in, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0) == sound, qPrintable(what));
+                    avformat_close_input(&in);
+                    ++written;
+                }
+        qInfo("codec files written and probed: %d", written);
+    }
+
+    void audioFormatsAndReframe()
+    {
+        QTemporaryDir dir;
+        Project p = solidProject(writeSine(dir.filePath("tone.wav"), 1, -12));
+        QString error;
+        QVERIFY(exportFormats().contains("mp3"));
+        for (const auto &[ext, name] : {std::pair{"mp3", "mp3"}, {"wav", "pcm_s16le"}, {"m4a", "aac"}, {"flac", "flac"}}) {
+            ExportOptions o;
+            o.path = dir.filePath(QStringLiteral("a.") + ext);
+            QVERIFY2(exportMovie(p, {}, o, {}, &error), qPrintable(error));
+            AVFormatContext *in = nullptr;
+            QVERIFY(avformat_open_input(&in, o.path.toUtf8().constData(), nullptr, nullptr) == 0);
+            QVERIFY(avformat_find_stream_info(in, nullptr) >= 0);
+            QCOMPARE(in->nb_streams, 1u);
+            QCOMPARE(QString(avcodec_get_name(in->streams[0]->codecpar->codec_id)), QString(name));
+            QVERIFY(std::abs(double(in->duration) / AV_TIME_BASE - 1.0) < 0.15);
+            avformat_close_input(&in);
+        }
+        // Reframe: a 9:16 window of a 160 x 90 picture whose left half only is red.
+        Project half = solidProject();
+        half.clips[0].raw["transform"] = QJsonObject{{"scale", 0.5}, {"x", -0.25}, {"y", 0.0}};
+        const auto first = [&](double x) {
+            ExportOptions o;
+            o.sequence = true;
+            o.path = dir.filePath(QStringLiteral("crop%1").arg(int(x * 10)));
+            o.width = 90;
+            o.height = 160;
+            o.crop = true;
+            o.reframeX = x;
+            if (!exportMovie(half, {}, o, {}, &error))
+                return QImage();
+            return QImage(QDir(o.path).entryInfoList(QDir::Files, QDir::Name).value(0).absoluteFilePath());
+        };
+        const auto redPixels = [](const QImage &image) {
+            int n = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    n += qRed(image.pixel(x, y)) > 200;
+            return n;
+        };
+        const QImage left = first(0.0), right = first(1.0);
+        QVERIFY2(!left.isNull() && !right.isNull(), qPrintable(error));
+        QCOMPARE(left.size(), QSize(90, 160));
+        QVERIFY2(redPixels(left) > redPixels(right) + 500,
+                 qPrintable(QStringLiteral("%1 vs %2").arg(redPixels(left)).arg(redPixels(right))));
     }
 
     void loudnessTargets()

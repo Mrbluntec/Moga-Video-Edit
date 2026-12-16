@@ -1,3 +1,4 @@
+#include "exporter.h"
 #include "mcpinternal.h"
 
 #include "fxcatalog.h"
@@ -218,33 +219,86 @@ void registerRead(Registry &r, Context &ctx)
         return QJsonObject{{"modes", modes}};
     });
 
+    const auto shortcutRow = [x](const QString &id) {
+        for (const QVariant &row : x->c.shortcutList())
+            if (row.toMap().value("id").toString() == id)
+                return QJsonObject{{"action", id}, {"title", row.toMap().value("title").toString()},
+                                   {"shortcut", QJsonArray::fromStringList(row.toMap().value("keys").toStringList())},
+                                   {"changed", row.toMap().value("changed").toBool()}};
+        return QJsonObject{};
+    };
+    r.sync.insert("list_shortcuts", [x, shortcutRow](const QJsonObject &) -> QJsonValue {
+        QJsonArray list;
+        for (const QVariant &row : x->c.shortcutList())
+            list << shortcutRow(row.toMap().value("id").toString());
+        return QJsonObject{{"shortcuts", list}};
+    });
+    r.sync.insert("set_shortcut", [x, shortcutRow](const QJsonObject &a) -> QJsonValue {
+        if (a.value("reset_all").toBool()) {
+            x->c.resetShortcuts();
+            return QJsonObject{{"ok", true}};
+        }
+        const QString id = a.value("action").toString();
+        if (shortcutRow(id).isEmpty())
+            throw ToolError{QStringLiteral("action is an id from list_shortcuts.")};
+        QString taken;
+        if (a.value("reset").toBool()) {
+            x->c.resetShortcut(id);
+        } else {
+            QString key;
+            if (!a.value("clear").toBool()) {
+                key = a.value("key").toString();
+                static const QMap<QString, QString> named{
+                    {"space", "Space"}, {"delete", "Backspace"}, {"forwardDelete", "Del"}, {"left", "Left"},
+                    {"right", "Right"}, {"up", "Up"}, {"down", "Down"}, {"home", "Home"}, {"end", "End"},
+                    {"return", "Return"}, {"tab", "Tab"}, {"pageUp", "PgUp"}, {"pageDown", "PgDown"}};
+                if (!named.contains(key) && key.size() != 1)
+                    throw ToolError{QStringLiteral("Give key (one character or %1), reset or clear.")
+                                        .arg(QStringList(named.keys()).join(QStringLiteral(", ")))};
+                key = named.value(key, key.toUpper());
+                // Windows has one command key: Mac's command and control both mean Ctrl.
+                if (a.value("shift").toBool())
+                    key.prepend(QStringLiteral("Shift+"));
+                if (a.value("option").toBool())
+                    key.prepend(QStringLiteral("Alt+"));
+                if (a.value("command").toBool() || a.value("control").toBool())
+                    key.prepend(QStringLiteral("Ctrl+"));
+            }
+            const QVariantMap result = x->c.setShortcut(id, key);
+            if (!result.value("ok").toBool())
+                throw ToolError{QStringLiteral("%1 can't be a shortcut.").arg(key)};
+            taken = result.value("taken").toString();
+        }
+        QJsonObject row = shortcutRow(id);
+        row.insert("taken_from", taken);
+        return row;
+    });
+
     r.sync.insert("list_export_formats", [](const QJsonObject &) -> QJsonValue {
-        // Only what the bundled LGPL FFmpeg can encode. Loudness normalisation (EBU R128 / BS.1770 measurement, then a
-        // gain held under -1 dBFS) applies to every format that carries sound.
-        const auto fmt = [](const char *name, const char *ext, bool video, bool alpha, QJsonArray codecs, bool sequence = false,
-                            bool sound = true) {
-            return QJsonObject{{"name", name}, {"extension", ext}, {"is_video", video}, {"is_sequence", sequence},
-                               {"is_audio_only", !video}, {"supports_alpha", alpha}, {"supports_loudness", sound},
-                               {"supports_captions", video}, {"codecs", codecs}};
-        };
-        const auto codec = [](const char *n, bool alpha, bool quality = true) {
-            return QJsonObject{{"name", n}, {"supports_alpha", alpha}, {"uses_quality", quality}};
-        };
-        QJsonArray formats{fmt("mp4", "mp4", true, false, {codec("h264", false)}),
-                           fmt("mov", "mov", true, true, {codec("prores4444", true, false), codec("prores422hq", false, false)}),
-                           fmt("mkv", "mkv", true, true, {codec("h264", false), codec("ffv1", true, false)}),
-                           fmt("webm", "webm", true, true, {codec("vp9", true)}),
-                           fmt("gif", "gif", true, false, {}, false, false),
-                           fmt("apng", "apng", true, true, {}, false, false),
-                           fmt("png_sequence", "png", true, true, {}, true, false),
-                           fmt("wav", "wav", false, false, {}),
-                           fmt("m4a", "m4a", false, false, {}),
-                           fmt("flac", "flac", false, false, {})};
+        // Only codecs whose encoder opened on this computer. Loudness normalisation (EBU R128 / BS.1770
+        // measurement, then a gain held under -1 dBFS) applies to every format that carries sound.
+        QJsonArray formats;
+        for (const QString &name : exportFormats()) {
+            QJsonArray codecs;
+            bool alpha = false;
+            for (const ExportCodec &c : exportCodecs())
+                if (c.formats.contains(name)) {
+                    codecs << QJsonObject{{"name", QLatin1String(c.id)}, {"supports_alpha", c.alpha},
+                                          {"uses_quality", !c.lossless}};
+                    alpha = alpha || c.alpha;
+                }
+            const bool video = !codecs.isEmpty(), sequence = name.endsWith(QLatin1String("_sequence"));
+            const bool sound = !sequence && name != QLatin1String("gif") && name != QLatin1String("apng");
+            formats << QJsonObject{{"name", name},
+                                   {"extension", name == QLatin1String("png_sequence") ? QStringLiteral("png")
+                                                 : name == QLatin1String("exr_sequence") ? QStringLiteral("exr") : name},
+                                   {"is_video", video}, {"is_sequence", sequence}, {"is_audio_only", !video},
+                                   {"supports_alpha", alpha}, {"supports_loudness", sound},
+                                   {"supports_captions", video}, {"codecs", codecs}};
+        }
         return QJsonObject{{"formats", formats},
-                           {"unsupported_on_windows",
-                            QJsonArray{"exr_sequence", "mp3", "fcpxml", "hevc", "hevc_alpha", "prores4444xq",
-                                       "prores422", "prores422lt", "prores422proxy", "dnxhr_hqx", "dnxhr_hq", "dnxhr_sq", "qtrle",
-                                       "cineform", "utvideo", "av1"}}};
+                           {"shapes", QJsonArray{"original", "vertical", "square", "portrait"}},
+                           {"unsupported_on_windows", QJsonArray{"fcpxml", "hevc_alpha", "hdr"}}};
     });
 
     r.sync.insert("list_compositions", [x](const QJsonObject &) -> QJsonValue {

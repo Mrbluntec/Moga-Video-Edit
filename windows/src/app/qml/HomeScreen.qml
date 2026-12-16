@@ -13,10 +13,11 @@ Rectangle {
     property string activeSize // "WxH" of the active tab
     property bool dropping: false // files are being dragged over the window
     property string query
-    Shortcut { enabled: home.visible; sequence: "Ctrl+N"; onActivated: home.createRequested(1920,1080,30) }
-    Shortcut { enabled: home.visible; sequence: "Ctrl+O"; onActivated: home.openRequested() }
-    Shortcut { enabled: home.visible; sequence: "Ctrl+I"; onActivated: home.importRequested() }
-    Shortcut { enabled: home.visible; sequence: "Ctrl+Shift+H"; onActivated: home.returnRequested() }
+    property var keys: ({ new: ["Ctrl+N"], open: ["Ctrl+O"], importMedia: ["Ctrl+I"], home: ["Ctrl+Shift+H"] })
+    Shortcut { enabled: home.visible; sequences: home.keys.new; onActivated: home.createRequested(1920,1080,30) }
+    Shortcut { enabled: home.visible; sequences: home.keys.open; onActivated: home.openRequested() }
+    Shortcut { enabled: home.visible; sequences: home.keys.importMedia; onActivated: home.importRequested() }
+    Shortcut { enabled: home.visible; sequences: home.keys.home; onActivated: home.returnRequested() }
 
     signal createRequested(int width, int height, real fps)
     signal openRequested

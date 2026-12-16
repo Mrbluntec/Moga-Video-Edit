@@ -7,6 +7,7 @@ import MogaVideoEdit
 Dialog {
     id: dialog
     required property var controller
+    signal shortcutsRequested()
     objectName: "settingsDialog"
     width: 520
     anchors.centerIn: parent
@@ -206,6 +207,14 @@ Dialog {
                 objectName: "prefSkimmer"
                 checked: dialog.value("skimmer", true)
                 onToggled: dialog.controller.setPref("skimmer", checked)
+            }
+        }
+        Row2 {
+            label: "Keyboard shortcuts"
+            MogaButton {
+                objectName: "prefShortcuts"
+                text: "Change…"
+                onClicked: dialog.shortcutsRequested()
             }
         }
         Heading { text: "MEDIA" }

@@ -167,6 +167,18 @@ public:
     // Preferences (Settings window). Kept in memory only until enablePrefs() loads and persists them.
     void enablePrefs();
     int prefsRevision() const { return m_prefsRevision; }
+    // Keyboard shortcuts (app/shortcuts.h), kept as preferences. A list of {id, group, title, keys, changed}.
+    Q_INVOKABLE QVariantList shortcutList() const;
+    Q_INVOKABLE QStringList shortcutKeys(const QString &id) const;
+    Q_INVOKABLE QString shortcutDefault(const QString &id) const; // the key the menus are written with
+    // Gives the key to the action, taking it from whoever had it; "" clears. Returns the id it was taken
+    // from, or ""; `ok` is false for an unknown action or a key that cannot be bound.
+    Q_INVOKABLE QVariantMap setShortcut(const QString &id, const QString &key);
+    Q_INVOKABLE QVariantMap setShortcutKey(const QString &id, int key, int modifiers); // from a key press
+    Q_INVOKABLE void resetShortcut(const QString &id);
+    Q_INVOKABLE void resetShortcuts();
+    // What the window's handler should treat a press as: {key, modifiers}, key 0 for a freed default.
+    Q_INVOKABLE QVariantMap translateKey(int key, int modifiers) const;
     Q_INVOKABLE QVariant pref(const QString &key, const QVariant &fallback = {}) const;
     Q_INVOKABLE void setPref(const QString &key, const QVariant &value);
 
@@ -458,6 +470,8 @@ public:
     Q_INVOKABLE bool exportCaptions(const QUrl &url, bool useRange = false, bool overwrite = false);
     Q_INVOKABLE bool captionsFileExists(const QUrl &url) const;
     Q_INVOKABLE QString exportPath(const QVariantMap &settings) const; // "" when the name is unusable
+    // What this computer can write: {"formats": [ids], "codecs": [{id, label, formats, alpha, opaque, lossless}]}.
+    Q_INVOKABLE QVariantMap exportCatalog() const;
     Q_INVOKABLE bool fileExists(const QString &path) const;
     Q_INVOKABLE QUrl defaultExportFolder() const;
     // THIRD-PARTY-NOTICES.txt beside the program (installer and portable package); empty when it is missing.

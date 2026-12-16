@@ -28,7 +28,7 @@ MenuItem {
             id: shortcut
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: item.keys
+            text: Theme.reboundKeys[item.keys] !== undefined ? Theme.reboundKeys[item.keys] : item.keys
             font.pixelSize: 11
             color: Theme.faint
         }

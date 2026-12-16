@@ -20,43 +20,51 @@ Dialog {
     readonly property bool marked: compInfo.hasIn || compInfo.hasOut
     readonly property bool validRange: marked && compInfo.rangeEnd > compInfo.rangeStart
     readonly property bool useRange: validRange && scope.currentIndex === 1
-    // `silent`: no sound track; `sequence`: a folder of PNGs; `lossless`: no bit rate to choose.
-    readonly property var formats: [
-        { text: "MP4 (H.264 + AAC)", format: "mp4", codec: "", video: true, alpha: false },
-        { text: "MOV (ProRes 422 HQ + PCM)", format: "mov", codec: "", video: true, alpha: false, lossless: true },
-        { text: "MOV (ProRes 4444 + Alpha)", format: "mov", codec: "", video: true, alpha: true, lossless: true },
-        { text: "MKV (H.264 + AAC)", format: "mkv", codec: "", video: true, alpha: false },
-        { text: "MKV (FFV1 lossless + PCM)", format: "mkv", codec: "ffv1", video: true, alpha: false, lossless: true },
-        { text: "MKV (FFV1 lossless + Alpha)", format: "mkv", codec: "ffv1", video: true, alpha: true, lossless: true },
-        { text: "WebM (VP9 + Opus)", format: "webm", codec: "vp9", video: true, alpha: false },
-        { text: "WebM (VP9 + Alpha)", format: "webm", codec: "vp9", video: true, alpha: true },
-        { text: "GIF (animated, 256 colors)", format: "gif", codec: "", video: true, alpha: false, silent: true },
-        { text: "APNG (animated PNG + Alpha)", format: "apng", codec: "", video: true, alpha: true, silent: true },
-        { text: "PNG sequence (folder)", format: "png_sequence", codec: "", video: true, alpha: false, silent: true, sequence: true, lossless: true },
-        { text: "PNG sequence + Alpha (folder)", format: "png_sequence", codec: "", video: true, alpha: true, silent: true, sequence: true, lossless: true },
-        { text: "WAV (audio only)", format: "wav", codec: "", video: false, alpha: false },
-        { text: "M4A (AAC audio only)", format: "m4a", codec: "", video: false, alpha: false },
-        { text: "FLAC (audio only)", format: "flac", codec: "", video: false, alpha: false }
+    // What this computer can write (asked when the sheet first opens: encoders are probed).
+    property var catalog: ({ formats: [], codecs: [] })
+    // `silent`: no sound track; `sequence`: a folder of pictures.
+    readonly property var allFormats: [
+        { text: "MP4", format: "mp4", video: true },
+        { text: "QuickTime (MOV)", format: "mov", video: true },
+        { text: "Matroska (MKV)", format: "mkv", video: true },
+        { text: "WebM", format: "webm", video: true },
+        { text: "Animated GIF", format: "gif", video: true, silent: true },
+        { text: "Animated PNG", format: "apng", video: true, silent: true },
+        { text: "PNG sequence (folder)", format: "png_sequence", video: true, silent: true, sequence: true },
+        { text: "OpenEXR sequence (folder)", format: "exr_sequence", video: true, silent: true, sequence: true },
+        { text: "WAV (audio only)", format: "wav", video: false },
+        { text: "M4A (AAC audio only)", format: "m4a", video: false },
+        { text: "MP3 (audio only)", format: "mp3", video: false },
+        { text: "FLAC (audio only)", format: "flac", video: false }
     ]
-    readonly property var kind: formats[format.currentIndex]
-    readonly property bool prores: kind.format === "mov"
-    readonly property bool alpha: kind.alpha
+    readonly property var formats: allFormats.filter(f => catalog.formats.indexOf(f.format) >= 0)
+    readonly property var kind: formats[Math.max(0, format.currentIndex)] || allFormats[0]
+    readonly property var codecs: catalog.codecs.filter(c => c.formats.indexOf(kind.format) >= 0)
+    readonly property var codec: codecs[Math.max(0, Math.min(codecBox.currentIndex, codecs.length - 1))]
+                                 || { id: "", alpha: false, opaque: true, lossless: false }
+    readonly property bool alpha: codec.alpha && background.currentIndex === 1
     readonly property bool silent: kind.silent === true
-    readonly property bool h264: kind.video && !kind.lossless && !silent // has a bit rate to choose
+    readonly property bool prores: kind.format === "mov"
+    readonly property bool hasQuality: kind.video && !codec.lossless // has a bit rate to choose
+    readonly property string shape: ["original", "vertical", "square", "portrait"][shapeBox.currentIndex]
+    readonly property real tallness: [0, 16 / 9, 1, 5 / 4][shapeBox.currentIndex]
+    property real reframeX: 0.5
+    property real reframeY: 0.5
     readonly property bool hasSound: !silent && (!kind.video || audio.checked)
     readonly property real loudness: [0, -14, -16, -23][lufs.currentIndex]
     readonly property int resolution: [0, 2160, 1440, 1080, 720][size.currentIndex]
     property url folder
     readonly property var settings: ({
-        folder: folder, name: nameField.text, format: kind.format, alpha: kind.alpha,
+        folder: folder, name: nameField.text, format: kind.format, alpha: alpha,
         resolution: resolution, range: useRange, quality: quality.currentIndex === 1 ? "web" : "high",
-        audio: kind.video ? audio.checked : true, overwrite: false, codec: kind.codec,
+        shape: kind.video ? shape : "original", reframeX: reframeX, reframeY: reframeY,
+        audio: kind.video ? audio.checked : true, overwrite: false, codec: codec.id,
         loudness: hasSound ? loudness : 0, captions: kind.video && captionsBox.checked
     })
     // Where the file will go, "" while the name or folder cannot be used.
     function pathFor(request) {
         let name = request.name.trim()
-        const ext = request.format === "png_sequence" ? "" : "." + request.format
+        const ext = request.format.endsWith("_sequence") ? "" : "." + request.format
         if (name.toLowerCase().endsWith(ext))
             name = name.slice(0, name.length - ext.length)
         const folder = request.folder.toString()
@@ -69,6 +77,10 @@ Dialog {
     function sizeFor(shortSide) {
         const w = compInfo.width, h = compInfo.height
         const scale = shortSide > 0 ? shortSide / Math.min(w, h) : 1
+        if (tallness > 0 && kind.video) {
+            const side = shortSide > 0 ? shortSide : Math.min(w, h)
+            return Qt.size(Math.max(2, Math.round(side / 2) * 2), Math.max(2, Math.round(side * tallness / 2) * 2))
+        }
         return Qt.size(Math.max(2, Math.round(w * scale) & ~1), Math.max(2, Math.round(h * scale) & ~1))
     }
     function sizeLabel(name, shortSide) {
@@ -82,12 +94,14 @@ Dialog {
         const pixels = output.width * output.height * compInfo.fps
         let bits = 0
         if (kind.video)
-            bits = kind.sequence ? pixels * 6 : kind.codec === "ffv1" ? pixels * 8 : silent ? pixels * 2
-                 : prores ? pixels * (alpha ? 5.2 : 3.5)
+            bits = kind.sequence ? pixels * 6 : silent ? pixels * 2
+                 : codec.id.startsWith("prores") ? pixels * (alpha ? 5.2 : 3.5)
+                 : codec.lossless ? pixels * 8
                  : Math.min(quality.currentIndex === 1 ? 4e7 : 8e7, Math.max(quality.currentIndex === 1 ? 5e5 : 1e6,
                                                                               pixels * (quality.currentIndex === 1 ? 0.07 : 0.14)))
+                   * (codec.id === "hevc" || codec.id === "av1" ? 0.62 : 1)
         if (hasSound)
-            bits += ["mp4", "mkv", "m4a", "webm"].includes(kind.format) && kind.codec !== "ffv1" ? 192000 : kind.format === "flac" ? 900000 : 1536000
+            bits += kind.format === "flac" ? 900000 : kind.format === "wav" || codec.lossless ? 1536000 : 192000
         return bits * seconds / 8
     }
     function megabytes(bytes) {
@@ -100,7 +114,11 @@ Dialog {
     }
 
     onAboutToShow: {
+        if (catalog.formats.length === 0)
+            catalog = controller.exportCatalog()
         if (!controller.exporting) {
+            reframeX = 0.5
+            reframeY = 0.5
             folder = controller.defaultExportFolder()
             const base = controller.fileName.replace(/\.[^.]*$/, "")
             nameField.text = base === "" ? "Untitled" : base
@@ -204,6 +222,42 @@ Dialog {
                 }
             }
             Row {
+                visible: sheet.codecs.length > 1
+                spacing: 8
+                Label { text: "Codec" }
+                MogaCombo {
+                    id: codecBox
+                    objectName: "exportCodec"
+                    implicitWidth: 192
+                    implicitHeight: 28
+                    model: sheet.codecs.map(c => c.label)
+                }
+            }
+            Row {
+                visible: sheet.codec.alpha
+                spacing: 8
+                Label { text: "Background" }
+                MogaCombo {
+                    id: background
+                    objectName: "exportBackground"
+                    implicitWidth: 192
+                    implicitHeight: 28
+                    model: ["Opaque", "Transparent"]
+                }
+            }
+            Row {
+                visible: sheet.kind.video
+                spacing: 8
+                Label { text: "Shape" }
+                MogaCombo {
+                    id: shapeBox
+                    objectName: "exportShape"
+                    implicitWidth: 192
+                    implicitHeight: 28
+                    model: ["Sequence shape", "Vertical 9:16", "Square 1:1", "Portrait 4:5"]
+                }
+            }
+            Row {
                 visible: sheet.kind.video
                 spacing: 8
                 Label { text: "Resolution" }
@@ -217,7 +271,7 @@ Dialog {
                 }
             }
             Row {
-                visible: sheet.h264
+                visible: sheet.hasQuality
                 spacing: 8
                 Label { text: "Quality" }
                 MogaCombo {
@@ -281,8 +335,7 @@ Dialog {
                 wrapMode: Text.WordWrap
                 color: Theme.faint
                 font.pixelSize: 10
-                text: "Not available in this build: HEVC, ProRes 422/LT/Proxy, DNxHR, AV1, CineForm, QuickTime Animation, MP3 and EXR "
-                    + "(they need encoders that are GPL or non-free and are not part of the bundled FFmpeg)."
+                text: "Not available on Windows: HEVC with alpha, HDR (HLG) and FCPXML."
             }
         }
         Rectangle { width: 1; height: parent.height; color: Theme.hairline }
@@ -299,6 +352,46 @@ Dialog {
                     anchors.fill: parent
                     visible: sheet.kind.video
                     frame: sheet.controller.frame
+                }
+                // Dims what the crop leaves out; drag the bright window to choose what to keep.
+                Item {
+                    id: reframe
+                    objectName: "exportReframe"
+                    readonly property real aspect: sheet.compInfo.width / Math.max(1, sheet.compInfo.height)
+                    readonly property real crop: sheet.output.width / Math.max(1, sheet.output.height)
+                    visible: sheet.kind.video && sheet.tallness > 0 && Math.abs(crop - aspect) > 0.01
+                    width: Math.min(parent.width, parent.height * aspect)
+                    height: width / aspect
+                    anchors.centerIn: parent
+                    readonly property real windowWidth: crop < aspect ? height * crop : width
+                    readonly property real windowHeight: crop < aspect ? height : width / crop
+                    readonly property real winX: Math.max(0, Math.min(width - windowWidth, sheet.reframeX * width - windowWidth / 2))
+                    readonly property real winY: Math.max(0, Math.min(height - windowHeight, sheet.reframeY * height - windowHeight / 2))
+                    Rectangle { color: "#99000000"; width: reframe.winX; height: reframe.height }
+                    Rectangle { color: "#99000000"; x: reframe.winX + reframe.windowWidth; width: reframe.width - x; height: reframe.height }
+                    Rectangle { color: "#99000000"; x: reframe.winX; width: reframe.windowWidth; height: reframe.winY }
+                    Rectangle { color: "#99000000"; x: reframe.winX; y: reframe.winY + reframe.windowHeight; width: reframe.windowWidth; height: reframe.height - y }
+                    Rectangle {
+                        x: reframe.winX
+                        y: reframe.winY
+                        width: reframe.windowWidth
+                        height: reframe.windowHeight
+                        color: "transparent"
+                        border.color: "#e6ffffff"
+                        border.width: 1.5
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.OpenHandCursor
+                        property point grab
+                        onPressed: mouse => grab = Qt.point(mouse.x - (reframe.winX + reframe.windowWidth / 2),
+                                                            mouse.y - (reframe.winY + reframe.windowHeight / 2))
+                        onPositionChanged: mouse => {
+                            const halfX = reframe.windowWidth / 2 / reframe.width, halfY = reframe.windowHeight / 2 / reframe.height
+                            sheet.reframeX = Math.max(halfX, Math.min(1 - halfX, (mouse.x - grab.x) / reframe.width))
+                            sheet.reframeY = Math.max(halfY, Math.min(1 - halfY, (mouse.y - grab.y) / reframe.height))
+                        }
+                    }
                 }
                 Text {
                     anchors.centerIn: parent

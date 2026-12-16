@@ -241,6 +241,38 @@ private slots:
                 << "answer 'not supported on Windows yet'";
     }
 
+    // Shortcuts: the tools, the conflicts and what the window's handler is told a press means.
+    void shortcutsCanBeRebound()
+    {
+        const auto keysOf = [this](const QString &id) {
+            for (const QJsonValue &v : call("list_shortcuts", {}).value("shortcuts").toArray())
+                if (v.toObject().value("action").toString() == id)
+                    return v.toObject().value("shortcut").toArray().toVariantList();
+            return QVariantList{QStringLiteral("missing")};
+        };
+        QCOMPARE(keysOf("split"), QVariantList{"Ctrl+K"});
+        const QJsonObject set = call("set_shortcut", {{"action", "split"}, {"key", "m"}});
+        QCOMPARE(set.value("taken_from").toString(), QStringLiteral("addMarker"));
+        QCOMPARE(keysOf("split"), QVariantList{"M"});
+        QCOMPARE(keysOf("addMarker"), QVariantList{});
+        QVERIFY(c);
+        QVariantMap k = c->translateKey(Qt::Key_M, 0); // the new key acts as the old one
+        QCOMPARE(k.value("key").toInt(), int(Qt::Key_K));
+        QCOMPARE(k.value("modifiers").toInt(), int(Qt::ControlModifier));
+        QCOMPARE(c->translateKey(Qt::Key_K, Qt::ControlModifier).value("key").toInt(), 0); // the old one is free
+        QCOMPARE(c->translateKey(Qt::Key_Space, 0).value("key").toInt(), int(Qt::Key_Space));
+        call("set_shortcut", {{"action", "addMarker"}, {"reset", true}});
+        QCOMPARE(keysOf("addMarker"), QVariantList{"M"});
+        QCOMPARE(keysOf("split"), QVariantList{});
+        call("set_shortcut", {{"action", "split"}, {"key", "k"}, {"command", true}, {"shift", true}});
+        QCOMPARE(keysOf("split"), QVariantList{"Ctrl+Shift+K"});
+        QVERIFY(errorOf("set_shortcut", {{"action", "nothing"}, {"key", "x"}}).contains("list_shortcuts"));
+        QVERIFY(errorOf("set_shortcut", {{"action", "split"}, {"key", "escape"}}).contains("Give key"));
+        QVERIFY(!c->setShortcutKey("split", Qt::Key_Escape, 0).value("ok").toBool());
+        call("set_shortcut", {{"reset_all", true}});
+        QCOMPARE(keysOf("split"), QVariantList{"Ctrl+K"});
+    }
+
     // Captions through the tools and the controller, from a transcript already on disk (no model needed).
     void captionsAndTranscripts()
     {
@@ -605,14 +637,14 @@ private slots:
     {
         QVERIFY(call("new_project", {}).value("ok").toBool());
         QVERIFY(call("add_title", {{"text", "Out"}, {"start", 0}, {"duration", 0.5}}).value("ok").toBool());
-        QVERIFY(errorOf("export", {{"format", "exr_sequence"}}).contains("not supported on Windows yet"));
+        QVERIFY(errorOf("export", {{"format", "fcpxml"}}).contains("not supported on Windows yet"));
         QVERIFY(errorOf("export", {{"format", "mp4"}, {"alpha", true}}).contains("alpha"));
         QVERIFY(errorOf("export", {{"format", "gif"}, {"loudness", -16}}).contains("loudness"));
-        QVERIFY(errorOf("export", {{"format", "mkv"}, {"codec", "vp9"}}).contains("not supported"));
+        QVERIFY(errorOf("export", {{"format", "mp4"}, {"codec", "vp9"}}).contains("not supported"));
         QStringList formatNames;
         for (const QJsonValue &f : call("list_export_formats", {}).value("formats").toArray())
             formatNames << f.toObject().value("name").toString();
-        for (const char *n : {"webm", "gif", "apng", "png_sequence"})
+        for (const char *n : {"webm", "gif", "apng", "png_sequence", "exr_sequence", "mp3"})
             QVERIFY(formatNames.contains(QLatin1String(n)));
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -644,6 +676,12 @@ private slots:
         QVERIFY2(!isError, qPrintable(seq.value("text").toString()));
         QVERIFY(QDir(seq.value("path").toString()).entryList({"*.png"}).size() >= 1);
         QDir(seq.value("path").toString()).removeRecursively();
+        const QString name4 = name + QStringLiteral("-d");
+        const QJsonObject tall = call("export", {{"name", name4}, {"format", "mov"}, {"codec", "dnxhr_sq"}, {"shape", "vertical"},
+                                                 {"height", 360}, {"reframe_x", 0.3}, {"wait", true}}, &isError);
+        QVERIFY2(!isError, qPrintable(tall.value("text").toString()));
+        QVERIFY(QFileInfo(tall.value("path").toString()).size() > 1000);
+        QFile::remove(tall.value("path").toString());
     }
 
     void httpTransport()

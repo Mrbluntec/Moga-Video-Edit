@@ -495,8 +495,13 @@ ApplicationWindow {
     }
 
     AboutDialog { id: aboutDialog; noticesUrl: window.controller.noticesUrl(); onClosed: window.focusBack() }
-    SettingsDialog { id: settingsDialog; controller: window.controller; onClosed: window.focusBack() }
-    ShortcutsDialog { id: shortcutsDialog; onClosed: window.focusBack() }
+    SettingsDialog {
+        id: settingsDialog
+        controller: window.controller
+        onClosed: window.focusBack()
+        onShortcutsRequested: { close(); shortcutsDialog.open() }
+    }
+    ShortcutsDialog { id: shortcutsDialog; controller: window.controller; onClosed: window.focusBack() }
     Dialog {
         id: closeOthersDialog
         objectName: "closeOthersDialog"
@@ -943,21 +948,26 @@ ApplicationWindow {
 
         Keys.onPressed: event => {
             const c = window.controller
-            const ctrl = event.modifiers & Qt.ControlModifier
-            const shift = event.modifiers & Qt.ShiftModifier
-            const alt = event.modifiers & Qt.AltModifier
+            const k = c.translateKey(event.key, event.modifiers) // a rebound key acts as its default
+            if (!k.key) {
+                event.accepted = false
+                return
+            }
+            const ctrl = k.modifiers & Qt.ControlModifier
+            const shift = k.modifiers & Qt.ShiftModifier
+            const alt = k.modifiers & Qt.AltModifier
             let used = true
             if (ctrl && alt) {
-                if (event.key === Qt.Key_P)
+                if (k.key === Qt.Key_P)
                     c.precomposeSelection()
-                else if (event.key === Qt.Key_C)
+                else if (k.key === Qt.Key_C)
                     c.copyProperties(false)
-                else if (event.key === Qt.Key_V)
+                else if (k.key === Qt.Key_V)
                     c.pasteProperties(false)
                 else
                     used = false
             } else if (alt) {
-                switch (event.key) {
+                switch (k.key) {
                 case Qt.Key_I: c.clearRangePoint(true); break
                 case Qt.Key_O: c.clearRangePoint(false); break
                 case Qt.Key_F: c.freezeFrame(); break
@@ -965,7 +975,7 @@ ApplicationWindow {
                 default: used = false
                 }
             } else if (ctrl) {
-                switch (event.key) {
+                switch (k.key) {
                 case Qt.Key_H: if (shift) window.goHome(); else used = false; break
                 case Qt.Key_Comma: settingsDialog.open(); break
                 case Qt.Key_Tab: c.activateNextTab(1); break
@@ -998,7 +1008,7 @@ ApplicationWindow {
                 default: used = false
                 }
             } else {
-                switch (event.key) {
+                switch (k.key) {
                 case Qt.Key_Space: if (!event.isAutoRepeat) c.togglePlay(); break
                 case Qt.Key_Left: shift ? viewer.jumpEdit(-1) : c.step(-1); break
                 case Qt.Key_Right: shift ? viewer.jumpEdit(1) : c.step(1); break
@@ -1067,7 +1077,27 @@ ApplicationWindow {
             }
         }
     }
+    Binding {
+        target: Theme
+        property: "reboundKeys"
+        value: {
+            window.controller.prefsRevision
+            const map = {}
+            for (const a of window.controller.shortcutList())
+                if (a.changed) {
+                    const standard = window.controller.shortcutDefault(a.id)
+                    map[standard] = a.keys.length ? a.keys[0] : ""
+                }
+            return map
+        }
+    }
     HomeScreen {
+        keys: {
+            const c = window.controller
+            c.prefsRevision
+            return { new: c.shortcutKeys("new"), open: c.shortcutKeys("open"),
+                     importMedia: c.shortcutKeys("importMedia"), home: c.shortcutKeys("home") }
+        }
         anchors.fill: parent
         visible: window.showHome
         tabs: window.controller.tabs

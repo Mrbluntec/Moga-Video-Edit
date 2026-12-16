@@ -25,8 +25,6 @@ const QMap<QString, QString> &unsupported()
         {"motion_sequence", "Motion Tools are not implemented"},
         {"motion_keys", "Motion Tools are not implemented"},
         {"motion_anchor", "the 2D anchor point is not implemented"},
-        {"list_shortcuts", "keyboard shortcuts are fixed in the window shell on Windows"},
-        {"set_shortcut", "keyboard shortcuts are fixed in the window shell on Windows"},
     };
     return table;
 }

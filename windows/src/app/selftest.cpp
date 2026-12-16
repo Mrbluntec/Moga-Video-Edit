@@ -585,6 +585,18 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         input.key(Qt::Key_Escape);
         check(!window->property("penTool").toBool(), "Escape turns the Pen tool off");
 
+        // A rebound shortcut reaches the window: P now does what G did, and G does nothing.
+        c.setShortcut(QStringLiteral("penTool"), QStringLiteral("P"));
+        input.key(Qt::Key_G);
+        check(!window->property("penTool").toBool(), "the freed default does nothing");
+        input.key(Qt::Key_P);
+        check(window->property("penTool").toBool(), "the rebound key runs the action");
+        input.key(Qt::Key_Escape);
+        c.resetShortcuts();
+        input.key(Qt::Key_G);
+        check(window->property("penTool").toBool(), "Restore Defaults brings G back");
+        input.key(Qt::Key_Escape);
+
         // Strip, Sticky and Audio Scrubbing are real switches.
         check(find(window->contentItem(), QStringLiteral("stripChip")) != nullptr
                   && find(window->contentItem(), QStringLiteral("stickyChip")) != nullptr
@@ -1286,7 +1298,7 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     }
 
     // Dialogs load and lay out; closing with unsaved work asks first.
-    for (const char *name : {"exportDialog", "recoveryDialog", "renameDialog", "progressDialog"}) {
+    for (const char *name : {"exportDialog", "shortcutsDialog", "recoveryDialog", "renameDialog", "progressDialog"}) {
         QObject *dialog = window->findChild<QObject *>(QLatin1String(name));
         if (!check(dialog, name))
             continue;

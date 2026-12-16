@@ -7,6 +7,9 @@ import QtQuick
 QtObject {
     id: theme
 
+    // Menu shortcut labels the person has rebound: default key -> the key shown (set by Main.qml).
+    property var reboundKeys: ({})
+
     readonly property var names: ["auto", "moga", "dark", "grey", "amber", "light"]
     readonly property var titles: ({ auto: "Auto", moga: "Moga", dark: "Dark", grey: "Grey", amber: "Amber", light: "Light" })
 

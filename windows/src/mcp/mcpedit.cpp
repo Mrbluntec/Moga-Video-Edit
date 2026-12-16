@@ -1,3 +1,4 @@
+#include "exporter.h"
 #include "mcpinternal.h"
 
 #include "adjustments.h"
@@ -1613,33 +1614,40 @@ void registerEdit(Registry &r, Context &ctx)
             format = QStringLiteral("mp4");
         else if (format == QLatin1String("audio"))
             format = QStringLiteral("wav");
-        if (!QStringList{"mp4", "mov", "mkv", "webm", "gif", "apng", "png_sequence", "wav", "m4a", "flac"}.contains(format))
+        if (!exportFormats().contains(format))
             throw ToolError{QStringLiteral("not supported on Windows yet: the %1 format (see list_export_formats)").arg(format)};
+        const bool alpha = a.value("alpha").toBool();
         QString codecName;
         if (const auto codec = optString(a, "codec")) {
-            // mov is ProRes 4444 (alpha) or 422 HQ; mp4 H.264; mkv H.264 or FFV1; webm VP9. The rest has no codec choice.
-            const QStringList allowed = format == QLatin1String("mov")  ? QStringList{"prores4444", "prores422hq"}
-                                        : format == QLatin1String("mkv") ? QStringList{"h264", "ffv1"}
-                                        : format == QLatin1String("webm") ? QStringList{"vp9"}
-                                        : format == QLatin1String("mp4") ? QStringList{"h264"} : QStringList{};
-            if (!allowed.contains(*codec))
+            if (!codecsFor(format).contains(*codec))
                 throw ToolError{QStringLiteral("not supported on Windows yet: codec %1 in %2 (see list_export_formats)").arg(*codec, format)};
-            if (*codec == QLatin1String("ffv1") || *codec == QLatin1String("vp9") || *codec == QLatin1String("h264"))
-                codecName = *codec;
-            else if (*codec == QLatin1String("prores422hq") && a.value("alpha").toBool())
-                throw ToolError{QStringLiteral("prores422hq has no alpha: use prores4444")};
+            codecName = *codec;
         }
-        if (a.value("alpha").toBool()
-            && !QStringList{"mov", "mkv", "webm", "apng", "png_sequence"}.contains(format))
-            throw ToolError{QStringLiteral("alpha isn't available in %1: use mov (ProRes 4444), mkv (ffv1), webm, apng or png_sequence").arg(format)};
-        if (a.value("alpha").toBool() && format == QLatin1String("mkv") && codecName != QLatin1String("ffv1"))
-            throw ToolError{QStringLiteral("alpha in mkv needs codec ffv1")};
-        if (a.value("alpha").toBool() && format == QLatin1String("webm"))
-            codecName = QStringLiteral("vp9");
-        if (const auto lufs = optNumber(a, "loudness", -70, -5); lufs && !QStringList{"mp4", "mov", "mkv", "webm", "wav", "m4a", "flac"}.contains(format))
+        if (alpha) {
+            const auto carries = [&format](const QString &id) {
+                for (const ExportCodec &c : exportCodecs())
+                    if (id == QLatin1String(c.id))
+                        return c.alpha && c.formats.contains(format);
+                return false;
+            };
+            if (codecName.isEmpty())
+                for (const QString &id : codecsFor(format))
+                    if (carries(id)) {
+                        // mkv's default is H.264, which has no alpha: the person has to say ffv1 or vp9.
+                        if (format != QLatin1String("mkv"))
+                            codecName = id;
+                        break;
+                    }
+            if (!carries(codecName))
+                throw ToolError{QStringLiteral("alpha isn't available in %1 %2: use mov (prores4444), mkv (ffv1), webm (vp9), "
+                                               "apng or an image sequence").arg(format, codecName)};
+        }
+        if (const auto lufs = optNumber(a, "loudness", -70, -5);
+            lufs && (format.endsWith(QLatin1String("_sequence")) || format == QLatin1String("gif") || format == QLatin1String("apng")))
             throw ToolError{QStringLiteral("loudness needs a format with sound (not %1)").arg(format)};
-        if (optString(a, "shape").value_or(QStringLiteral("original")) != QLatin1String("original"))
-            throw ToolError{QStringLiteral("not supported on Windows yet: reframing to vertical, square or portrait")};
+        const QString shape = optString(a, "shape").value_or(QStringLiteral("original"));
+        if (!QStringList{"original", "vertical", "square", "portrait"}.contains(shape))
+            throw ToolError{QStringLiteral("shape is original, vertical, square or portrait")};
         QString name = optString(a, "name").value_or(QString());
         if (name.isEmpty())
             name = QFileInfo(x->c.fileName()).completeBaseName();
@@ -1649,7 +1657,11 @@ void registerEdit(Registry &r, Context &ctx)
                              {"alpha", a.value("alpha").toBool()}, {"range", a.value("range_only").toBool()},
                              {"quality", optString(a, "quality").value_or(QStringLiteral("high"))},
                              {"audio", optBool(a, "include_audio").value_or(true)}, {"overwrite", false},
-                             {"codec", codecName}, {"captions", a.value("captions").toBool()}};
+                             {"codec", codecName}, {"captions", a.value("captions").toBool()}, {"shape", shape}};
+        if (const auto at = optNumber(a, "reframe_x", 0, 1))
+            settings.insert("reframeX", *at);
+        if (const auto at = optNumber(a, "reframe_y", 0, 1))
+            settings.insert("reframeY", *at);
         if (const auto lufs = optNumber(a, "loudness", -70, -5))
             settings.insert("loudness", *lufs);
         if (const auto h = optNumber(a, "height", 16, 16384))
@@ -1664,12 +1676,6 @@ void registerEdit(Registry &r, Context &ctx)
         x->exportPath = path;
         x->lastExport.has = false;
         QJsonObject started{{"started", true}, {"path", path}};
-        QJsonArray notApplied;
-        for (const char *k : {"reframe_x", "reframe_y"})
-            if (a.contains(QLatin1String(k)))
-                notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(QLatin1String(k)));
-        if (!notApplied.isEmpty())
-            started.insert("not_applied", notApplied);
         const auto text = [](const QJsonObject &o) {
             return QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"},
                                                                   {"text", QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact))}}}}};

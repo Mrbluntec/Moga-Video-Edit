@@ -32,6 +32,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QSettings>
+#include "shortcuts.h"
 #include <QStorageInfo>
 
 #include <algorithm>
@@ -3238,10 +3239,9 @@ QString ProjectController::exportPath(const QVariantMap &settings) const
     const QUrl folder = settings.value("folder").toUrl();
     QString name = settings.value("name").toString().trimmed();
     const QString format = settings.value("format").toString();
-    static const QStringList formats{"mp4", "mov", "mkv", "webm", "gif", "apng", "png_sequence", "wav", "m4a", "flac"};
-    if (!folder.isLocalFile() || !formats.contains(format))
+    if (!folder.isLocalFile() || !exportFormats().contains(format))
         return {};
-    const QString suffix = format == QLatin1String("png_sequence") ? QString() : QStringLiteral(".") + format; // a folder
+    const QString suffix = format.endsWith(QLatin1String("_sequence")) ? QString() : QStringLiteral(".") + format; // a folder
     if (!suffix.isEmpty() && name.endsWith(suffix, Qt::CaseInsensitive))
         name.chop(suffix.size());
     const QString forbidden = QStringLiteral("<>:\"/\\|?*");
@@ -3250,6 +3250,15 @@ QString ProjectController::exportPath(const QVariantMap &settings) const
         }))
         return {};
     return QDir(folder.toLocalFile()).filePath(name + suffix);
+}
+
+QVariantMap ProjectController::exportCatalog() const
+{
+    QVariantList codecs;
+    for (const ExportCodec &c : exportCodecs())
+        codecs << QVariantMap{{"id", QLatin1String(c.id)}, {"label", QLatin1String(c.label)}, {"formats", c.formats},
+                              {"alpha", c.alpha}, {"opaque", c.opaque}, {"lossless", c.lossless}};
+    return {{"formats", exportFormats()}, {"codecs", codecs}};
 }
 
 bool ProjectController::fileExists(const QString &path) const { return QFileInfo::exists(path); }
@@ -3335,8 +3344,9 @@ bool ProjectController::exportWith(const QVariantMap &settings)
     }
     options.alpha = settings.value("alpha").toBool();
     options.audio = settings.value("audio", true).toBool();
-    options.sequence = settings.value("format").toString() == QLatin1String("png_sequence");
-    options.codec = settings.value("codec").toString();
+    options.sequence = settings.value("format").toString().endsWith(QLatin1String("_sequence"));
+    options.codec = settings.value("format").toString() == QLatin1String("exr_sequence")
+        ? QStringLiteral("exr") : settings.value("codec").toString();
     options.loudness = settings.value("loudness").toDouble();
     options.captions = settings.value("captions").toBool();
     options.overwriteCaptions = settings.value("overwrite").toBool();
@@ -3350,6 +3360,18 @@ bool ProjectController::exportWith(const QVariantMap &settings)
         scale = double(resolution) / std::min(m_view.width, m_view.height);
     options.width = std::max(2, int(std::lround(m_view.width * scale)) & ~1);
     options.height = std::max(2, int(std::lround(m_view.height * scale)) & ~1);
+    const QString shape = settings.value("shape").toString();
+    const double tall = shape == QLatin1String("vertical") ? 16.0 / 9.0 : shape == QLatin1String("square") ? 1.0
+                      : shape == QLatin1String("portrait") ? 5.0 / 4.0 : 0;
+    if (tall > 0) { // as on the Mac, the resolution names the short side of the crop
+        const double side = resolution > 0 ? resolution : std::min(m_view.width, m_view.height) * scale;
+        const auto even = [](double v) { return std::max(2, int(std::lround(v / 2)) * 2); };
+        options.width = even(side);
+        options.height = even(side * tall);
+        options.crop = true;
+        options.reframeX = settings.value("reframeX", 0.5).toDouble();
+        options.reframeY = settings.value("reframeY", 0.5).toDouble();
+    }
     if (settings.value("quality").toString() == QLatin1String("web"))
         options.videoBitrate = int(std::clamp(options.width * options.height * m_view.fps * 0.07, 5e5, 4e7));
     for (const MediaAsset &a : m_session.project().assets)
@@ -3559,6 +3581,117 @@ void ProjectController::enablePrefs()
 QVariant ProjectController::pref(const QString &key, const QVariant &fallback) const
 {
     return m_prefs.value(key, fallback);
+}
+
+namespace {
+const shortcuts::Action *shortcutAction(const QString &id)
+{
+    for (const shortcuts::Action &a : shortcuts::actions())
+        if (id == QLatin1String(a.id))
+            return &a;
+    return nullptr;
+}
+QString shortcutPref(const QString &id) { return QStringLiteral("shortcut.") + id; }
+}
+
+QStringList ProjectController::shortcutKeys(const QString &id) const
+{
+    const shortcuts::Action *a = shortcutAction(id);
+    if (!a)
+        return {};
+    const QString saved = pref(shortcutPref(id)).toString(); // "": the defaults, "none": no key
+    if (saved.isEmpty())
+        return a->defaults;
+    return saved == QLatin1String("none") ? QStringList{} : saved.split(QLatin1Char('\n'));
+}
+
+QString ProjectController::shortcutDefault(const QString &id) const
+{
+    const shortcuts::Action *a = shortcutAction(id);
+    return a ? a->defaults.first() : QString();
+}
+
+QVariantList ProjectController::shortcutList() const
+{
+    QVariantList list;
+    for (const shortcuts::Action &a : shortcuts::actions())
+        list << QVariantMap{{"id", QLatin1String(a.id)}, {"group", QLatin1String(a.group)},
+                            {"title", QString::fromUtf8(a.title)}, {"keys", shortcutKeys(QLatin1String(a.id))},
+                            {"changed", !pref(shortcutPref(QLatin1String(a.id))).toString().isEmpty()}};
+    return list;
+}
+
+QVariantMap ProjectController::setShortcut(const QString &id, const QString &key)
+{
+    const int combined = key.isEmpty() ? 0 : shortcuts::parse(key);
+    const int bare = combined & ~int(Qt::KeyboardModifierMask);
+    if (!shortcutAction(id) || (!key.isEmpty() && (!combined || bare == Qt::Key_Escape
+                                                   || (bare >= Qt::Key_Shift && bare <= Qt::Key_ScrollLock))))
+        return {{"ok", false}, {"taken", QString()}};
+    QString taken;
+    if (combined)
+        for (const shortcuts::Action &other : shortcuts::actions()) {
+            const QString name = QLatin1String(other.id);
+            QStringList keys = shortcutKeys(name);
+            if (name == id || keys.removeIf([&](const QString &k) { return shortcuts::parse(k) == combined; }) == 0)
+                continue;
+            taken = name;
+            setPref(shortcutPref(name), keys.isEmpty() ? QStringLiteral("none") : keys.join(QLatin1Char('\n')));
+        }
+    setPref(shortcutPref(id), combined ? shortcuts::text(combined) : QStringLiteral("none"));
+    return {{"ok", true}, {"taken", taken}};
+}
+
+QVariantMap ProjectController::setShortcutKey(const QString &id, int key, int modifiers)
+{
+    if (key <= 0 || key == Qt::Key_unknown)
+        return {{"ok", false}, {"taken", QString()}};
+    return setShortcut(id, shortcuts::text(shortcuts::normalized(key, modifiers)));
+}
+
+void ProjectController::resetShortcut(const QString &id)
+{
+    const shortcuts::Action *a = shortcutAction(id);
+    if (!a)
+        return;
+    // The defaults come back to it, so whoever was given one of them loses it.
+    for (const QString &key : a->defaults)
+        for (const shortcuts::Action &other : shortcuts::actions()) {
+            const QString name = QLatin1String(other.id);
+            QStringList keys = shortcutKeys(name);
+            if (name != id && keys.removeAll(key) > 0)
+                setPref(shortcutPref(name), keys.isEmpty() ? QStringLiteral("none") : keys.join(QLatin1Char('\n')));
+        }
+    setPref(shortcutPref(id), QString());
+}
+
+void ProjectController::resetShortcuts()
+{
+    for (const shortcuts::Action &a : shortcuts::actions())
+        if (!pref(shortcutPref(QLatin1String(a.id))).toString().isEmpty())
+            setPref(shortcutPref(QLatin1String(a.id)), QString());
+}
+
+QVariantMap ProjectController::translateKey(int key, int modifiers) const
+{
+    const int pressed = shortcuts::normalized(key, modifiers);
+    const auto result = [](int k, int m) { return QVariantMap{{"key", k}, {"modifiers", m}}; };
+    bool freed = false;
+    for (const shortcuts::Action &a : shortcuts::actions()) {
+        const QString id = QLatin1String(a.id);
+        const bool changed = !pref(shortcutPref(id)).toString().isEmpty();
+        for (const QString &k : shortcutKeys(id))
+            if (shortcuts::parse(k) == pressed) {
+                if (!changed)
+                    return result(key, modifiers);
+                const int standard = shortcuts::parse(a.defaults.first());
+                return result(standard & ~int(Qt::KeyboardModifierMask), standard & int(Qt::KeyboardModifierMask));
+            }
+        if (changed)
+            for (const QString &k : a.defaults)
+                freed = freed || shortcuts::parse(k) == pressed;
+    }
+    return freed ? result(0, 0) : result(key, modifiers);
 }
 
 void ProjectController::setPref(const QString &key, const QVariant &value)

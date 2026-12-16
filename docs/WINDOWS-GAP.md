@@ -20,6 +20,8 @@ Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y
 
 Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo Adjust, medidores, track level y Audio Scrubbing HECHOS (ver filas). Voice Isolation NO (falta motor). Conteos no recontados.
 
+Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinaciones codec/contenedor/alfa verificadas leyendo cada archivo en esta maquina), Shape/reframe, MP3, EXR y atajos configurables HECHOS. El FFmpeg LGPL enlazado NO puede: HEVC con alfa; HDR HLG y FCPXML no estan implementados. En otro equipo el menu solo ofrece lo que su codificador abre. Conteos no recontados.
+
 ## Top 25 huecos (MISSING/PARTIAL) por impacto en un editor de video
 
 1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
@@ -31,7 +33,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 7. ~~Audio metering y scrub~~ **HECHO (batch F)**: medidores por pista y de salida, Audio Scrubbing (Shift+S), track level en cabecera.
 8. ~~**Editor de Shape y de Particulas en el Inspector**~~ **HECHO (batch C)**.
 9. ~~**Sticky Edges** y **Filmstrips**~~ **HECHO (batch B)**: Shift+R / chip Sticky (trim), chip Strip.
-10. **Export**: codec menu (HEVC, AV1, DNxHR, ProRes XQ, CineForm, UT, QT-RLE), Shape/reframe 9:16-1:1-4:5, Background, HDR HLG, MP3, EXR, FCPXML (parte limitada por el FFmpeg LGPL). M-L, M-H.
+10. **Export**: codec menu, Shape/reframe, Background, MP3 y EXR **HECHO (batch I)**; **sigue MISSING**: HDR HLG, HEVC con alfa, FCPXML. M-L, L-M.
 11. **Tracking UI**: seccion Track (batch C) y target en el visor (batch D) **HECHO**; **sigue MISSING**: progreso/cancelar. S, L.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
@@ -40,7 +42,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
 17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
 18. **Zoom move y axis move** (graficas ZoomGraph/AxisGraph; el render y MCP existen). M, M.
-19. **Atajos configurables** (Settings > Shortcuts, grabador de teclas, conflictos). M, M.
+19. ~~Atajos configurables~~ **HECHO (batch L)**.
 20. ~~Ajuste "Show time as"~~ **HECHO (batch A)**: Settings, visor, regla, Inspector, Info, Export.
 21. **Reveal de propiedades en el timeline** (U/P/S/R/T, filas de propiedades bajo cada pista). M, M.
 22. **Motion Tools** (`motion_sequence/keys/anchor`) y **ancla 2D**. M, M.
@@ -60,10 +62,10 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | F. Audio | medidores, Audio Scrubbing (mixer ya existe), true peak, Voice Isolation (necesita modelo, decidir libreria) | L | `media/mixer.cpp`, `loudness.cpp` |
 | G. Captions | **HECHO (batch G)**: whisper.cpp, caption track, estilos, quemado, corregir palabras | L | `media/{speech,transcripts,captiontrack,captionpaint}.*`, `app/captioncontroller.cpp`, `mcp/mcpspeech.cpp` |
 | H. Medios y Magic | carpetas enlazadas, AgentConnect + Magic Local (analisis, notas, `look_at_media`, `download_media` y cortar silencios: **HECHO batch H**) | L | `media/analyze.*`, `mcp/mcpmedia.cpp` |
-| I. Export | menu de codec, Shape/reframe, Background, HDR, FCPXML; MP3/HEVC/AV1/DNxHR/EXR dependen del build de FFmpeg | M-L | `ExportSheet.qml`, `exporter.*` |
+| I. Export | **HECHO (batch I)** salvo HDR y FCPXML | M-L | `ExportSheet.qml`, `exporter.*` |
 | J. GPU | QRhi/shaders para FX, transiciones, 3D; RAM preview | L | fase 4 pendiente |
 | K. 3D modelos | render de .obj/.glb/.usdz, extrusion, primitivas, DoF, sombras | L | `layer3d.h`, `renderer.cpp` |
-| L. Ajustes | Settings: Shortcuts configurables, Magic/AI apps, Updates | M | `SettingsDialog.qml` |
+| L. Ajustes | Shortcuts **HECHO (batch L)**; faltan Magic/AI apps, Updates, toggle FCPXML y auto-guardado del propio proyecto | M | `SettingsDialog.qml` |
 
 ## Inventario por area
 
@@ -257,26 +259,26 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Audio | Voice Isolation / AudioEnhancer (3 stems) | MISSING | `renderer.cpp` aviso | L | M |
 | Audio | Waveform del clip | HAS | `thumbnail`/`WaveformProvider` | - | - |
 | Audio | Detach Audio | HAS | `detachAudio` | - | - |
-| Audio | Export solo audio WAV / M4A / FLAC | HAS | `ExportSheet.qml:41-43` | - | - |
-| Audio | Export MP3 | MISSING (FFmpeg LGPL) | `mcpedit.cpp:1617` | M | L |
+| Audio | Export solo audio WAV / M4A / FLAC | HAS | `ExportSheet.qml`, `tst_export` | - | - |
+| Audio | Export MP3 | HAS (batch I: libmp3lame del FFmpeg LGPL; verificado leyendo el archivo) | `media/exporter.cpp`, `tst_export` | - | - |
 
 ### 10. Export formats / sheet
 
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
-| Export | MP4 H.264 | HAS | `ExportSheet.qml:28` | - | - |
-| Export | MOV ProRes 422 HQ / 4444 alfa | HAS | `ExportSheet.qml:29-30` | - | - |
-| Export | MOV ProRes 422 / LT / Proxy / 4444 XQ | MISSING | no listados | M | M |
-| Export | HEVC, HEVC alpha, AV1 (en MP4/MOV/MKV/WebM) | MISSING (FFmpeg LGPL) | `mcpedit.cpp:1626` | L | M |
-| Export | DNxHR (HQX/HQ/SQ), CineForm, Ut Video, QT Animation | MISSING | no listados | M | M |
-| Export | MKV H.264 / FFV1 (+ alfa) | HAS | `ExportSheet.qml:31-33` | - | - |
+| Export | MP4 H.264 / HEVC / AV1 | HAS (batch I: HEVC = NVENC/AMF/QSV/MediaFoundation o libkvazaar; kvazaar solo tamanos multiplos de 8. AV1 = SVT-AV1/libaom) | `media/exporter.cpp`, menu Codec | - | - |
+| Export | MOV ProRes 422 HQ / 422 / LT / Proxy / 4444 / 4444 XQ | HAS (batch I) | menu Codec | - | - |
+| Export | MOV DNxHR HQX/HQ/SQ, CineForm, Ut Video, QT Animation, FFV1, H.264, HEVC | HAS (batch I; DNxHR exige 256x120 o mas) | menu Codec | - | - |
+| Export | HEVC con alfa | MISSING (ningun codificador HEVC enlazado escribe alfa) | - | L | L |
+| Export | VP9 en MKV/WebM, AV1 en MKV/WebM, HEVC en MKV | HAS (batch I) | menu Codec | - | - |
+| Export | MKV H.264 / FFV1 (+ alfa) | HAS | `ExportSheet.qml` | - | - |
 | Export | WebM VP9 (+ alfa) | HAS | `ExportSheet.qml:34-35` | - | - |
 | Export | GIF / APNG / PNG sequence (+ alfa) | HAS | `ExportSheet.qml:36-39` | - | - |
-| Export | OpenEXR sequence | MISSING (FFmpeg LGPL) | - | M | L |
+| Export | OpenEXR sequence (+ alfa) | HAS (batch I: valores sRGB en coma flotante, como el paso por FFmpeg del Mac) | `media/exporter.cpp` | - | - |
 | Export | FCPXML (Final Cut/Resolve) | MISSING (toggle de Settings + exportador) | `mcp/mcpread.cpp` solo mencion | M | M |
 | Export | Resolucion 4K/1440/1080/720, rango In-Out, calidad High/Web, audio on/off, loudness | HAS | `ExportSheet.qml:49-60` | - | - |
-| Export | Shape: Sequence / Vertical 9:16 / Square / Portrait 4:5 (recorte + reframe) | MISSING | `mcpedit.cpp:1642` | M | H |
-| Export | Background: Transparent/Opaque como fila propia | PARTIAL: alfa por formato elegido | `ExportSheet.qml` | S | L |
+| Export | Shape: Sequence / Vertical 9:16 / Square / Portrait 4:5 (recorte + reframe) | HAS (batch I: arrastrar la ventana en la vista previa; MCP `shape`, `reframe_x/y`; recorta la imagen ya compuesta, titulos y captions incluidos) | `ExportSheet.qml`, `exporter.cpp` | - | - |
+| Export | Background: Transparent/Opaque como fila propia | HAS (batch I, en los codecs con alfa) | `ExportSheet.qml` | - | - |
 | Export | HDR HLG (HEVC) | MISSING | `mcpedit.cpp:1442` | L | L |
 | Export | Captions SRT sidecar | HAS (titulos y captions; ampliacion, Mac no exporta SRT) | `media/captions.*` | - | - |
 | Export | Captions quemadas (CaptionRenderer) | HAS | `media/captionpaint.*` | - | - |
@@ -369,7 +371,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Settings | Auto-save toggle | PARTIAL: intervalo fijo 15 s, texto distinto | `SettingsDialog.qml:176` | S | L |
 | Settings | Speech language | HAS | `SettingsDialog.qml` | - | - |
 | Settings | FCPXML toggle | MISSING | - | S | L |
-| Settings | Pestana Shortcuts (rebind, conflictos, restaurar) | MISSING | `ShortcutsDialog.qml` es solo lista | M | M |
+| Settings | Atajos configurables (rebind, conflictos, restaurar) | HAS (batch L: Settings > Change... o Help > Keyboard Shortcuts; un atajo en uso pasa a la nueva accion) | `ShortcutsDialog.qml`, `app/shortcuts.h` | - | - |
 | Settings | Pestana Magic (Enable Magic, Show at work, AI apps con Connect) | MISSING | sin hits | M | M |
 | Settings | Pestana Updates (check automatico) | MISSING | sin hits | M | M |
 | Settings | Snap, Skimmer, calidad preview, proxies | HAS (extra Windows) | `SettingsDialog.qml:184-229` | - | - |
@@ -401,7 +403,7 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Shortcuts | Sticky (Shift+R), Audio Scrubbing (Shift+S), Package (Ctrl+Shift+P) | PARTIAL: Shift+R (batch B), Shift+S (batch F) | ver Settings/Timeline | S | L |
 | Shortcuts | U/P/S/R/T reveal de propiedades | MISSING | `docs/WINDOWS-UI-PARITY.md` | M | M |
 | Shortcuts | G (Pen), `'` (Safe margins), Ctrl+Shift+[ ] | HAS | `Main.qml` | - | - |
-| Shortcuts | Atajos reconfigurables + `list_shortcuts/set_shortcut` | MISSING | `mcptools.cpp:35-36` | M | M |
+| Shortcuts | Atajos reconfigurables + `list_shortcuts/set_shortcut` | HAS (batch L; sin las acciones reveal U/P/S/R/T, que no existen) | `tst_mcp`, selftest | - | - |
 | Shortcuts | Copy/Cut/Paste (Ctrl+C/X/V) de clips | HAS (batch A) | `Main.qml:974` | M | H |
 
 ### 20. MCP
@@ -409,9 +411,9 @@ Batch E y F (2026-12-16): arrastre desde Effects/Text/Color, miniaturas, grupo A
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
 | MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
-| MCP | 104 tools listadas: 93 reales, 11 "not supported on Windows yet" (batch G) | PARTIAL | `mcp/mcptools.cpp` | - | - |
-| MCP | Unsupported (11): auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor, list_shortcuts, set_shortcut | MISSING | idem | M-L | M |
-| MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, formats/codecs, reframe, HDR | PARTIAL | `mcpedit.cpp:124,228,241,785,1296,1383,1442,1477,1617,1626,1642` | M | M |
+| MCP | 104 tools listadas: 95 reales, 9 "not supported on Windows yet" (batch L) | PARTIAL | `mcp/mcptools.cpp` | - | - |
+| MCP | Unsupported (9): auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor | MISSING | idem | M-L | M |
+| MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, HDR, FCPXML | PARTIAL | `mcpedit.cpp` | - | - |
 | MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
 | MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |
 
