@@ -1842,7 +1842,9 @@ bool EditSession::setParticles(const QString &clipId, const QString &field, cons
         if (c.precompId || c.kind != "solid" || !c.raw.value("particles").isObject())
             return false;
         QJsonObject spec = c.raw.value("particles").toObject();
-        if (field == "sprite") {
+        if (field == "fadeColor" || field == "prewarm") {
+            spec.insert(field, value.toBool());
+        } else if (field == "sprite") {
             const QString sprite = value.toString();
             if (sprite != "soft" && sprite != "dot" && sprite != "spark" && sprite != "square")
                 return false;

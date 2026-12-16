@@ -1097,6 +1097,99 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         check(c.markers().size() == markers + 1, "shortcuts work after typing");
     }
 
+    // Inspector panels: Shape, Particles, Color wheels and Track exist where they apply and edit with one
+    // undo step per gesture.
+    {
+        const auto item = [&](const char *name) { return find(window->contentItem(), QLatin1String(name)); };
+        const auto shown = [&](const char *name) {
+            QQuickItem *found = item(name);
+            return found && found->isVisible();
+        };
+        c.newProject(640, 360, 30);
+        c.addShape("star");
+        spin(150);
+        check(shown("shapeKind") && shown("scrub_shape.points") && !shown("particleSprite"), "inspector edits a shape");
+        const auto inner = [&] { return c.selected().value("shape").toMap().value("inner").toDouble(); };
+        c.beginEdit("Inner");
+        c.setClipValue("shape.inner", 60);
+        c.setClipValue("shape.inner", 75);
+        c.endEdit();
+        check(near(inner(), 75), "a shape value from the inspector");
+        c.undo();
+        check(near(inner(), 45), "one undo reverts the shape drag");
+
+        c.addParticles("snow");
+        spin(150);
+        check(shown("particleSprite") && shown("scrub_particles.rate") && !shown("shapeKind"), "inspector edits particles");
+        c.setClipValue("particles.rate", 90);
+        c.setParticles("endColor", QColor("#0000ff"));
+        check(near(c.selected().value("particles").toMap().value("rate").toDouble(), 90)
+                  && c.selected().value("particleEndColor").value<QColor>() == QColor("#0000ff"),
+              "particle values from the inspector");
+
+        c.newProject(640, 360, 30);
+        c.importUrls({QUrl::fromLocalFile(media.filePath("a_clip.mp4"))});
+        QString footage;
+        for (const QVariant &entry : c.media())
+            if (entry.toMap().value("name").toString() == QLatin1String("a_clip"))
+                footage = entry.toMap().value("id").toString();
+        c.addAssetToTimeline(footage, 0);
+        spin(150);
+        check(shown("trackCamera"), "inspector offers tracking on video");
+
+        // The midtones wheel, dragged with the mouse: find it, open only the Color section and scroll to it.
+        if (QQuickItem *wheel = item("wheel_midtones"); check(wheel, "color wheel")) {
+            QQuickItem *flick = nullptr, *panel = wheel;
+            for (; panel && !panel->property("collapsed").isValid(); panel = panel->parentItem())
+                if (!flick && panel->property("contentY").isValid())
+                    flick = panel;
+            if (flick && flick->parentItem() && panel) {
+                QVariantMap closed;
+                for (const char *title : {"Fill", "Playback", "Transform", "3D Layer", "Matte", "Parent", "Track",
+                                          "Motion Blur", "Masks", "Effects", "Stylize"})
+                    closed.insert(QLatin1String(title), true);
+                panel->setProperty("collapsed", closed);
+                spin(100);
+                QQuickItem *body = wheel;
+                while (body && body->parentItem() != flick && body != flick)
+                    body = body->parentItem();
+                const double y = wheel->mapToItem(flick, QPointF()).y() + flick->property("contentY").toDouble();
+                flick->setProperty("contentY", std::max(0.0, y - 40));
+                spin(100);
+                const QPointF centre = wheel->mapToScene(QPointF(wheel->width() / 2, wheel->height() / 2));
+                const auto puck = [&] {
+                    return c.selected().value("grade").toMap().value("midtones").toMap().value("x").toDouble();
+                };
+                input.drag(centre, centre + QPointF(20, 0));
+                check(puck() > 0.3, "dragging the wheel tints");
+                c.undo();
+                check(near(puck(), 0, 0.001), "one undo recentres the wheel");
+                panel->setProperty("collapsed", QVariantMap());
+                flick->setProperty("contentY", 0.0);
+            } else {
+                check(false, "inspector scroller");
+            }
+        }
+
+        c.setClipValue("track.size", 0.2);
+        check(near(c.selected().value("track").toMap().value("size").toDouble(), 0.2), "track target set");
+        c.runTracking(false);
+        check(c.tracking() && waitFor([&] { return !c.tracking(); }, 60'000), "point tracking finishes");
+        const auto samples = [&] { return c.selected().value("track").toMap().value("samples").toInt(); };
+        check(samples() >= 2, "point tracking stores samples");
+        c.undo();
+        check(samples() == 0 && c.selected().value("track").toMap().contains("size"), "one undo drops the measurement");
+        c.redo();
+        const auto keys = [&] { return c.session().keyframes(c.selection().value(0), "x").size(); };
+        c.applyTracking({});
+        check(keys() >= 2, "stabilize writes keys");
+        c.undo();
+        check(keys() == 0, "one undo removes the keys");
+        c.removeTracking();
+        check(!c.selected().contains("track"), "remove track");
+        c.discardChanges();
+    }
+
     // A picture of the editor at work.
     c.openFile(saved);
     c.setPlayhead(0.7);

@@ -1248,8 +1248,9 @@ QStringList unsupportedFeatures(const Project &project)
                 if (obj.value("on").toBool(true) && !fx::find(obj.value("kind").toString()))
                     add("Unknown effect: "+obj.value("kind").toString());
             }
-            if (has("track"))
-                add(QStringLiteral("Motion tracking"));
+            for (const auto &mask : o.value(QLatin1String("vectorMasks")).toArray())
+                if (mask.toObject().value(QLatin1String("followsTrack")).toBool())
+                    add(QStringLiteral("Masks that follow a track"));
             if (!looks::available(o.value("grade").toObject().value("look").toString()))
                 add(QStringLiteral("Color looks (LUT)"));
             const QString blend = o.value(QLatin1String("blend")).toString();

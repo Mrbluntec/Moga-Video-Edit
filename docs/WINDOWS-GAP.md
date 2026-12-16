@@ -12,6 +12,8 @@ Esfuerzo: S (horas), M (1-2 dias), L (varios dias o dependencia externa). Impact
 Filas inventariadas: 252 (areas 1-21). **HAS 125 | PARTIAL 32 | MISSING 93 | n/a o no verificado 2.**
 Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS, ~12 % PARTIAL, ~34 % MISSING (estimado, no recontado). Las MISSING de mas peso son captions/transcripcion, Magic, GPU, modelos 3D y copiar/pegar clips.
 
+Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (ver filas). Zoom/Axis graphs e histograma de Levels NO hechos. Los conteos de arriba no se han recontado tras este lote.
+
 ## Top 25 huecos (MISSING/PARTIAL) por impacto en un editor de video
 
 1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
@@ -21,14 +23,14 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 5. **Panel Effects**: arrastrar sobre clip/timeline, miniaturas, galeria, grupo Adjust, presets Stylize (Windows: solo doble clic). M, H.
 6. **Gestos del timeline**: marquee, asas de fundido, rubber band de ganancia y borde de transicion **HECHO (batch B)**; **sigue MISSING**: hover-scrub de clip. S, L.
 7. **Audio metering y scrub**: medidores por pista y de salida, Audio Scrubbing, track level en cabecera. M, H.
-8. **Editor de Shape y de Particulas en el Inspector** (tipo, w/h, esquinas, puntos, rate/life/speed/gravity...): el modelo/render existe, la UI no. M, M-H.
+8. ~~**Editor de Shape y de Particulas en el Inspector**~~ **HECHO (batch C)**.
 9. ~~**Sticky Edges** y **Filmstrips**~~ **HECHO (batch B)**: Shift+R / chip Sticky (trim), chip Strip.
 10. **Export**: codec menu (HEVC, AV1, DNxHR, ProRes XQ, CineForm, UT, QT-RLE), Shape/reframe 9:16-1:1-4:5, Background, HDR HLG, MP3, EXR, FCPXML (parte limitada por el FFmpeg LGPL). M-L, M-H.
-11. **Tracking UI**: seccion Track del Inspector, target en el visor, stabilize/apply (hoy solo MCP). M, M-H.
+11. **Tracking UI**: seccion Track del Inspector **HECHO (batch C)**; **sigue MISSING**: target en el visor, progreso/cancelar. S-M, M.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
 14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion, primitivas, DoF, sombras, falloff UI, orbita/vistas Top-Front-Left del visor. L, H en 3D.
-15. **Color**: ruedas reales Shadows/Midtones/Highlights, histograma de Levels, AI Color Match, copy/paste/reset por seccion. M, M.
+15. **Color**: ruedas Shadows/Midtones/Highlights **HECHO (batch C)**; **sigue MISSING**: histograma de Levels, AI Color Match, copy/paste/reset por seccion. M, M.
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
 17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
 18. **Zoom move y axis move** (graficas ZoomGraph/AxisGraph; el render y MCP existen). M, M.
@@ -74,8 +76,8 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Inspector | Texto: Animate (6 presets, unidades, duracion/stagger/distancia) | HAS | `InspectorPanel.qml:506-556`, `media/textanimation.h` | - | - |
 | Inspector | Texto: posicion X/Y propia del titulo + selector de color libre | PARTIAL: color con 5 muestras fijas en solidos; titulo sin caja en visor | `InspectorPanel.qml:600-617`, `docs` visor | S | M |
 | Inspector | Solid: color con selector (Color Panel) | HAS | `InspectorPanel.qml:589-618` (`pickColor`) | - | - |
-| Inspector | Shape: tipo, ancho/alto, esquinas, puntos, radio interior | MISSING (se anade con presets; sin controles) | `InspectorPanel.qml` sin seccion Shape; `projectcontroller.h` `addShape/setShape` | M | M |
-| Inspector | Particles: Rate, Life, Speed, Direction, Spread, Gravity, Size/End size, Origin X/Y, Line width, Seed, color | MISSING (solo presets en ToolPanel/menu, `setParticles` sin UI) | `app/qml/ToolPanel.qml:22-45`, `projectcontroller.h` | M | M |
+| Inspector | Shape: tipo, ancho/alto, esquinas, puntos, radio interior, contorno y color | HAS (batch C; un gesto = un paso de deshacer; `tst_batchc`, selftest) | `InspectorPanel.qml` seccion Shape | - | - |
+| Inspector | Particles: Sprite, Rate, Life, Speed, Direction, Spread, Gravity, Size/End size, Origin X/Y, Line width, Seed, Fade/End colour, Start filled | HAS (batch C; `tst_batchc`, selftest) | `InspectorPanel.qml` seccion Particles, `EditSession::setParticles` | - | - |
 | Inspector | Playback: Volume, Speed | HAS | `InspectorPanel.qml:620-632` | - | - |
 | Inspector | Speed ramp con grafico de 4 puntos | HAS | `InspectorPanel.qml:633-796` | - | - |
 | Inspector | Voice Isolation (Amount, voz/polish) | MISSING (renderer lo marca no soportado) | `media/renderer.cpp` (add "Voice isolation") | L | M |
@@ -96,7 +98,7 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Inspector | Effects: stack con enable, reorder, remove, parametros animables | HAS | `InspectorPanel.qml:1343-1409` | - | - |
 | Inspector | Stylize: Vignette, Grain, Aberration, Pixelate, Glitch, Mirror | HAS | `InspectorPanel.qml:1410-1430` | - | - |
 | Inspector | Color: Exposure, Contrast, Saturate, Temp, Tint (animables) | HAS | `InspectorPanel.qml:1431-1468` | - | - |
-| Inspector | Color: 3 ruedas Shadows/Midtones/Highlights (rueda grafica + nivel) | PARTIAL: combo + sliders X/Y/Luminance, sin rueda | `InspectorPanel.qml:1469-1486` | M | M |
+| Inspector | Color: 3 ruedas Shadows/Midtones/Highlights (rueda grafica + nivel) | HAS (batch C: arrastrar, doble clic neutral, un paso de deshacer; el nivel es un valor arrastrable) | `InspectorPanel.qml` (`ColorWheel`) | - | - |
 | Inspector | Color: AI Color Match (a otro clip o imagen) | MISSING (MCP `color_match` unsupported) | `mcp/mcptools.cpp:31` | M | M |
 | Inspector | Color: Look (15) + Load .cube + Intensity | HAS | `InspectorPanel.qml:1435-1448`, `media/looks.cpp` | - | - |
 | Inspector | Hue/Saturation (7 rangos) | HAS | `InspectorPanel.qml:1489-1512` | - | - |
@@ -104,7 +106,7 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Inspector | Green Screen (Chroma Key) | HAS | `InspectorPanel.qml:1531-1547` | - | - |
 | Inspector | Drop Shadow | HAS | `InspectorPanel.qml:1589-1618` | - | - |
 | Inspector | Transitions (42 kinds, longitud) + Fade in/out con curva | HAS | `InspectorPanel.qml:1619-1690` | - | - |
-| Inspector | Track (point/planar tracking: target, run, apply, stabilize, remove) | MISSING (solo MCP `set_track_target/track_point/analyze_camera/apply_camera_track`) | `mcp/mcpedit.cpp:724-760`, `core/editsession.h:255-269` | M | M |
+| Inspector | Track (point/planar tracking: target, run, apply, stabilize, remove) | PARTIAL (batch C): seccion Track en clips de video, medicion en hilo aparte, Stabilize / Attach / Remove deshacibles; **falta** target arrastrable en el visor (se pone con X/Y/Size y siempre en el primer fotograma, Mac en el playhead), porcentaje de progreso y cancelar | `InspectorPanel.qml` seccion Track, `ProjectController::runTracking`, `tracking::measureClip` | S-M | M |
 | Inspector | Keyframe: rombo set/remove, flechas prev/next, menu de curva (9 easings), borrar todas | HAS (menu Easing; bezier sin manijas, igual que Mac) | `InspectorPanel.qml:128-200`, `stepKey/setKeyEase` | - | - |
 | Inspector | Pre-composition: boton "Open Pre-comp" | PARTIAL: doble clic en el clip abre la comp; sin seccion | `TimelinePanel.qml:946` | S | L |
 | Inspector | Null Object: texto/explicacion + parent column | PARTIAL: se crea, parent por combo | `Main.qml` New 3D Null | S | L |
@@ -146,9 +148,9 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Text | Titulo arrastrable en el visor (mueve text.x/y) | MISSING | `docs/WINDOWS-UI-PARITY.md` fila visor; `ViewerLayerControls.qml` sin titulos | M | H |
 | Text | Lista de fuentes con vista previa (FontPicker) | PARTIAL: combo sin preview | `InspectorPanel.qml:462-480` | S | L |
 | Shapes | 7 presets (Rect, Rounded, Ellipse, Triangle, Polygon, Star, Line) | HAS | `Main.qml` Add Shape, `renderer.cpp shapeImage` | - | - |
-| Shapes | Editar shape (controles) | MISSING | ver Inspector | M | M |
+| Shapes | Editar shape (controles) | HAS (batch C) | ver Inspector | - | - |
 | Particles | 6 presets de emisor | HAS | `media/particles.cpp`, `Main.qml` Add Particles | - | - |
-| Particles | Editar emisor (sliders del spec) | MISSING | ver Inspector | M | M |
+| Particles | Editar emisor (sliders del spec) | HAS (batch C) | ver Inspector | - | - |
 | Color panel | Busqueda de Color/Looks en el dock | HAS | `ToolPanel.qml:28` | - | - |
 
 ### 5. Color / grade
@@ -156,7 +158,7 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
 | Color | Grade basico, Hue/Sat, Levels, Chroma | HAS | `core/adjustments.h`, `media/fxcolor.cpp`, `levels.*` | - | - |
-| Color | Ruedas de color graficas | PARTIAL | `InspectorPanel.qml:1469` | M | M |
+| Color | Ruedas de color graficas | HAS (batch C) | `InspectorPanel.qml` | - | - |
 | Color | Copy/Paste Grade | HAS | `Main.qml:735-736` | - | - |
 | Color | AI Color Match | MISSING | `mcptools.cpp:31` | M | M |
 | Color | SourceColor: HDR/Log a Rec.709 (cubos de color por tipo de archivo) | MISSING | sin hits | L | M |
@@ -312,9 +314,9 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
-| Tracking | Point tracking (target + run + apply a otros clips + stabilize) | PARTIAL: motor + MCP; sin UI; renderer avisa "Motion tracking" si hay datos | `media/tracking/point_tracker.*`, `mcpedit.cpp:724-760` | M | M |
-| Tracking | Planar tracking + corner pin | PARTIAL: igual (sin deteccion de cortes) | `planar_tracker.*` | M | M |
-| Tracking | Camera analysis (`analyze_camera`, apply/remove camera track) | PARTIAL: MCP only | `mcpedit.cpp:747-760` | M | M |
+| Tracking | Point tracking (target + run + apply a otros clips + stabilize) | PARTIAL (batch C): UI en Inspector; falta target en el visor | `media/trackrun.cpp`, `InspectorPanel.qml` | S-M | M |
+| Tracking | Planar tracking + corner pin | PARTIAL: "Analyze camera" en Inspector (batch C); sin corner pin ni deteccion de cortes | `planar_tracker.*` | M | M |
+| Tracking | Camera analysis (`analyze_camera`, apply/remove camera track) | HAS (batch C: Analyze / Stabilize / Attach / Remove) | `InspectorPanel.qml` seccion Track | - | - |
 
 ### 14. 3D
 

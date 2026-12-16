@@ -45,6 +45,7 @@ class ProjectController : public QObject {
     Q_PROPERTY(QStringList warnings READ warnings NOTIFY compositionChanged)
     Q_PROPERTY(QStringList selection READ selection NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap selected READ selected NOTIFY selectedChanged)
+    Q_PROPERTY(bool tracking READ tracking NOTIFY trackingChanged)
     Q_PROPERTY(double playhead READ playhead WRITE setPlayhead NOTIFY playheadChanged)
     Q_PROPERTY(QString playheadTimecode READ currentTimecode NOTIFY playheadChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
@@ -176,6 +177,13 @@ public:
     Q_INVOKABLE void addParticles(const QString &preset);
     Q_INVOKABLE void setParticles(const QString &field, const QVariant &value);
     Q_INVOKABLE void addSolid();
+
+    // Inspector > Track, on the primary clip. The measurement runs on a worker thread; its result, the
+    // keys of stabilize / attach and the removal are one undo step each. targetClipId empty = stabilize.
+    bool tracking() const { return m_trackThread != nullptr; }
+    Q_INVOKABLE void runTracking(bool planar);
+    Q_INVOKABLE void applyTracking(const QString &targetClipId);
+    Q_INVOKABLE void removeTracking();
 
     Q_INVOKABLE void select(const QString &clipId, bool additive);
     Q_INVOKABLE void clearSelection();
@@ -401,6 +409,7 @@ public:
     Q_INVOKABLE void cancelExport();
 
 signals:
+    void trackingChanged();
     void documentChanged();
     void projectActivated();
     void mediaChanged();
@@ -489,6 +498,7 @@ private:
     std::optional<Drag> m_drag;
 
     QThread *m_exportThread = nullptr;
+    QThread *m_trackThread = nullptr;
     std::shared_ptr<std::atomic<bool>> m_cancelExport;
     double m_exportProgress = 0;
 

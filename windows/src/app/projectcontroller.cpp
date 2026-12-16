@@ -1,4 +1,5 @@
 #include "projectcontroller.h"
+#include "trackrun.h"
 #include "lottieexport.h"
 #include "lottieimport.h"
 #include "packager.h"
@@ -99,6 +100,10 @@ ProjectController::~ProjectController()
         *m_cancelExport = true;
         m_exportThread->wait();
         delete m_exportThread;
+    }
+    if (m_trackThread) {
+        m_trackThread->wait();
+        delete m_trackThread;
     }
 }
 
@@ -863,6 +868,24 @@ QVariantMap ProjectController::selected() const
         map.insert("shadowBlur", shadow.value("blur").toDouble(14));
         map.insert("shadowDistance", shadow.value("distance").toDouble(5));
     }
+    if (c->raw.value("particles").isObject())
+        map.insert("particleEndColor", jsonColor(c->raw.value("particles").toObject().value("endColor"), Qt::white));
+    if (c->kind == QLatin1String("video") && !c->precompId) {
+        map.insert("trackable", true);
+        const QJsonObject t = c->raw.value("track").toObject();
+        if (!t.isEmpty())
+            map.insert("track", QVariantMap{{"x", t.value("x").toDouble(.5)},
+                                            {"y", t.value("y").toDouble(.5)},
+                                            {"size", t.value("size").toDouble(.12)},
+                                            {"planar", t.value("planar").toBool()},
+                                            {"samples", int(t.value("samples").toArray().size())}});
+        QVariantList targets;
+        for (const Clip &other : m_view.clips)
+            if (other.id != c->id && other.kind != QLatin1String("audio") && other.kind != QLatin1String("camera")
+                && other.kind != QLatin1String("light") && other.start < c->end() && other.end() > c->start)
+                targets << QVariantMap{{"id", other.id}, {"name", m_session.project().clipName(other)}};
+        map.insert("trackTargets", targets);
+    }
     if (c->raw.value("shape").isObject()) {
         const auto spec = c->raw.value("shape").toObject();
         map.insert("shape",spec.toVariantMap());
@@ -1129,6 +1152,66 @@ void ProjectController::setShape(const QString &field, const QVariant &value)
         stored = QVariantList{color.redF(), color.greenF(), color.blueF(), 1.};
     }
     if (m_session.setShape(primary(),field,stored))
+        refresh();
+}
+
+void ProjectController::runTracking(bool planar)
+{
+    const QString id = primary();
+    if (m_trackThread || id.isEmpty())
+        return;
+    struct Result {
+        QJsonObject track;
+        QString note, error;
+    };
+    auto result = std::make_shared<Result>();
+    m_trackThread = QThread::create([result, project = m_original, id, planar] {
+        result->track = moga::tracking::measureClip(*project, id, planar, &result->note, &result->error);
+    });
+    connect(m_trackThread, &QThread::finished, this, [this, result, id] {
+        m_trackThread->wait();
+        m_trackThread->deleteLater();
+        m_trackThread = nullptr;
+        emit trackingChanged();
+        if (result->track.isEmpty()) {
+            setStatus(result->error, true);
+            return;
+        }
+        m_drag.reset();
+        m_session.commitGesture();
+        QJsonObject merged = m_session.trackData(id);
+        merged.remove(QStringLiteral("lostAt"));
+        merged.remove(QStringLiteral("cuts"));
+        for (auto it = result->track.constBegin(); it != result->track.constEnd(); ++it)
+            merged.insert(it.key(), it.value());
+        m_session.beginGesture(QStringLiteral("Track"));
+        m_session.removeTrackData(id);
+        const bool stored = m_session.setTrackData(id, merged);
+        if (stored)
+            m_session.commitGesture();
+        else
+            m_session.cancelGesture();
+        refresh();
+        setStatus(stored ? result->note : QStringLiteral("The tracked clip is gone or its track is locked."), !stored);
+    });
+    emit trackingChanged();
+    setStatus(planar ? QStringLiteral("Analyzing the camera...") : QStringLiteral("Tracking..."), false);
+    m_trackThread->start();
+}
+
+void ProjectController::applyTracking(const QString &targetClipId)
+{
+    const bool stabilize = targetClipId.isEmpty();
+    const int done = m_session.applyTrack(primary(), stabilize ? QStringList() : QStringList{targetClipId}, stabilize);
+    refresh();
+    setStatus(done ? (stabilize ? QStringLiteral("Stabilized.") : QStringLiteral("Attached to the clip."))
+                   : QStringLiteral("Nothing to key: no overlap with the tracked stretch, or the clip is locked."),
+              done == 0);
+}
+
+void ProjectController::removeTracking()
+{
+    if (m_session.removeTrackData(primary()))
         refresh();
 }
 
@@ -1745,6 +1828,24 @@ void ProjectController::setClipValue(const QString &key, const QVariant &value)
     const Clip *c = clip(primary());
     if (!c)
         return;
+    // Inspector > Shape / Particles / Track fields, so their scrub values share the drag gestures.
+    if (key.startsWith("shape.")) {
+        setShape(key.mid(6), value);
+        return;
+    }
+    if (key.startsWith("particles.")) {
+        setParticles(key.mid(10), value);
+        return;
+    }
+    if (key.startsWith("track.")) {
+        const QJsonObject t = m_session.trackData(c->id);
+        const auto pick = [&](const char *name, double fallback) {
+            return key.mid(6) == QLatin1String(name) ? value.toDouble() : t.value(QLatin1String(name)).toDouble(fallback);
+        };
+        if (m_session.setTrackTarget(c->id, pick("x", .5), pick("y", .5), pick("size", .12)))
+            refresh();
+        return;
+    }
     if (key == "blend") {
         if (m_session.setBlendMode(c->id, value.toString()))
             refresh();
@@ -2767,7 +2868,13 @@ void ProjectController::addParticles(const QString &preset)
 
 void ProjectController::setParticles(const QString &field, const QVariant &value)
 {
-    if (m_session.setParticles(primary(), field, value))
+    QVariant stored = value;
+    if (field == "endColor") {
+        const QColor color = value.value<QColor>();
+        if (color.isValid())
+            stored = QVariantList{color.redF(), color.greenF(), color.blueF(), color.alphaF()};
+    }
+    if (m_session.setParticles(primary(), field, stored))
         refresh();
 }
 

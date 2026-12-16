@@ -343,6 +343,101 @@ PanelFrame {
         }
     }
 
+    // A colour wheel of the grade: the puck's direction tints (red at the right, green at 120 degrees,
+    // blue at 240, clockwise as drawn), its distance is the strength. Double click returns to neutral.
+    component ColorWheel: Column {
+        id: cw
+        property string title
+        property string tone
+        readonly property var point: panel.clip.grade?.[tone]
+        readonly property real px: point?.x ?? 0
+        readonly property real py: point?.y ?? 0
+        spacing: 3
+        function put(x, y) {
+            panel.controller.setClipValue("grade." + cw.tone + ".x", x)
+            panel.controller.setClipValue("grade." + cw.tone + ".y", y)
+        }
+        Item {
+            id: disk
+            objectName: "wheel_" + cw.tone
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(78, cw.width - 4)
+            height: width
+            Canvas {
+                anchors.fill: parent
+                onPaint: {
+                    const g = getContext("2d")
+                    g.reset()
+                    const r = width / 2
+                    g.fillStyle = String(Theme.field)
+                    g.beginPath(); g.arc(r, r, r - 1, 0, 2 * Math.PI); g.fill()
+                    g.lineWidth = 3
+                    for (let a = 0; a < 360; a += 4) {
+                        g.strokeStyle = String(Qt.hsla(a / 360, 0.85, 0.55, 0.9))
+                        g.beginPath(); g.arc(r, r, r - 2, a * Math.PI / 180, (a + 5) * Math.PI / 180); g.stroke()
+                    }
+                    g.strokeStyle = String(Theme.line)
+                    g.lineWidth = 1
+                    g.beginPath(); g.moveTo(r, 7); g.lineTo(r, height - 7); g.moveTo(7, r); g.lineTo(width - 7, r); g.stroke()
+                }
+            }
+            Rectangle {
+                width: 11
+                height: 11
+                radius: 6
+                color: cw.px !== 0 || cw.py !== 0 ? Theme.accent : "white"
+                border.color: "#80000000"
+                x: disk.width / 2 + cw.px * (disk.width / 2 - 8) - width / 2
+                y: disk.height / 2 + cw.py * (disk.height / 2 - 8) - height / 2
+            }
+            MouseArea {
+                anchors.fill: parent
+                preventStealing: true
+                property bool dragging: false
+                function move(mouse) {
+                    let x = (mouse.x - width / 2) / (width / 2 - 8)
+                    let y = (mouse.y - height / 2) / (height / 2 - 8)
+                    const m = Math.sqrt(x * x + y * y)
+                    if (m > 1) { x /= m; y /= m }
+                    if (m < 0.06) { x = 0; y = 0 }
+                    cw.put(Math.round(x * 100) / 100, Math.round(y * 100) / 100)
+                }
+                function release() {
+                    if (dragging) panel.controller.endEdit()
+                    dragging = false
+                }
+                onPositionChanged: mouse => {
+                    if (!pressed) return
+                    if (!dragging) { dragging = true; panel.controller.beginEdit("Color Wheel") }
+                    move(mouse)
+                }
+                onReleased: release()
+                onCanceled: release()
+                onDoubleClicked: {
+                    panel.controller.beginEdit("Reset Color Wheel")
+                    cw.put(0, 0)
+                    panel.controller.endEdit()
+                }
+            }
+        }
+        ScrubValue {
+            objectName: "level_" + cw.tone
+            width: parent.width - 4
+            anchors.horizontalCenter: parent.horizontalCenter
+            value: panel.clip.grade?.[cw.tone + "Level"] ?? 0
+            from: -100; to: 100; step: 1; decimals: 0
+            onStarted: panel.controller.beginEdit(cw.title + " Level")
+            onMoved: next => panel.controller.setClipValue("grade." + cw.tone + "Level", next)
+            onFinished: panel.controller.endEdit()
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: cw.title
+            color: Theme.dim
+            font.pixelSize: 11
+        }
+    }
+
     Flickable {
         id: flick
         anchors.fill: parent
@@ -736,6 +831,159 @@ PanelFrame {
                 }
 
                 Section {
+                    id: shapeSection
+                    title: "Shape"
+                    visible: panel.clip.shape !== undefined
+                    readonly property var spec: panel.clip.shape ?? ({})
+                    readonly property var kinds: ["rectangle", "ellipse", "triangle", "polygon", "star"]
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Type" }
+                        MogaCombo {
+                            objectName: "shapeKind"
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - x
+                            model: ["Rectangle", "Ellipse", "Triangle", "Polygon", "Star"]
+                            currentIndex: Math.max(0, shapeSection.kinds.indexOf(shapeSection.spec.kind))
+                            onActivated: index => panel.controller.setShape("kind", shapeSection.kinds[index])
+                        }
+                    }
+                    Property {
+                        label: "Width"; key: "shape.width"; value: shapeSection.spec.width ?? 0.5
+                        from: 0.02; to: 3; factor: 100; step: 0.005; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Height"; key: "shape.height"; value: shapeSection.spec.height ?? 0.5
+                        from: 0.02; to: 3; factor: 100; step: 0.005; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        visible: shapeSection.spec.kind === "rectangle"
+                        label: "Corners"; key: "shape.corner"; value: shapeSection.spec.corner ?? 0
+                        from: 0; to: 100; step: 0.5; decimals: 0
+                    }
+                    Property {
+                        visible: shapeSection.spec.kind === "polygon" || shapeSection.spec.kind === "star"
+                        label: shapeSection.spec.kind === "star" ? "Points" : "Sides"; key: "shape.points"
+                        value: shapeSection.spec.points ?? 5; from: 3; to: 12; step: 0.05; decimals: 0
+                    }
+                    Property {
+                        visible: shapeSection.spec.kind === "star"
+                        label: "Inner"; key: "shape.inner"; value: shapeSection.spec.inner ?? 45
+                        from: 10; to: 90; step: 0.5; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Outline"; key: "shape.outline"; value: shapeSection.spec.outline ?? 0
+                        from: 0; to: 60; step: 0.25; decimals: 0; suffix: " px"
+                    }
+                    Item {
+                        visible: (shapeSection.spec.outline ?? 0) > 0
+                        width: parent.width
+                        height: 26
+                        Label { text: "Outline colour" }
+                        Swatch {
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: panel.clip.shapeStroke ?? "white"
+                            TapHandler { onTapped: panel.pickColor("shapeOutline", parent.color) }
+                        }
+                    }
+                }
+                Section {
+                    id: particleSection
+                    title: "Particles"
+                    visible: panel.clip.particles !== undefined
+                    readonly property var spec: panel.clip.particles ?? ({})
+                    readonly property var sprites: ["soft", "dot", "spark", "square"]
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Sprite" }
+                        MogaCombo {
+                            objectName: "particleSprite"
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - x
+                            model: ["Soft", "Dot", "Spark", "Square"]
+                            currentIndex: Math.max(0, particleSection.sprites.indexOf(particleSection.spec.sprite))
+                            onActivated: index => panel.controller.setParticles("sprite", particleSection.sprites[index])
+                        }
+                    }
+                    Property {
+                        label: "Rate"; key: "particles.rate"; value: particleSection.spec.rate ?? 40
+                        from: 1; to: 300; step: 0.5; decimals: 0; suffix: " /s"
+                    }
+                    Property {
+                        label: "Life"; key: "particles.life"; value: particleSection.spec.life ?? 1.8
+                        from: 0.2; to: 8; step: 0.02; decimals: 1; suffix: " s"
+                    }
+                    Property {
+                        label: "Speed"; key: "particles.speed"; value: particleSection.spec.speed ?? 0.3
+                        from: 0; to: 1.5; factor: 100; step: 0.005; decimals: 0
+                    }
+                    Property {
+                        label: "Direction"; key: "particles.angle"; value: particleSection.spec.angle ?? 0
+                        from: -180; to: 180; step: 1; decimals: 0; suffix: "°"
+                    }
+                    Property {
+                        label: "Spread"; key: "particles.spread"; value: particleSection.spec.spread ?? 40
+                        from: 0; to: 360; step: 1; decimals: 0; suffix: "°"
+                    }
+                    Property {
+                        label: "Gravity"; key: "particles.gravity"; value: particleSection.spec.gravity ?? 0
+                        from: -1.5; to: 1.5; factor: 100; step: 0.005; decimals: 0
+                    }
+                    Property {
+                        label: "Size"; key: "particles.size"; value: particleSection.spec.size ?? 0.03
+                        from: 0.005; to: 0.2; factor: 100; step: 0.0005; decimals: 1; suffix: " %"
+                    }
+                    Property {
+                        label: "End size"; key: "particles.sizeEnd"; value: particleSection.spec.sizeEnd ?? 0.3
+                        from: 0; to: 3; factor: 100; step: 0.01; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Origin X"; key: "particles.x"; value: particleSection.spec.x ?? 0.5
+                        from: -0.1; to: 1.1; factor: 100; step: 0.005; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Origin Y"; key: "particles.y"; value: particleSection.spec.y ?? 0.8
+                        from: -0.1; to: 1.1; factor: 100; step: 0.005; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Line width"; key: "particles.width"; value: particleSection.spec.width ?? 0
+                        from: 0; to: 1.2; factor: 100; step: 0.005; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Seed"; key: "particles.seed"; value: particleSection.spec.seed ?? 7
+                        from: 0; to: 99; step: 0.25; decimals: 0
+                    }
+                    SwitchRow {
+                        objectName: "particleFade"
+                        label: "Fade colour"
+                        on: particleSection.spec.fadeColor !== false
+                        onToggled: next => panel.controller.setParticles("fadeColor", next)
+                    }
+                    Item {
+                        visible: particleSection.spec.fadeColor !== false
+                        width: parent.width
+                        height: 26
+                        Label { text: "End colour" }
+                        Swatch {
+                            x: 84
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: panel.clip.particleEndColor ?? "white"
+                            TapHandler { onTapped: panel.pickColor("particleEnd", parent.color) }
+                        }
+                    }
+                    SwitchRow {
+                        objectName: "particlePrewarm"
+                        label: "Start filled"
+                        on: particleSection.spec.prewarm === true
+                        onToggled: next => panel.controller.setParticles("prewarm", next)
+                    }
+                }
+                Section {
                     title: "Playback"
                     visible: panel.clip.hasSound === true || panel.clip.retimable === true
                     Property {
@@ -1091,6 +1339,83 @@ PanelFrame {
 
                 // MOGA: the track matte (MatteMode): another clip's alpha or luminance cuts this
                 // one; the candidates sit on earlier video tracks, like on the Mac.
+                Section {
+                    id: trackSection
+                    title: "Track"
+                    visible: panel.clip.trackable === true
+                    readonly property var t: panel.clip.track
+                    readonly property bool measured: (t?.samples ?? 0) >= 2
+                    readonly property bool point: t !== undefined && t.planar !== true
+                    MogaButton {
+                        objectName: "trackSetTarget"
+                        visible: !trackSection.point
+                        text: "Set point target"
+                        onClicked: panel.controller.setClipValue("track.size", trackSection.t?.size ?? 0.12)
+                    }
+                    Property {
+                        visible: trackSection.point
+                        label: "Target X"; key: "track.x"; value: trackSection.t?.x ?? 0.5
+                        from: 0; to: 1; factor: 100; step: 0.002; decimals: 1; suffix: " %"
+                    }
+                    Property {
+                        visible: trackSection.point
+                        label: "Target Y"; key: "track.y"; value: trackSection.t?.y ?? 0.5
+                        from: 0; to: 1; factor: 100; step: 0.002; decimals: 1; suffix: " %"
+                    }
+                    Property {
+                        visible: trackSection.point
+                        label: "Box size"; key: "track.size"; value: trackSection.t?.size ?? 0.12
+                        from: 0.03; to: 0.5; factor: 100; step: 0.001; decimals: 0; suffix: " %"
+                    }
+                    Text {
+                        width: parent.width
+                        visible: trackSection.t !== undefined
+                        wrapMode: Text.Wrap
+                        color: Theme.faint
+                        font.pixelSize: 10
+                        text: trackSection.point
+                            ? "The target is placed on the clip's first frame. Moving it discards the measurement."
+                            : "Camera motion measured over the whole picture."
+                    }
+                    Flow {
+                        width: parent.width
+                        spacing: 6
+                        MogaButton {
+                            objectName: "trackRun"
+                            visible: trackSection.point
+                            enabled: !panel.controller.tracking
+                            text: panel.controller.tracking ? "Working..." : (trackSection.measured ? "Track again" : "Track")
+                            onClicked: panel.controller.runTracking(false)
+                        }
+                        MogaButton {
+                            objectName: "trackCamera"
+                            enabled: !panel.controller.tracking
+                            text: panel.controller.tracking ? "Working..." : "Analyze camera"
+                            onClicked: panel.controller.runTracking(true)
+                        }
+                        MogaButton {
+                            objectName: "trackStabilize"
+                            visible: trackSection.measured
+                            text: "Stabilize"
+                            onClicked: panel.controller.applyTracking("")
+                        }
+                        MogaButton {
+                            objectName: "trackRemove"
+                            visible: trackSection.t !== undefined
+                            text: "Remove track"
+                            onClicked: panel.controller.removeTracking()
+                        }
+                    }
+                    MogaCombo {
+                        objectName: "trackAttach"
+                        width: parent.width
+                        visible: trackSection.measured && (panel.clip.trackTargets?.length ?? 0) > 0
+                        model: (panel.clip.trackTargets ?? []).map(item => item.name)
+                        currentIndex: -1
+                        displayText: "Attach to..."
+                        onActivated: index => panel.controller.applyTracking(panel.clip.trackTargets[index].id)
+                    }
+                }
                 Section {
                     id: matteSection
                     title: "Matte"
@@ -1584,25 +1909,19 @@ PanelFrame {
                         label: "Tint"; key: "color.tint"
                         value: panel.clip["color.tint"] ?? 0; from: -50; to: 50; step: 0.5; factor: 1; animatable: true
                     }
-                    MogaCombo {
-                        id: wheel
+                    Row {
                         width: parent.width
-                        model: ["Shadows","Midtones","Highlights"]
-                        readonly property string tone: currentText.toLowerCase()
+                        topPadding: 6
+                        Repeater {
+                            model: ["Shadows", "Midtones", "Highlights"]
+                            delegate: ColorWheel {
+                                required property string modelData
+                                width: parent.width / 3
+                                title: modelData
+                                tone: modelData.toLowerCase()
+                            }
+                        }
                     }
-                    Property {
-                        label: "Wheel X"; key: "grade." + wheel.tone + ".x"
-                        value: panel.clip.grade?.[wheel.tone]?.x ?? 0; from: -1; to: 1; step: 0.01; factor: 1; animatable: false
-                    }
-                    Property {
-                        label: "Wheel Y"; key: "grade." + wheel.tone + ".y"
-                        value: panel.clip.grade?.[wheel.tone]?.y ?? 0; from: -1; to: 1; step: 0.01; factor: 1; animatable: false
-                    }
-                    Property {
-                        label: "Luminance"; key: "grade." + wheel.tone + "Level"
-                        value: panel.clip.grade?.[wheel.tone+"Level"] ?? 0; from: -100; to: 100; step: 1; factor: 1; animatable: false
-                    }
-
                 }
                 Section {
                     title: "Hue / Saturation"
@@ -1806,7 +2125,11 @@ PanelFrame {
         id: picker
         property string target: "solid"
         title: "Color"
-        onAccepted: target === "solid" ? panel.controller.setSolidColor(selectedColor)
-                                       : panel.controller.setTextStyle(target, selectedColor)
+        onAccepted: {
+            if (target === "solid") panel.controller.setSolidColor(selectedColor)
+            else if (target === "shapeOutline") panel.controller.setShape("outlineColor", selectedColor)
+            else if (target === "particleEnd") panel.controller.setParticles("endColor", selectedColor)
+            else panel.controller.setTextStyle(target, selectedColor)
+        }
     }
 }

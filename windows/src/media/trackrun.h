@@ -42,6 +42,11 @@ Measurement measurePoint(const std::vector<double> &times, int anchor, const Reg
 // Follows a grid of features from frame 0 and fits a homography each frame: offset, rotation and scale.
 Measurement measurePlanar(const std::vector<double> &times, const FrameSource &frames);
 
+// Measures a clip of a project copy without touching any session (safe on a worker thread): the point
+// of the clip's own target, or the camera motion when `planar`. Returns the fields to store in the clip's
+// "track" object; empty with `*error` set means it failed.
+QJsonObject measureClip(const Project &project, const QString &clipId, bool planar, QString *note, QString *error);
+
 // Clip level. `from`/`to` are seconds from the clip start (to < 0 is the end). They decode the clip's
 // footage, store the measurement and, when `region` is given, the new target, as one undo step.
 // An empty note and `*error` set means it failed.

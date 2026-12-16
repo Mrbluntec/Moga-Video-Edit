@@ -256,6 +256,47 @@ QString finish(EditSession &session, const QString &clipId, const Measurement &m
 
 } // namespace
 
+QJsonObject measureClip(const Project &project, const QString &clipId, bool planar, QString *note, QString *error)
+{
+    QJsonObject existing;
+    for (const Clip &c : project.clips)
+        if (c.id == clipId)
+            existing = c.raw.value(QLatin1String("track")).toObject();
+    if (!planar && existing.isEmpty()) {
+        if (error) *error = QStringLiteral("Set a target on the clip first.");
+        return {};
+    }
+    const auto p = plan(project, clipId, 0, -1, error);
+    if (!p)
+        return {};
+    VideoSource video;
+    if (!video.open(p->path)) {
+        if (error) *error = QStringLiteral("The clip's media could not be opened.");
+        return {};
+    }
+    Region used;
+    used.x = existing.value("x").toDouble(0.5);
+    used.y = existing.value("y").toDouble(0.5);
+    used.size = std::clamp(existing.value("size").toDouble(0.12), 0.03, 0.5);
+    const Measurement m = planar ? measurePlanar(p->local, decoder(*p, video))
+                                 : measurePoint(p->local, p->anchor, used, decoder(*p, video));
+    if (!m.ok()) {
+        if (error) *error = QStringLiteral("The target is outside the picture, or it was lost at once.");
+        return {};
+    }
+    QJsonObject json = m.toJson(used, p->local.front(), planar);
+    if (planar) // a camera analysis leaves the point target where it was
+        for (const char *key : {"x", "y", "size"})
+            json.remove(QLatin1String(key));
+    if (note) {
+        const double span = m.samples.back().t - m.samples.front().t;
+        *note = QStringLiteral("%1 %2 s.").arg(planar ? QStringLiteral("Analysed") : QStringLiteral("Tracked")).arg(span, 0, 'f', 1);
+        if (m.lostAt)
+            *note += QStringLiteral(" Lost the target at %1 s.").arg(*m.lostAt, 0, 'f', 1);
+    }
+    return json;
+}
+
 QString trackPoint(EditSession &session, const QString &clipId, const std::optional<Region> &region,
                    double from, double to, QString *error)
 {
