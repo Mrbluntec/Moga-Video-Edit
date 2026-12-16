@@ -193,6 +193,12 @@ Canvas {
             g.beginPath(); g.moveTo(1.8, 8); g.quadraticCurveTo(8, 1.5, 14.2, 8); g.quadraticCurveTo(8, 14.5, 1.8, 8); g.stroke()
             g.beginPath(); g.arc(8, 8, 1.9, 0, Math.PI * 2); g.fill()
             break
+        case "eyeOff": // an eye with a slash: the layer is hidden
+            g.beginPath(); g.moveTo(1.8, 8); g.quadraticCurveTo(8, 1.5, 14.2, 8); g.quadraticCurveTo(8, 14.5, 1.8, 8); g.stroke()
+            g.beginPath(); g.arc(8, 8, 1.9, 0, Math.PI * 2); g.fill()
+            g.lineWidth = 1.6
+            path([2.5, 13.5, 13.5, 2.5])
+            break
         case "fullScreen":
             path([3, 6.5, 3, 3, 6.5, 3])
             path([9.5, 3, 13, 3, 13, 6.5])

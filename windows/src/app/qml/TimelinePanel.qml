@@ -40,7 +40,8 @@ Rectangle {
     property real scrollX: 0
     property real scrollY: 0
     readonly property real maxScrollX: zoom > 0 ? Math.max(0, contentWidth - laneWidth) : 0
-    readonly property real maxScrollY: Math.max(0, controller.rows.length * rowHeight - lanes.height)
+    readonly property int addRowHeight: 28 // the "+ Video" and "+ Audio" rows below the tracks
+    readonly property real maxScrollY: Math.max(0, controller.rows.length * rowHeight + 2 * addRowHeight - lanes.height)
     readonly property real tickStep: {
         const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 36000]
         for (const s of steps)
@@ -62,6 +63,28 @@ Rectangle {
     function fit() {
         zoom = 0
         scrollX = 0
+    }
+    // The Mac's marker colours (Marker.Tint).
+    readonly property var tintColors: ({ white: "#EDEDEA", yellow: "#F2B33D", green: "#6CC08B", blue: "#5B9BF0", purple: "#B07CF0", red: "#F0503C" })
+    // Opens the marker panel on a marker (Mark > Marker List: the one nearest the playhead).
+    function openMarkerPanel(id) {
+        const all = controller.markers
+        if (all.length === 0) {
+            controller.notify("There are no markers yet. Press M to add one at the playhead.")
+            return
+        }
+        let pick = all.find(m => m.id === id)
+        if (!pick) {
+            pick = all[0]
+            for (const m of all)
+                if (Math.abs(m.time - controller.playhead) < Math.abs(pick.time - controller.playhead))
+                    pick = m
+        }
+        markerPanel.markerId = pick.id
+        markerPanel.x = Math.max(4, Math.min(width - markerPanel.width - 4,
+                                             headerWidth + pick.time * pps - scrollX - markerPanel.width / 2))
+        markerPanel.y = rulerY + 26
+        markerPanel.open()
     }
     // Keeps the time under `anchorX` where it is.
     function zoomBy(factor, anchorX) {
@@ -472,7 +495,7 @@ Rectangle {
                     Text {
                         x: 3
                         y: 4
-                        text: timeline.controller.timecode(parent.time)
+                        text: (timeline.controller.timeStyle, timeline.controller.rulerLabel(parent.time, timeline.tickStep))
                         color: Theme.faint
                         font.pixelSize: 9
                         font.family: Theme.mono
@@ -480,39 +503,84 @@ Rectangle {
                 }
             }
             MouseArea {
+                id: rulerArea
+                objectName: "rulerArea"
                 anchors.fill: parent
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
+                // A left press on a marker's flag: a click opens its panel, a drag moves it (one undo step).
+                property var markerPress: null
                 function markerAt(x) {
                     for (const m of timeline.controller.markers)
                         if (Math.abs(m.time * timeline.pps - timeline.scrollX - x) <= 6)
                             return m.id
                     return ""
                 }
+                function endMarkerPress() {
+                    const press = markerPress
+                    markerPress = null
+                    if (!press)
+                        return
+                    if (press.moved)
+                        timeline.controller.endMarkerDrag()
+                    else
+                        timeline.openMarkerPanel(press.id)
+                }
                 onPressed: mouse => {
                     timeline.interacted()
+                    const id = markerAt(mouse.x)
                     if (mouse.button === Qt.RightButton) {
-                        const id = markerAt(mouse.x)
                         if (id !== "")
                             timeline.controller.removeMarker(id)
+                        return
+                    }
+                    if (id !== "") {
+                        markerPress = { id: id, x: mouse.x, moved: false }
                         return
                     }
                     timeline.controller.playhead = (mouse.x + timeline.scrollX) / timeline.pps
                 }
                 onPositionChanged: mouse => {
-                    if (pressedButtons & Qt.LeftButton)
-                        timeline.controller.playhead = (mouse.x + timeline.scrollX) / timeline.pps
+                    if (!(pressedButtons & Qt.LeftButton))
+                        return
+                    if (markerPress) {
+                        if (!markerPress.moved) {
+                            if (Math.abs(mouse.x - markerPress.x) < 4)
+                                return
+                            markerPress.moved = true
+                            timeline.controller.beginMarkerDrag()
+                        }
+                        timeline.controller.dragMarker(markerPress.id, (mouse.x + timeline.scrollX) / timeline.pps)
+                        return
+                    }
+                    timeline.controller.playhead = (mouse.x + timeline.scrollX) / timeline.pps
                 }
+                onReleased: endMarkerPress()
+                onCanceled: endMarkerPress()
             }
             Repeater {
                 model: timeline.controller.markers
-                delegate: Rectangle {
+                delegate: Item {
+                    id: flag
                     required property var modelData
-                    x: modelData.time * timeline.pps - timeline.scrollX - 4
-                    y: 15
-                    width: 8
-                    height: 8
-                    rotation: 45
-                    color: "#f5c542"
+                    objectName: "markerFlag"
+                    x: modelData.time * timeline.pps - timeline.scrollX
+                    Rectangle {
+                        x: -4
+                        y: 15
+                        width: 8
+                        height: 8
+                        rotation: 45
+                        color: timeline.tintColors[flag.modelData.tint] ?? timeline.tintColors.yellow
+                    }
+                    Text {
+                        x: 7
+                        y: 13 // under the ruler's time labels
+                        visible: flag.modelData.name !== ""
+                        text: flag.modelData.name
+                        textFormat: Text.PlainText
+                        color: Theme.dim
+                        font.pixelSize: 9
+                    }
                 }
             }
         }
@@ -525,6 +593,38 @@ Rectangle {
         width: timeline.headerWidth
         height: lanes.height
         clip: true
+
+        // The Mac's layer rows "+ Video" and "+ Audio" (TimelinePanel.swift AddTrackButton), under the last track.
+        Repeater {
+            model: [{ kind: "video", label: "+ Video" }, { kind: "audio", label: "+ Audio" }]
+            delegate: Rectangle {
+                id: addRow
+                required property var modelData
+                required property int index
+                objectName: "addTrackRow_" + modelData.kind
+                y: timeline.controller.rows.length * timeline.rowHeight + index * timeline.addRowHeight - timeline.scrollY
+                width: parent.width
+                height: timeline.addRowHeight
+                color: addArea.containsMouse ? Theme.buttonHover : "transparent"
+                Text {
+                    x: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: addRow.modelData.label
+                    color: addArea.containsMouse ? Theme.text : Theme.dim
+                    font.pixelSize: 11
+                }
+                MouseArea {
+                    id: addArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    // Deferred: adding a track rebuilds the rows this one hangs under.
+                    onClicked: {
+                        const controller = timeline.controller, kind = addRow.modelData.kind
+                        Qt.callLater(() => controller.addTrack(kind))
+                    }
+                }
+            }
+        }
 
         Repeater {
             model: timeline.controller.rows
@@ -659,9 +759,9 @@ Rectangle {
                     spacing: 4
                     Repeater {
                         model: head.modelData.kind === "video"
-                               ? [{ flag: "hidden", label: "V", tip: "Hide Track" }, { flag: "locked", label: "L", tip: "Lock Track" }]
+                               ? [{ flag: "hidden", label: "", tip: "Hide Track" }, { flag: "locked", label: "", tip: "Lock Track" }]
                                : [{ flag: "muted", label: "M", tip: "Mute Track" }, { flag: "solo", label: "S", tip: "Solo Track" },
-                                  { flag: "locked", label: "L", tip: "Lock Track" }]
+                                  { flag: "locked", label: "", tip: "Lock Track" }]
                         delegate: Rectangle {
                             id: toggle
                             required property var modelData
@@ -671,15 +771,25 @@ Rectangle {
                             radius: 3
                             color: on ? Theme.accent : Theme.raised
                             border.color: Theme.border
+                            objectName: "trackFlag_" + head.modelData.label + "_" + modelData.flag
                             Text {
                                 anchors.centerIn: parent
+                                visible: toggle.modelData.label !== ""
                                 text: toggle.modelData.label
                                 color: toggle.on ? Theme.bg : Theme.dim
                                 font.pixelSize: 10
                                 font.bold: true
                             }
+                            // The Mac's eye (hide the layer) and padlock (lock it); a locked track refuses every edit.
+                            TransportIcon {
+                                visible: toggle.modelData.label === ""
+                                anchors.centerIn: parent
+                                scale: 0.85
+                                name: toggle.modelData.flag === "locked" ? "lock" : toggle.on ? "eyeOff" : "eye"
+                                tint: toggle.on ? Theme.bg : Theme.dim
+                            }
                             ToolTip.visible: hover.hovered
-                            ToolTip.text: modelData.tip
+                            ToolTip.text: toggle.on ? (modelData.flag === "hidden" ? "Show Track" : modelData.flag === "locked" ? "Unlock Track" : modelData.tip) : modelData.tip
                             HoverHandler { id: hover }
                             MouseArea {
                                 anchors.fill: parent
@@ -969,6 +1079,133 @@ Rectangle {
                 timeline.controller.addAssetToTimeline(drop.source.assetId, (drop.x + timeline.scrollX) / timeline.pps,
                                                        row >= 0 && row < rows.length ? rows[row].id : "")
                 drop.accept()
+            }
+        }
+    }
+
+    // The panel a marker's flag opens (Mac MarkerPanel): its name and colour, and every marker to jump to.
+    Popup {
+        id: markerPanel
+        objectName: "markerPanel"
+        property string markerId: ""
+        readonly property var marker: timeline.controller.markers.find(m => m.id === markerId) ?? null
+        width: 270
+        padding: 14
+        modal: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onMarkerChanged: if (!marker && opened) close()
+        onOpened: nameField.text = marker ? marker.name : ""
+        onClosed: timeline.interacted()
+        background: Rectangle { radius: 8; color: Theme.panel; border.color: Theme.line }
+        contentItem: Column {
+            spacing: 10
+            Item {
+                width: parent.width
+                height: 14
+                Text {
+                    text: "MARKER"
+                    color: Theme.faint
+                    font.pixelSize: 10
+                    font.letterSpacing: 1.2
+                }
+                Text {
+                    anchors.right: parent.right
+                    text: markerPanel.marker ? (timeline.controller.timeStyle, timeline.controller.timecode(markerPanel.marker.time)) : ""
+                    color: Theme.faint
+                    font.pixelSize: 10
+                    font.family: Theme.mono
+                }
+            }
+            TextField {
+                id: nameField
+                objectName: "markerName"
+                width: parent.width
+                height: 30
+                color: Theme.text
+                font.pixelSize: 12
+                selectByMouse: true
+                placeholderText: "Name"
+                background: Rectangle { radius: 7; color: Theme.bg; border.color: nameField.activeFocus ? Theme.text : Theme.stroke }
+                onEditingFinished: if (markerPanel.marker && text.trim() !== "" && text.trim() !== markerPanel.marker.name)
+                    timeline.controller.renameMarker(markerPanel.markerId, text)
+            }
+            Row {
+                spacing: 7
+                height: 22
+                Repeater {
+                    model: ["white", "yellow", "green", "blue", "purple", "red"]
+                    delegate: Rectangle {
+                        id: dot
+                        required property string modelData
+                        objectName: "markerTint_" + modelData
+                        readonly property bool on: markerPanel.marker?.tint === modelData
+                        width: 22; height: 22; radius: 11
+                        color: "transparent"
+                        border.width: on ? 1.5 : 0
+                        border.color: Theme.text
+                        Rectangle { anchors.centerIn: parent; width: 15; height: 15; radius: 8; color: timeline.tintColors[dot.modelData] }
+                        TapHandler { onTapped: timeline.controller.setMarkerTint(markerPanel.markerId, dot.modelData) }
+                        ToolTip.visible: dotHover.hovered
+                        ToolTip.text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
+                        HoverHandler { id: dotHover }
+                    }
+                }
+                MogaButton {
+                    objectName: "markerDelete"
+                    text: "Delete"
+                    onClicked: timeline.controller.removeMarker(markerPanel.markerId) // the panel closes when the marker goes
+                }
+            }
+            Rectangle { visible: timeline.controller.markers.length > 1; width: parent.width; height: 1; color: Theme.line }
+            ListView {
+                id: markerList
+                objectName: "markerList"
+                visible: timeline.controller.markers.length > 1
+                width: parent.width
+                height: Math.min(timeline.controller.markers.length * 28, 196)
+                clip: true
+                spacing: 2
+                model: timeline.controller.markers
+                delegate: Rectangle {
+                    id: entry
+                    required property var modelData
+                    readonly property bool current: modelData.id === markerPanel.markerId
+                    width: markerList.width
+                    height: 26
+                    radius: 5
+                    color: current || entryArea.containsMouse ? Theme.buttonHover : "transparent"
+                    Rectangle { x: 6; anchors.verticalCenter: parent.verticalCenter; width: 7; height: 7; radius: 4; color: timeline.tintColors[entry.modelData.tint] ?? timeline.tintColors.yellow }
+                    Text {
+                        x: 21
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 100
+                        text: entry.modelData.name
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: entry.current ? Theme.text : Theme.dim
+                        font.pixelSize: 12
+                    }
+                    Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: (timeline.controller.timeStyle, timeline.controller.timecode(entry.modelData.time))
+                        color: Theme.faint
+                        font.pixelSize: 10
+                        font.family: Theme.mono
+                    }
+                    MouseArea {
+                        id: entryArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        onClicked: {
+                            timeline.controller.jumpToMarker(entry.modelData.id)
+                            markerPanel.markerId = entry.modelData.id
+                            nameField.text = entry.modelData.name
+                        }
+                    }
+                }
             }
         }
     }

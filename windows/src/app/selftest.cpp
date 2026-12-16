@@ -637,10 +637,84 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     input.key(Qt::Key_Delete);
     check(!clipById(c, solid), "Delete removes");
 
+    // Clip clipboard with the real keys (Ctrl+C / Ctrl+X / Ctrl+V), Edit menu entries, Show time as.
+    {
+        c.setPlayhead(1);
+        c.addSolid();
+        const QString src = c.selection().value(0);
+        const qsizetype base = clips(c).size();
+        input.key(Qt::Key_C, Qt::ControlModifier);
+        check(c.clipboardCount() == 1, "Ctrl+C copies the selection");
+        check(clips(c).size() == base, "Ctrl+C leaves the clip");
+        const double at = c.composition().value("duration").toDouble(); // the playhead stops at the end
+        c.setPlayhead(at);
+        input.key(Qt::Key_V, Qt::ControlModifier);
+        check(clips(c).size() == base + 1, "Ctrl+V pastes");
+        const QString pasted = c.selection().value(0);
+        check(pasted != src && clipById(c, pasted) && near(clipById(c, pasted)->start, at, 0.04), "paste lands on the playhead");
+        check(near(c.playhead(), clipById(c, pasted)->end(), 0.04), "the playhead moves to the end of the paste");
+        input.key(Qt::Key_Z, Qt::ControlModifier);
+        check(clips(c).size() == base && !clipById(c, pasted), "one undo takes the paste back");
+        c.select(src, false);
+        input.key(Qt::Key_X, Qt::ControlModifier);
+        check(!clipById(c, src), "Ctrl+X cuts");
+        c.setPlayhead(5);
+        input.key(Qt::Key_V, Qt::ControlModifier);
+        check(clips(c).size() == base && near(clipById(c, c.selection().value(0))->start, 5, 0.04), "cut then paste moves the clip");
+        input.key(Qt::Key_Z, Qt::ControlModifier);
+        input.key(Qt::Key_Z, Qt::ControlModifier);
+        check(clipById(c, src).has_value(), "undo twice brings the cut clip back");
+        c.select(src, false);
+        input.key(Qt::Key_Delete);
+        check(!clipById(c, src), "removed again");
+
+        QObject *copyItem = window->findChild<QObject *>("editCopy");
+        QObject *pasteItem = window->findChild<QObject *>("editPaste");
+        QObject *cutItem = window->findChild<QObject *>("editCut");
+        check(copyItem && pasteItem && cutItem && window->findChild<QObject *>("editDelete") && window->findChild<QObject *>("editDuplicate"),
+              "the Edit menu has Cut, Copy, Paste, Duplicate and Delete");
+        if (pasteItem)
+            check(pasteItem->property("enabled").toBool() == (c.clipboardCount() > 0), "Paste is enabled when there is something to paste");
+
+        c.setPref("timeStyle", "simple");
+        check(c.timecode(65.5) == "1:05.50" && c.property("playheadTimecode").toString().contains('.'), "Show time as: simple");
+        c.setPref("timeStyle", "timecode");
+        check(c.timecode(65.5).count(':') == 3, "Show time as: timecode");
+    }
+
+    // Sequence settings: size, rate, camera and light switches (undoable, and the frame follows).
+    {
+        const int wasWidth = c.composition().value("width").toInt();
+        const double wasFps = c.composition().value("fps").toDouble();
+        c.setSequenceSize(1280, 720);
+        check(c.composition().value("width").toInt() == 1280 && c.composition().value("height").toInt() == 720, "sequence size");
+        c.setSequenceFps(24);
+        check(near(c.composition().value("fps").toDouble(), 24, 0.001), "sequence rate");
+        c.setSequenceCamera("enabled", true);
+        check(c.composition().value("cameraOn").toBool(), "sequence camera on");
+        c.undo();
+        c.undo();
+        c.undo();
+        check(c.composition().value("width").toInt() == wasWidth && near(c.composition().value("fps").toDouble(), wasFps, 0.001),
+              "sequence changes undo");
+        check(!c.composition().value("cameraOn").toBool(), "camera switch undone");
+    }
+
     // Markers, tracks.
     c.setPlayhead(3);
     input.key(Qt::Key_M);
     check(c.markers().size() == 1, "M adds a marker");
+    {
+        const QString mid = c.markers().at(0).toMap().value("id").toString();
+        c.renameMarker(mid, "Corte");
+        c.setMarkerTint(mid, "green");
+        check(c.markers().at(0).toMap().value("name").toString() == "Corte" && c.markers().at(0).toMap().value("tint").toString() == "green",
+              "marker rename and colour");
+        c.setPlayhead(0);
+        c.jumpToMarker(mid);
+        check(near(c.playhead(), 3, 0.04), "jump to a marker");
+        c.setPlayhead(3);
+    }
     const qsizetype tracks = c.rows().size();
     c.addTrack("video");
     check(c.rows().size() == tracks + 1, "add a track");

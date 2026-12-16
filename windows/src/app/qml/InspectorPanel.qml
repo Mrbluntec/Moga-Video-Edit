@@ -102,6 +102,92 @@ PanelFrame {
         }
     }
 
+    // The Mac's frame sizes and rates (InspectorView+Captions.swift sizes, EditorModel.frameRates).
+    readonly property var sizePresets: [
+        { label: "4K  3840 × 2160", w: 3840, h: 2160 }, { label: "1440p  2560 × 1440", w: 2560, h: 1440 },
+        { label: "1080p  1920 × 1080", w: 1920, h: 1080 }, { label: "720p  1280 × 720", w: 1280, h: 720 },
+        { label: "Vertical  1080 × 1920", w: 1080, h: 1920 }, { label: "Vertical 4K  2160 × 3840", w: 2160, h: 3840 },
+        { label: "Square  1080 × 1080", w: 1080, h: 1080 }]
+    readonly property var frameRates: [23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 100, 119.88, 120]
+    function fpsLabel(fps) { return (Math.abs(fps - Math.round(fps)) < 0.001 ? String(Math.round(fps)) : fps.toFixed(2)) + " fps" }
+
+    // A whole number typed into the field and applied on Enter or when it loses focus.
+    component IntField: Rectangle {
+        id: field
+        property int value: 0
+        property int from: 1
+        property int to: 16384
+        signal committed(int next)
+        implicitHeight: 28
+        radius: 7
+        color: Theme.field
+        border.color: input.activeFocus ? Theme.accent : Theme.stroke
+        TextInput {
+            id: input
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 6
+            verticalAlignment: TextInput.AlignVCenter
+            color: Theme.text
+            selectionColor: Theme.clipVideo
+            font.pixelSize: 12
+            font.family: Theme.mono
+            clip: true
+            validator: IntValidator { bottom: field.from; top: field.to }
+            inputMethodHints: Qt.ImhDigitsOnly
+            text: String(field.value)
+            function apply() {
+                const typed = parseInt(text)
+                if (!isNaN(typed) && typed >= field.from && typed <= field.to && typed !== field.value)
+                    field.committed(typed)
+                else
+                    text = String(field.value)
+            }
+            onAccepted: { apply(); panel.editingDone() }
+            onActiveFocusChanged: if (!activeFocus) apply()
+            Keys.onEscapePressed: { text = String(field.value); panel.editingDone() }
+            Connections {
+                target: field
+                function onValueChanged() { if (!input.activeFocus) input.text = String(field.value) }
+            }
+        }
+    }
+
+    // A labelled on / off switch of the sequence.
+    component SwitchRow: Item {
+        id: row
+        property string label
+        property bool on: false
+        signal toggled(bool next)
+        width: parent ? parent.width : 0
+        height: 30
+        Text {
+            x: 2
+            anchors.verticalCenter: parent.verticalCenter
+            text: row.label
+            color: Theme.text
+            font.pixelSize: 12
+        }
+        Rectangle {
+            id: knob
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: 34
+            height: 18
+            radius: 9
+            color: row.on ? Theme.primary : Theme.control
+            Rectangle {
+                x: row.on ? parent.width - width - 2 : 2
+                anchors.verticalCenter: parent.verticalCenter
+                width: 14
+                height: 14
+                radius: 7
+                color: Theme.text
+            }
+            TapHandler { onTapped: row.toggled(!row.on) }
+        }
+    }
+
     component Label: Text {
         width: 80
         anchors.verticalCenter: parent.verticalCenter
@@ -294,41 +380,57 @@ PanelFrame {
                 }
                 Section {
                     title: "Frame"
-                    // Read-only: the size follows the first clip (or the project's preset); the Mac's editable fields are pending.
-                    Rectangle {
+                    MogaCombo {
+                        objectName: "seqSizePreset"
                         width: parent.width
                         height: 30
-                        radius: 7
-                        color: Theme.field
-                        border.color: Theme.stroke
+                        displayText: panel.comp.width + " × " + panel.comp.height
+                        model: panel.sizePresets.map(item => item.label)
+                        onActivated: index => panel.controller.setSequenceSize(panel.sizePresets[index].w, panel.sizePresets[index].h)
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 6
+                        topPadding: 2
+                        IntField {
+                            objectName: "seqWidth"
+                            width: (parent.width - 24) / 2
+                            value: panel.comp.width
+                            onCommitted: next => panel.controller.setSequenceSize(next, panel.comp.height)
+                        }
                         Text {
-                            x: 10
                             anchors.verticalCenter: parent.verticalCenter
-                            text: panel.comp.width + " × " + panel.comp.height
+                            text: "×"
+                            color: Theme.dim
                             font.pixelSize: 12
-                            color: Theme.text
+                        }
+                        IntField {
+                            objectName: "seqHeight"
+                            width: (parent.width - 24) / 2
+                            value: panel.comp.height
+                            onCommitted: next => panel.controller.setSequenceSize(panel.comp.width, next)
                         }
                     }
                 }
                 Section {
                     title: "Frame Rate"
-                    Rectangle {
+                    MogaCombo {
+                        objectName: "seqFps"
                         width: parent.width
                         height: 30
-                        radius: 7
-                        color: Theme.field
-                        border.color: Theme.stroke
-                        Text {
-                            x: 10
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: Number(panel.comp.fps.toFixed(3)) + " fps"
-                            font.pixelSize: 12
-                            color: Theme.text
-                        }
+                        displayText: panel.fpsLabel(panel.comp.fps)
+                        model: panel.frameRates.map(rate => panel.fpsLabel(rate))
+                        onActivated: index => panel.controller.setSequenceFps(panel.frameRates[index])
                     }
                 }
                 Section {
                     title: "Camera"
+                    SwitchRow {
+                        objectName: "seqCameraOn"
+                        label: "On"
+                        on: panel.comp.cameraOn === true
+                        onToggled: next => panel.controller.setSequenceCamera("enabled", next)
+                    }
                     AddLayerButton {
                         objectName: "addCameraLayer"
                         text: "Add Animatable Camera Layer"
@@ -338,6 +440,12 @@ PanelFrame {
                 }
                 Section {
                     title: "Light"
+                    SwitchRow {
+                        objectName: "seqLightOn"
+                        label: "On"
+                        on: panel.comp.lightOn === true
+                        onToggled: next => panel.controller.setSequenceLight("enabled", next)
+                    }
                     AddLayerButton {
                         objectName: "addLightLayer"
                         text: "Add Animatable Light Layer"
@@ -383,9 +491,19 @@ PanelFrame {
                     width: parent.width
                     topPadding: 6
                     wrapMode: Text.WordWrap
-                    text: "Duration: " + panel.controller.timecode(panel.comp.duration) + "  ·  " + panel.comp.name
+                    text: "Duration: " + (panel.controller.timeStyle, panel.controller.timecode(panel.comp.duration)) + "  ·  " + panel.comp.name
                     textFormat: Text.PlainText
                     color: Theme.faint
+                    font.pixelSize: 10
+                }
+                // Dynamic range (SDR / HDR) is not offered: the renderer works in SDR only. A project that asks for HDR says so.
+                Text {
+                    objectName: "seqHdrNote"
+                    visible: panel.comp.hdr === true
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    text: "This project is set to HDR (HLG). Windows renders and exports it as SDR (Rec. 709)."
+                    color: Theme.error
                     font.pixelSize: 10
                 }
             }

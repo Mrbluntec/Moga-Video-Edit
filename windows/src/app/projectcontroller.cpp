@@ -13,6 +13,7 @@
 #include "probe.h"
 #include "proxy.h"
 #include "renderer.h"
+#include "timeformat.h"
 #include "timeline.h"
 
 #include <QCoreApplication>
@@ -494,14 +495,28 @@ void ProjectController::discardChanges()
 // ---------------------------------------------------------------------------------------------
 // View data
 
+QString ProjectController::timeStyle() const
+{
+    return moga::timeStyleName(moga::timeStyleFromName(m_prefs.value(QStringLiteral("timeStyle")).toString()));
+}
+
 QString ProjectController::timecode(double seconds) const
 {
     const double fps = m_view.fps > 0 ? m_view.fps : 30;
-    const qint64 base = std::max<qint64>(1, std::llround(fps)); // non-drop-frame
-    const qint64 frames = std::llround(std::max(0.0, seconds) * fps);
-    const qint64 total = frames / base;
-    const auto two = [](qint64 v) { return QStringLiteral("%1").arg(v, 2, 10, QLatin1Char('0')); };
-    return two(total / 3600) + u':' + two(total / 60 % 60) + u':' + two(total % 60) + u':' + two(frames % base);
+    return moga::formatTime(seconds, fps, moga::timeStyleFromName(timeStyle()));
+}
+
+QString ProjectController::rulerLabel(double seconds, double step) const
+{
+    const double fps = m_view.fps > 0 ? m_view.fps : 30;
+    return moga::formatRulerLabel(seconds, step, fps, moga::timeStyleFromName(timeStyle()));
+}
+
+double ProjectController::parseTime(const QString &text) const
+{
+    const double fps = m_view.fps > 0 ? m_view.fps : 30;
+    const auto seconds = moga::parseTime(text, fps, moga::timeStyleFromName(timeStyle()));
+    return seconds ? *seconds : -1;
 }
 
 QVariantMap ProjectController::composition() const
@@ -517,6 +532,9 @@ QVariantMap ProjectController::composition() const
             {"rangeEnd", range.end},
             {"duration", m_view.duration()},
             {"motionBlur", m_session.sequenceMotionBlur().toVariantMap()},
+            {"cameraOn", m_session.cameraData({}).value("enabled").toBool()},
+            {"lightOn", m_session.lightData({}).value("enabled").toBool()},
+            {"hdr", project.hdr.value_or(false)},
             {"blendModes", moga::EditSession::blendModes()},
             {"name", m_view.name}};
 }
@@ -634,7 +652,7 @@ QVariantList ProjectController::markers() const
     QVariantList out;
     if (m_view.markers)
         for (const Marker &m : *m_view.markers)
-            out << QVariantMap{{"id", m.id}, {"time", m.time}, {"name", m.name}};
+            out << QVariantMap{{"id", m.id}, {"time", m.time}, {"name", m.name}, {"tint", m.tint}};
     return out;
 }
 
@@ -1255,6 +1273,62 @@ void ProjectController::deleteSelection(bool ripple)
     m_drag.reset();
     m_session.deleteClips(m_selection, ripple);
     refresh();
+}
+
+namespace {
+moga::ClipBoard board; // shared by every open project, like the Mac's EditorModel.clipboard
+}
+
+int ProjectController::clipboardCount() const { return int(board.clips.size()); }
+
+void ProjectController::copySelection()
+{
+    moga::ClipBoard taken = m_session.copyClips(m_selection);
+    if (taken.isEmpty()) {
+        setStatus(m_selection.isEmpty() ? QStringLiteral("Select clips to copy.")
+                                        : QStringLiteral("Those clips are on a locked track."), false);
+        return;
+    }
+    board = std::move(taken);
+    emit clipboardChanged();
+    setStatus(board.clips.size() == 1 ? QStringLiteral("Copied 1 clip.")
+                                      : QStringLiteral("Copied %1 clips.").arg(board.clips.size()), false);
+}
+
+void ProjectController::cutSelection()
+{
+    if (m_session.copyClips(m_selection).isEmpty()) {
+        copySelection(); // says why nothing was taken
+        return;
+    }
+    copySelection();
+    // What was copied goes; deleteClips skips the same locked tracks that Copy skipped.
+    m_drag.reset();
+    m_session.deleteClips(m_selection, false);
+    refresh();
+}
+
+void ProjectController::pasteClips()
+{
+    if (board.isEmpty()) {
+        setStatus(QStringLiteral("Nothing to paste: copy or cut clips first."), false);
+        return;
+    }
+    m_drag.reset();
+    m_session.commitGesture();
+    const QStringList made = m_session.pasteClips(board, m_playhead);
+    refresh();
+    if (made.isEmpty()) {
+        setStatus(QStringLiteral("Could not paste those clips here."), true);
+        return;
+    }
+    selectOnly(made);
+    double end = m_playhead;
+    for (const Clip &c : std::as_const(m_view.clips))
+        if (made.contains(c.id))
+            end = std::max(end, c.end());
+    jumpTo(end);
+    setStatus(made.size() == 1 ? QStringLiteral("Pasted 1 clip.") : QStringLiteral("Pasted %1 clips.").arg(made.size()), false);
 }
 
 void ProjectController::duplicateSelection()
@@ -2511,6 +2585,98 @@ void ProjectController::removeMarker(const QString &markerId)
     refresh();
 }
 
+void ProjectController::renameMarker(const QString &markerId, const QString &name)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_session.renameMarker(markerId, name))
+        refresh();
+}
+
+void ProjectController::setMarkerTint(const QString &markerId, const QString &tint)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_session.setMarkerTint(markerId, tint))
+        refresh();
+}
+
+void ProjectController::jumpToMarker(const QString &markerId)
+{
+    if (m_view.markers)
+        for (const Marker &m : *m_view.markers)
+            if (m.id == markerId) {
+                setPlayhead(m.time);
+                return;
+            }
+}
+
+void ProjectController::beginMarkerDrag()
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.beginGesture(QStringLiteral("Move Marker"));
+}
+
+void ProjectController::dragMarker(const QString &markerId, double time)
+{
+    if (!m_session.inGesture() || m_session.gestureName() != QLatin1String("Move Marker"))
+        return;
+    m_session.moveMarker(markerId, time);
+    refresh();
+}
+
+void ProjectController::endMarkerDrag()
+{
+    if (!m_session.inGesture() || m_session.gestureName() != QLatin1String("Move Marker"))
+        return;
+    m_session.commitGesture();
+    refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sequence
+
+void ProjectController::setSequenceSize(int width, int height)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (width < 1 || height < 1 || width > 16384 || height > 16384) {
+        setStatus(QStringLiteral("The frame size has to be between 1 and 16384 pixels."), true);
+        return;
+    }
+    if (m_session.setSequence(width, height, m_session.project().fps))
+        refresh();
+}
+
+void ProjectController::setSequenceFps(double fps)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (!std::isfinite(fps) || fps < 1 || fps > 1000) {
+        setStatus(QStringLiteral("The frame rate has to be between 1 and 1000 fps."), true);
+        return;
+    }
+    if (m_session.setSequence(m_session.project().width, m_session.project().height, fps))
+        refresh();
+}
+
+void ProjectController::setSequenceCamera(const QString &field, const QVariant &value)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_session.setCamera({}, field, value))
+        refresh();
+}
+
+void ProjectController::setSequenceLight(const QString &field, const QVariant &value)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (m_session.setLight({}, field, value))
+        refresh();
+}
+
 void ProjectController::undo()
 {
     m_drag.reset();
@@ -2996,6 +3162,14 @@ void ProjectController::setPref(const QString &key, const QVariant &value)
     } else if (key == QLatin1String("viewer.transparencyGrid")) {
         m_player.setTransparent(value.toBool());
         requestFrame();
+    } else if (key == QLatin1String("timeStyle")) {
+        // Every text that shows a time is drawn again.
+        ++m_prefsRevision;
+        emit prefsChanged();
+        emit playheadChanged();
+        emit selectedChanged();
+        emit compositionChanged();
+        return;
     }
     ++m_prefsRevision;
     emit prefsChanged();

@@ -63,6 +63,11 @@ class ProjectController : public QObject {
     Q_PROPERTY(double proxyProgress READ proxyProgress NOTIFY proxiesChanged)
     Q_PROPERTY(QStringList proxied READ proxied NOTIFY proxiesChanged)
     Q_PROPERTY(int prefsRevision READ prefsRevision NOTIFY prefsChanged)
+    // Settings > Show time as: "timecode" (00:00:05:15) or "simple" (0:05.50). Bindings that call timecode() read this too,
+    // so they are evaluated again when it changes.
+    Q_PROPERTY(QString timeStyle READ timeStyle NOTIFY prefsChanged)
+    // Clips that Copy / Cut left for Paste (shared by every open project, as on the Mac).
+    Q_PROPERTY(int clipboardCount READ clipboardCount NOTIFY clipboardChanged)
 
 public:
     explicit ProjectController(QObject *parent = nullptr);
@@ -148,7 +153,11 @@ public:
     Q_INVOKABLE bool hasRecovery() const;
     Q_INVOKABLE void recover();
     Q_INVOKABLE void discardRecovery();
-    Q_INVOKABLE QString timecode(double seconds) const;
+    Q_INVOKABLE QString timecode(double seconds) const; // in the style chosen in Settings > Show time as
+    Q_INVOKABLE QString rulerLabel(double seconds, double step) const; // `step`: seconds between ruler ticks
+    Q_INVOKABLE double parseTime(const QString &text) const; // seconds; -1 when the text is not a time
+    QString timeStyle() const;
+    int clipboardCount() const;
 
     // --- Media and clips ---
     Q_INVOKABLE void importUrls(const QList<QUrl> &urls);
@@ -182,6 +191,12 @@ public:
     Q_INVOKABLE void splitClipAt(const QString &clipId, double time); // the cut tool
     Q_INVOKABLE void deleteSelection(bool ripple);
     Q_INVOKABLE void duplicateSelection();
+    // Edit > Copy / Cut / Paste (Ctrl+C / X / V): the selected clips (and their linked partners) on unlocked
+    // tracks. Paste puts them at the playhead on their own tracks, keeping their offsets, over whatever is
+    // there, as one undo step, selects them and moves the playhead to their end.
+    Q_INVOKABLE void copySelection();
+    Q_INVOKABLE void cutSelection();
+    Q_INVOKABLE void pasteClips();
     Q_INVOKABLE void precomposeSelection();
 
     // Clip menu (Mac Clip menu), acting on the selection. Each is one undo step and reports in the status line.
@@ -338,6 +353,22 @@ public:
     Q_INVOKABLE void rippleTrim(bool toEnd);
     Q_INVOKABLE void addMarker();
     Q_INVOKABLE void removeMarker(const QString &markerId);
+    // The marker panel: name, colour (white yellow green blue purple red), jumping, and dragging a flag
+    // (beginMarkerDrag .. dragMarker .. endMarkerDrag is one undo step).
+    Q_INVOKABLE void renameMarker(const QString &markerId, const QString &name);
+    Q_INVOKABLE void setMarkerTint(const QString &markerId, const QString &tint);
+    Q_INVOKABLE void jumpToMarker(const QString &markerId);
+    Q_INVOKABLE void beginMarkerDrag();
+    Q_INVOKABLE void dragMarker(const QString &markerId, double time);
+    Q_INVOKABLE void endMarkerDrag();
+
+    // --- Sequence (Inspector with nothing picked): frame size and rate, the sequence's own 3D camera and light.
+    // Each is one undo step; the preview and the export follow. Dynamic range (HDR) is not offered: the
+    // renderer works in SDR only.
+    Q_INVOKABLE void setSequenceSize(int width, int height);
+    Q_INVOKABLE void setSequenceFps(double fps);
+    Q_INVOKABLE void setSequenceCamera(const QString &field, const QVariant &value);
+    Q_INVOKABLE void setSequenceLight(const QString &field, const QVariant &value);
 
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
@@ -384,6 +415,7 @@ signals:
     void shortfallChanged();
     void proxiesChanged();
     void prefsChanged();
+    void clipboardChanged();
     void penChanged();
     void maskToolChanged();
 

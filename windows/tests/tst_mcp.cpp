@@ -80,6 +80,95 @@ private slots:
         delete c;
     }
 
+    // Batch A at the controller: clipboard, "Show time as", marker panel and Sequence fields.
+    void batchAController()
+    {
+        QVERIFY(call("new_project", {{"width", 1280}, {"height", 720}, {"fps", 30}}).value("ok").toBool());
+        // Show time as
+        QCOMPARE(c->timeStyle(), QString("timecode"));
+        QCOMPARE(c->timecode(5.5), QString("00:00:05:15"));
+        c->setPref("timeStyle", "simple");
+        QCOMPARE(c->timeStyle(), QString("simple"));
+        QCOMPARE(c->timecode(5.5), QString("0:05.50"));
+        QCOMPARE(c->parseTime("0:05.50"), 5.5);
+        QCOMPARE(c->parseTime("hola"), -1.0);
+        QCOMPARE(c->rulerLabel(5, 1), QString("0:05"));
+        c->setPref("timeStyle", "timecode");
+        QCOMPARE(c->timecode(5.5), QString("00:00:05:15"));
+        QCOMPARE(c->parseTime("00:00:05:15"), 5.5);
+
+        // Clipboard: copy, paste at the playhead, one undo step
+        c->addSolid();
+        QCOMPARE(c->selection().size(), 1);
+        const QString original = c->selection().first();
+        QCOMPARE(c->clipboardCount(), 0);
+        c->copySelection();
+        QCOMPARE(c->clipboardCount(), 1);
+        // The playhead stops at the end of the timeline, so paste there.
+        const double end = c->composition().value("duration").toDouble();
+        QVERIFY(end > 0);
+        c->setPlayhead(end);
+        c->pasteClips();
+        QCOMPARE(c->selection().size(), 1);
+        QVERIFY(c->selection().first() != original);
+        QCOMPARE(c->selected().value("start").toString(), c->timecode(end));
+        const QString pasted = c->selection().first();
+        c->undo();
+        c->selectAll();
+        QVERIFY(!c->selection().contains(pasted)); // the paste went in one undo step
+        // Cut removes and the paste brings it back
+        c->select(original, false);
+        c->cutSelection();
+        c->selectAll();
+        QVERIFY(c->selection().isEmpty());
+        c->pasteClips(); // an empty timeline: the playhead is at 0
+        QCOMPARE(c->selection().size(), 1);
+        QCOMPARE(c->selected().value("start").toString(), c->timecode(0));
+
+        // Markers: rename, tint, jump
+        c->setPlayhead(4);
+        c->addMarker();
+        QCOMPARE(c->markers().size(), 1);
+        const QString mid = c->markers().first().toMap().value("id").toString();
+        c->renameMarker(mid, "Intro");
+        c->setMarkerTint(mid, "red");
+        QCOMPARE(c->markers().first().toMap().value("name").toString(), QString("Intro"));
+        QCOMPARE(c->markers().first().toMap().value("tint").toString(), QString("red"));
+        c->setPlayhead(0);
+        c->jumpToMarker(mid);
+        QCOMPARE(c->playhead(), 4.0);
+
+        // Sequence: size, rate, camera and light switches; all undoable
+        c->setSequenceSize(1920, 1080);
+        QCOMPARE(c->composition().value("width").toInt(), 1920);
+        QCOMPARE(c->composition().value("height").toInt(), 1080);
+        c->setSequenceFps(24);
+        QCOMPARE(c->composition().value("fps").toDouble(), 24.0);
+        // The preview is drawn again at the new shape.
+        c->setSequenceSize(1080, 1920);
+        QTRY_VERIFY(!c->frame().isNull() && c->frame().height() > c->frame().width());
+        c->setSequenceSize(1920, 1080);
+        QTRY_VERIFY(c->frame().width() > c->frame().height());
+        c->undo();
+        c->undo();
+        c->setSequenceSize(0, 0); // refused
+        QCOMPARE(c->composition().value("width").toInt(), 1920);
+        QVERIFY(!c->composition().value("cameraOn").toBool());
+        c->setSequenceCamera("enabled", true);
+        c->setSequenceLight("enabled", true);
+        QVERIFY(c->composition().value("cameraOn").toBool());
+        QVERIFY(c->composition().value("lightOn").toBool());
+        QVERIFY(!c->composition().value("hdr").toBool());
+        c->undo();
+        QVERIFY(!c->composition().value("lightOn").toBool());
+        c->undo();
+        QVERIFY(!c->composition().value("cameraOn").toBool());
+        c->undo();
+        QCOMPARE(c->composition().value("fps").toDouble(), 30.0);
+        c->undo();
+        QCOMPARE(c->composition().value("width").toInt(), 1280);
+    }
+
     void catalogueMatchesTheMac()
     {
         QFile file(QStringLiteral(":/mcp/tools.json"));

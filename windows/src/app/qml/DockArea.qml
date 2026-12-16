@@ -109,7 +109,7 @@ Rectangle {
                 heading: "COMPOSITION"
                 lines: [info.comp.name, "Frame: " + info.comp.width + " × " + info.comp.height,
                         "Frame rate: " + Number(info.comp.fps.toFixed(3)) + " fps",
-                        "Duration: " + info.controller.timecode(info.comp.duration)]
+                        "Duration: " + (info.controller.timeStyle, info.controller.timecode(info.comp.duration))]
             }
             Card {
                 heading: "SELECTED CLIP"

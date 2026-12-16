@@ -189,7 +189,7 @@ Dialog {
                     implicitWidth: 192
                     implicitHeight: 28
                     enabled: sheet.validRange
-                    model: ["Whole timeline", "In to out · " + sheet.controller.timecode(Math.max(0, sheet.compInfo.rangeEnd - sheet.compInfo.rangeStart))]
+                    model: ["Whole timeline", "In to out · " + (sheet.controller.timeStyle, sheet.controller.timecode(Math.max(0, sheet.compInfo.rangeEnd - sheet.compInfo.rangeStart)))]
                 }
             }
             Row {
@@ -322,7 +322,7 @@ Dialog {
                 font.pixelSize: 11
                 wrapMode: Text.WordWrap
                 text: (sheet.kind.video ? sheet.output.width + "×" + sheet.output.height + " · " + Number(sheet.compInfo.fps).toFixed(sheet.compInfo.fps % 1 ? 2 : 0) + " fps · " : "")
-                    + sheet.controller.timecode(sheet.seconds) + " · about " + sheet.megabytes(sheet.estimate)
+                    + (sheet.controller.timeStyle, sheet.controller.timecode(sheet.seconds)) + " · about " + sheet.megabytes(sheet.estimate)
             }
             Text {
                 visible: sheet.controller.warnings.length > 0

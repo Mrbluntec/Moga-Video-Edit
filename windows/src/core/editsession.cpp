@@ -2120,6 +2120,140 @@ QStringList EditSession::duplicate(const QStringList &clipIds)
     return done ? created : QStringList();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Clipboard (EditorModel+Clipboard.swift: copySelection / paste)
+
+ClipBoard EditSession::copyClips(const QStringList &clipIds) const
+{
+    const Project &p = m_document.project;
+    const QSet<QString> picked = editable(p, clipIds);
+    ClipBoard board;
+    double first = std::numeric_limits<double>::infinity();
+    for (const Clip &c : p.clips)
+        if (picked.contains(c.id))
+            first = std::min(first, c.start);
+    if (!std::isfinite(first))
+        return board;
+    QSet<QString> used;
+    for (const Clip &c : p.clips) {
+        if (!picked.contains(c.id))
+            continue;
+        Clip copy = c;
+        copy.start = c.start - first;
+        board.clips.append(copy);
+        board.trackIds.append(c.trackId);
+        board.trackIndex.append(int(trackIndex(tracksOf(p, trackKindOf(c)), c.trackId)));
+        if (c.assetId)
+            used.insert(*c.assetId);
+        const QString from = c.raw.value(QLatin1String("reversedFrom")).toObject().value(QLatin1String("assetID")).toString();
+        if (!from.isEmpty())
+            used.insert(from);
+    }
+    for (const MediaAsset &a : p.assets)
+        if (used.contains(a.id))
+            board.assets.append(a);
+    return board;
+}
+
+QStringList EditSession::pasteClips(const ClipBoard &board, double at)
+{
+    if (board.clips.isEmpty() || !validTime(at) || at < 0)
+        return {};
+    QStringList created;
+    const bool done = edit(QStringLiteral("Paste"), false, [&](Project &p) {
+        // The media the clips play: found here by id or by file, or added to Media (like importing, the
+        // library is not an undo step).
+        QHash<QString, QString> mapped;
+        for (const MediaAsset &a : board.assets) {
+            const MediaAsset *here = p.asset(a.id);
+            if (!here)
+                for (const MediaAsset &other : std::as_const(p.assets))
+                    if (other.path == a.path) {
+                        here = &other;
+                        break;
+                    }
+            if (here) {
+                mapped.insert(a.id, here->id);
+            } else {
+                p.assets.append(a);
+                mapped.insert(a.id, a.id);
+            }
+        }
+        QHash<QString, QString> newIds, links;
+        for (const Clip &c : board.clips)
+            newIds.insert(c.id, newId());
+        QSet<QString> added;
+        const QString active = p.activeCompId.value_or(QString());
+        for (qsizetype i = 0; i < board.clips.size(); ++i) {
+            Clip c = board.clips.at(i);
+            // A layer that plays another composition needs it to exist here, and never itself.
+            if (c.precompId && (*c.precompId == active || !p.composition(*c.precompId)))
+                continue;
+            if (c.assetId) {
+                const QString m = mapped.value(*c.assetId);
+                if (m.isEmpty() || !p.asset(m))
+                    continue;
+                c.assetId = m;
+            }
+            if (c.raw.value(QLatin1String("reversedFrom")).isObject()) {
+                QJsonObject r = c.raw.value(QLatin1String("reversedFrom")).toObject();
+                const QString m = mapped.value(r.value(QLatin1String("assetID")).toString());
+                if (!m.isEmpty()) {
+                    r.insert(QLatin1String("assetID"), m);
+                    c.raw.insert(QLatin1String("reversedFrom"), r);
+                }
+            }
+            // References between the pasted clips follow the copies; those to other clips stay.
+            const auto remap = [&](QJsonObject &o, const char *key) {
+                const QString old = o.value(QLatin1String(key)).toString();
+                if (newIds.contains(old))
+                    o.insert(QLatin1String(key), newIds.value(old));
+            };
+            c.id = newIds.value(c.id);
+            remap(c.raw, "matteClipID");
+            for (const char *layer : {"layer3D", "camera3D", "light3D"}) {
+                if (!c.raw.value(QLatin1String(layer)).isObject())
+                    continue;
+                QJsonObject o = c.raw.value(QLatin1String(layer)).toObject();
+                remap(o, "parentID");
+                c.raw.insert(QLatin1String(layer), o);
+            }
+            if (c.linkId) {
+                if (!links.contains(*c.linkId))
+                    links.insert(*c.linkId, newId());
+                c.linkId = links.value(*c.linkId);
+            }
+            c.start = std::max(0.0, c.start + at);
+            // Back on its own track; one that is gone or locked sends it to the first open track of its
+            // kind, then to a new one.
+            const QString kind = trackKindOf(c);
+            const QList<Track> &tracks = tracksOf(p, kind);
+            const auto open = [&](qsizetype index) { return index >= 0 && index < tracks.size() && !tracks.at(index).locked; };
+            // A track of this project is matched by id; one from another project by its place in the stack.
+            qsizetype index = trackIndex(tracks, board.trackIds.value(i));
+            if (index < 0)
+                index = board.trackIndex.value(i, -1);
+            if (!open(index)) {
+                index = -1;
+                for (qsizetype t = 0; t < tracks.size(); ++t)
+                    if (!tracks.at(t).locked) {
+                        index = t;
+                        break;
+                    }
+            }
+            c.trackId = open(index) ? tracks.at(index).id : addTrackTo(p, kind);
+            added.insert(c.id);
+            created.append(c.id);
+            p.clips.append(c);
+        }
+        if (added.isEmpty())
+            return false;
+        resolveOverlaps(p, added);
+        return true;
+    });
+    return done ? created : QStringList();
+}
+
 bool EditSession::setRamp(const QString &clipId, double inStart, double inEnd, double outStart,
                           double outEnd, double startSpeed, double midSpeed, double endSpeed)
 {
@@ -3312,6 +3446,66 @@ bool EditSession::markRange(RangeAction action, double time)
             break;
         }
         return true;
+    });
+}
+
+bool EditSession::renameMarker(const QString &markerId, const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 200)
+        return false;
+    return edit(QStringLiteral("Rename Marker"), false, [&](Project &p) {
+        if (!p.markers)
+            return false;
+        for (Marker &m : *p.markers)
+            if (m.id == markerId) {
+                if (m.name == trimmed)
+                    return false;
+                m.name = trimmed;
+                return true;
+            }
+        return false;
+    });
+}
+
+bool EditSession::setMarkerTint(const QString &markerId, const QString &tint)
+{
+    static const QStringList tints = QStringLiteral("white yellow green blue purple red").split(QLatin1Char(' '));
+    if (!tints.contains(tint))
+        return false;
+    return edit(QStringLiteral("Marker Color"), false, [&](Project &p) {
+        if (!p.markers)
+            return false;
+        for (Marker &m : *p.markers)
+            if (m.id == markerId) {
+                if (m.tint == tint)
+                    return false;
+                m.tint = tint;
+                return true;
+            }
+        return false;
+    });
+}
+
+bool EditSession::moveMarker(const QString &markerId, double time)
+{
+    if (!validTime(time))
+        return false;
+    return edit(QStringLiteral("Move Marker"), true, [&](Project &p) { // a drag: each call is the total movement
+        if (!p.markers)
+            return false;
+        const double t = std::max(0.0, snapFrame(p, time));
+        for (const Marker &other : std::as_const(*p.markers))
+            if (other.id != markerId && std::abs(other.time - t) < 0.5 / p.fps)
+                return false; // one marker per frame, as addMarker keeps it
+        for (Marker &m : *p.markers)
+            if (m.id == markerId) {
+                if (std::abs(m.time - t) < 1e-9)
+                    return false;
+                m.time = t;
+                return true;
+            }
+        return false;
     });
 }
 

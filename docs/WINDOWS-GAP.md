@@ -1,0 +1,417 @@
+# Mac -> Windows: inventario de funciones y huecos (2026-12-15)
+
+Auditoria de solo lectura. Metodo: lectura del codigo Mac (`MogaVideoEdit/UI|Model|Engine|MCP`) y del Windows (`windows/src/app/qml`, `app`, `core`, `media`, `mcp`);
+nada se ejecuto. No se confio en `WINDOWS-PARITY.md` / `WINDOWS-UI-PARITY.md`: cada fila se contrasto con el codigo (algunas filas de esos docs estan desfasadas:
+p. ej. ya existen Safe Margins, Align, Package, Export Lottie, ramp graph, mattes, particulas en el modelo). Rutas Windows bajo `windows/src/`.
+Estado: HAS = funciona en Windows; PARTIAL = existe pero falta algo (se dice que); MISSING = no existe en la UI/motor de Windows.
+Esfuerzo: S (horas), M (1-2 dias), L (varios dias o dependencia externa). Impacto: H/M/L para un editor de video.
+"MCP-only" = existe la herramienta MCP pero no hay UI. "no verificado" = no se pudo comprobar leyendo.
+
+## Resumen de conteo
+
+Filas inventariadas: 252 (areas 1-21). **HAS 125 | PARTIAL 32 | MISSING 93 | n/a o no verificado 2.**
+Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS, ~12 % PARTIAL, ~34 % MISSING (estimado, no recontado). Las MISSING de mas peso son captions/transcripcion, Magic, GPU, modelos 3D y copiar/pegar clips.
+
+## Top 25 huecos (MISSING/PARTIAL) por impacto en un editor de video
+
+1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
+2. **Transcripcion + captions** (generar, caption track, estilo, corregir palabras, quemar en el video): Windows solo exporta `.srt` si el proyecto ya trae captions. L, H.
+3. **Interaccion directa en el visor**: titulos arrastrables, gizmo X/Y/Z, handles de tracking, HUD de camara; hoy solo capas visuales/mascaras. M-L, H.
+4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi, sin RAM-preview/Disk cache). L, H.
+5. **Panel Effects**: arrastrar sobre clip/timeline, miniaturas, galeria, grupo Adjust, presets Stylize (Windows: solo doble clic). M, H.
+6. **Gestos del timeline**: marquee, asas de fundido, linea de ganancia (rubber band), arrastrar borde de transicion, hover-scrub de clip. M, H.
+7. **Audio metering y scrub**: medidores por pista y de salida, Audio Scrubbing, track level en cabecera. M, H.
+8. **Editor de Shape y de Particulas en el Inspector** (tipo, w/h, esquinas, puntos, rate/life/speed/gravity...): el modelo/render existe, la UI no. M, M-H.
+9. **Sticky Edges** (retime ripplea vecinos) y **Filmstrips** en clips. M, M-H.
+10. **Export**: codec menu (HEVC, AV1, DNxHR, ProRes XQ, CineForm, UT, QT-RLE), Shape/reframe 9:16-1:1-4:5, Background, HDR HLG, MP3, EXR, FCPXML (parte limitada por el FFmpeg LGPL). M-L, M-H.
+11. **Tracking UI**: seccion Track del Inspector, target en el visor, stabilize/apply (hoy solo MCP). M, M-H.
+12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
+13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
+14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion, primitivas, DoF, sombras, falloff UI, orbita/vistas Top-Front-Left del visor. L, H en 3D.
+15. **Color**: ruedas reales Shadows/Midtones/Highlights, histograma de Levels, AI Color Match, copy/paste/reset por seccion. M, M.
+16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
+17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
+18. **Zoom move y axis move** (graficas ZoomGraph/AxisGraph; el render y MCP existen). M, M.
+19. **Atajos configurables** (Settings > Shortcuts, grabador de teclas, conflictos). M, M.
+20. ~~Ajuste "Show time as"~~ **HECHO (batch A)**: Settings, visor, regla, Inspector, Info, Export.
+21. **Reveal de propiedades en el timeline** (U/P/S/R/T, filas de propiedades bajo cada pista). M, M.
+22. **Motion Tools** (`motion_sequence/keys/anchor`) y **ancla 2D**. M, M.
+23. **Marcadores con panel**: **HECHO (batch A)** (renombrar, color, mover, lista, saltar, borrar); sin comentario, Mac tampoco lo tiene en el panel.
+24. **Actualizacion automatica** (Mac Updates/Sparkle; Windows solo instalador). M, M.
+25. **Upscaler, SourceColor (HDR/Log a Rec.709), FrameCache, ScrubStrips** (motor): sin equivalente. L, M.
+
+## Plan por lotes (cada uno cabe en una sesion de agente)
+
+| Lote | Contenido | Esfuerzo | Notas |
+|---|---|---|---|
+| A. Edicion basica rapida | Copy/Cut/Paste de clips (+ Edit menu y atajos), "Show time as", marcador con panel, botones Align/Safe 80% en Inspector, Sequence Frame/FPS editables, menu por seccion (copy/paste/reset), Stylize presets en ToolPanel, Open Pre-comp/Null en Inspector | M | Casi todo es C++ pequeno en `EditSession` + QML; abrir con tests `tst_edit` |
+| B. Gestos del timeline | marquee, asas de fundido, rubber band de ganancia, track level + meter de pista, arrastrar borde de transicion, Sticky Edges, filmstrips, prev/next keyframe en cabecera, reveal U/P/S/R/T | L | Todo en `TimelinePanel.qml` + `beginDrag/drag` del controlador |
+| C. Paneles del Inspector | editor Shape, editor Particulas, Zoom/Axis graphs, ruedas de color + histograma Levels, seccion Track, Voice Isolation (solo UI si el motor llega) | L | Los datos ya viajan por `selected()`; falta QML y setters |
+| D. Visor | Titulos arrastrables, gizmo X/Y/Z, target de tracking, medidor de salida, vistas 3D (Active Cam/Top/Front/Left/Right + orbita) | L | `ViewerLayerControls.qml`, `viewerxform.*` |
+| E. Effects panel pro | Drag&drop a clip/timeline, miniaturas generadas, vista galeria, grupo Adjust | M | `ToolPanel.qml` + `thumbnailprovider.h` |
+| F. Audio | medidores, Audio Scrubbing (mixer ya existe), true peak, Voice Isolation (necesita modelo, decidir libreria) | L | `media/mixer.cpp`, `loudness.cpp` |
+| G. Captions | Transcripcion (whisper.cpp u otro), caption track, estilos, quemado en render, corregir palabras | L | `media/captions.*` solo exporta SRT; ver `docs/WINDOWS-MAGIC.md` |
+| H. Medios y Magic | carpetas enlazadas, analisis (`analyze_media`), notas, `look_at_media`, `download_media`, AgentConnect + Magic Local | L | `mcptools.cpp` unsupported() |
+| I. Export | menu de codec, Shape/reframe, Background, HDR, FCPXML; MP3/HEVC/AV1/DNxHR/EXR dependen del build de FFmpeg | M-L | `ExportSheet.qml`, `exporter.*` |
+| J. GPU | QRhi/shaders para FX, transiciones, 3D; RAM preview | L | fase 4 pendiente |
+| K. 3D modelos | render de .obj/.glb/.usdz, extrusion, primitivas, DoF, sombras | L | `layer3d.h`, `renderer.cpp` |
+| L. Ajustes | Settings: Shortcuts configurables, Magic/AI apps, Updates | M | `SettingsDialog.qml` |
+
+## Inventario por area
+
+### 1. Inspector (secciones)
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Inspector | Sequence: Frame (preset menu + W x H) | HAS (batch A, `setSequence` deshacible) | `app/qml/InspectorPanel.qml:296-312` | M | M |
+| Inspector | Sequence: Frame rate (menu de fps) | HAS (batch A, mismas 11 tasas que Mac) | `InspectorPanel.qml:313-329` | S | M |
+| Inspector | Sequence: Dynamic range SDR (Rec.709) / HDR (HLG) | MISSING (render lo avisa como SDR; MCP `hdr` no aplicado) | `media/renderer.cpp` (unsupportedFeatures), `mcp/mcpedit.cpp:1442` | L | M |
+| Inspector | Sequence: Camera (On, X/Y/Depth, FOV, DoF focus/aperture) y Light (On, X/Y/Depth, intensidad, ambient, specular, shininess) como controles de secuencia | PARTIAL: interruptores On reales (batch A, deshacibles, el renderer los lee) + botones "Add Animatable ..."; X/Y/Depth/FOV/DoF/intensidad de secuencia sin UI | `InspectorPanel.qml:330-347` | S | L |
+| Inspector | Sequence: Motion blur master | HAS | `InspectorPanel.qml:348-381`, `setSequenceMotionBlur` | - | - |
+| Inspector | Cabecera de seccion con menu (copiar/pegar/reset/quitar seccion) y ojo on/off | PARTIAL: Enabled/Disabled + Reset por efecto; sin copy/paste de seccion | `InspectorPanel.qml:28-50` (EffectRow) | S | M |
+| Inspector | Texto: contenido, fuente (lista), Regular/Bold, tamano, color | HAS | `InspectorPanel.qml:417-500` (Font, Weight, Size, Color) | - | - |
+| Inspector | Texto: Outline (color/ancho), Shadow (opacidad/blur/distancia) | HAS | `InspectorPanel.qml:557-588` | - | - |
+| Inspector | Texto: Animate (6 presets, unidades, duracion/stagger/distancia) | HAS | `InspectorPanel.qml:506-556`, `media/textanimation.h` | - | - |
+| Inspector | Texto: posicion X/Y propia del titulo + selector de color libre | PARTIAL: color con 5 muestras fijas en solidos; titulo sin caja en visor | `InspectorPanel.qml:600-617`, `docs` visor | S | M |
+| Inspector | Solid: color con selector (Color Panel) | HAS | `InspectorPanel.qml:589-618` (`pickColor`) | - | - |
+| Inspector | Shape: tipo, ancho/alto, esquinas, puntos, radio interior | MISSING (se anade con presets; sin controles) | `InspectorPanel.qml` sin seccion Shape; `projectcontroller.h` `addShape/setShape` | M | M |
+| Inspector | Particles: Rate, Life, Speed, Direction, Spread, Gravity, Size/End size, Origin X/Y, Line width, Seed, color | MISSING (solo presets en ToolPanel/menu, `setParticles` sin UI) | `app/qml/ToolPanel.qml:22-45`, `projectcontroller.h` | M | M |
+| Inspector | Playback: Volume, Speed | HAS | `InspectorPanel.qml:620-632` | - | - |
+| Inspector | Speed ramp con grafico de 4 puntos | HAS | `InspectorPanel.qml:633-796` | - | - |
+| Inspector | Voice Isolation (Amount, voz/polish) | MISSING (renderer lo marca no soportado) | `media/renderer.cpp` (add "Voice isolation") | L | M |
+| Inspector | Transform: Scale, Position X/Y, Rotation, Opacity, Blend mode (17) | HAS | `InspectorPanel.qml:798-841`, `media/blend.h` | - | - |
+| Inspector | Transform: Anchor 2D | MISSING (`motion_anchor` unsupported) | `mcp/mcptools.cpp:34` | M | M |
+| Inspector | Transform: botones Frame / Safe 80% / alinear (6 iconos) | PARTIAL: Align/Distribute existen en menu Clip, no en Inspector | `app/qml/Main.qml` Clip > Align | S | L |
+| Inspector | Transform: Zoom move (graph In/Out/InOut) y X/Y axis move (graphs) | PARTIAL: render + MCP (`zoom`, `zoom_from`...), sin graficas ni controles | `media/timeline.cpp:127,256`, `mcp/mcpedit.cpp:914` | M | M |
+| Inspector | 3D Layer (Position Z, Rot X/Y, Anchor Z), enable | HAS | `InspectorPanel.qml:842-893` | - | - |
+| Inspector | Camera 3D (One/Two-Node, FOV, posicion, target, rotacion) | HAS | `InspectorPanel.qml:894-937` | - | - |
+| Inspector | Camera: Depth of Field (focus, aperture) y Point of Interest animable | PARTIAL: target X/Y/Z si; DoF sin UI ni render | `renderer.cpp` "3D depth of field" aviso | L | M |
+| Inspector | Light 3D (type, intensity, posicion) | PARTIAL: sin Ambient/Specular/Shininess/Falloff/Casts shadows en UI; sombras no se renderizan | `InspectorPanel.qml:938-975`, `renderer.cpp` "3D shadows" aviso | M | M |
+| Inspector | Matte (None / capa + modo alpha/luma/invertidos) | HAS | `InspectorPanel.qml:976-1017` | - | - |
+| Inspector | Parent (pick-whip como combo) | HAS (combo; sin pick-whip arrastrable) | `InspectorPanel.qml:1018-1050` | - | - |
+| Inspector | Motion blur por capa (Shutter angle/phase/samples) | HAS | `InspectorPanel.qml:1051-1111` | - | - |
+| Inspector | Vector Masks: formas, modo, feather, expansion, opacidad, invert | HAS | `InspectorPanel.qml:1112-1190` | - | - |
+| Inspector | Mask strokes (width, cap, trim, dash, taper, miter, wave) + color libre | HAS | `InspectorPanel.qml:1218-1312` | - | - |
+| Inspector | Mask rectangular legacy (x/y/w/h/rotacion/feather/corners/shadow) | HAS | `InspectorPanel.qml:1548-1590`, `core/adjustments.h` | - | - |
+| Inspector | Effects: stack con enable, reorder, remove, parametros animables | HAS | `InspectorPanel.qml:1343-1409` | - | - |
+| Inspector | Stylize: Vignette, Grain, Aberration, Pixelate, Glitch, Mirror | HAS | `InspectorPanel.qml:1410-1430` | - | - |
+| Inspector | Color: Exposure, Contrast, Saturate, Temp, Tint (animables) | HAS | `InspectorPanel.qml:1431-1468` | - | - |
+| Inspector | Color: 3 ruedas Shadows/Midtones/Highlights (rueda grafica + nivel) | PARTIAL: combo + sliders X/Y/Luminance, sin rueda | `InspectorPanel.qml:1469-1486` | M | M |
+| Inspector | Color: AI Color Match (a otro clip o imagen) | MISSING (MCP `color_match` unsupported) | `mcp/mcptools.cpp:31` | M | M |
+| Inspector | Color: Look (15) + Load .cube + Intensity | HAS | `InspectorPanel.qml:1435-1448`, `media/looks.cpp` | - | - |
+| Inspector | Hue/Saturation (7 rangos) | HAS | `InspectorPanel.qml:1489-1512` | - | - |
+| Inspector | Levels (black/mid/white) + histograma | PARTIAL: sliders sin histograma | `InspectorPanel.qml:1513-1530` | S | L |
+| Inspector | Green Screen (Chroma Key) | HAS | `InspectorPanel.qml:1531-1547` | - | - |
+| Inspector | Drop Shadow | HAS | `InspectorPanel.qml:1589-1618` | - | - |
+| Inspector | Transitions (42 kinds, longitud) + Fade in/out con curva | HAS | `InspectorPanel.qml:1619-1690` | - | - |
+| Inspector | Track (point/planar tracking: target, run, apply, stabilize, remove) | MISSING (solo MCP `set_track_target/track_point/analyze_camera/apply_camera_track`) | `mcp/mcpedit.cpp:724-760`, `core/editsession.h:255-269` | M | M |
+| Inspector | Keyframe: rombo set/remove, flechas prev/next, menu de curva (9 easings), borrar todas | HAS (menu Easing; bezier sin manijas, igual que Mac) | `InspectorPanel.qml:128-200`, `stepKey/setKeyEase` | - | - |
+| Inspector | Pre-composition: boton "Open Pre-comp" | PARTIAL: doble clic en el clip abre la comp; sin seccion | `TimelinePanel.qml:946` | S | L |
+| Inspector | Null Object: texto/explicacion + parent column | PARTIAL: se crea, parent por combo | `Main.qml` New 3D Null | S | L |
+| Inspector | Caption: palabras (editar/borrar) y Style (Size, Position) | MISSING | sin hits en qml | M | M |
+| Inspector | Info del clip / Sequence info (panel Info) | HAS | `DockArea.qml:80-110` | - | - |
+
+### 2. Effects (59 FX), Looks y Stylize
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Effects | 59 FX (47 `FXLibrary` + 12 Deathcore): mismos `kind` | HAS (CPU) | `core/fxcatalog.cpp:7-65`, `media/fx*.cpp` | - | - |
+| Effects | Aplicar FX por doble clic | HAS | `ToolPanel.qml` (`applyEffect`) | - | - |
+| Effects | Aplicar FX arrastrando desde el panel al clip/timeline | MISSING | `ToolPanel.qml` sin Drag; TimelinePanel DropArea solo `moga/asset` (:963) | M | H |
+| Effects | Miniaturas / vista galeria / grupo Adjust del panel | MISSING | `ToolPanel.qml` | M | M |
+| Effects | Grupos Blur&Sharpen, Light&Glow, Distort, Retro, Stylize, Color, Looks | HAS (lista por texto) | `ToolPanel.qml` | - | - |
+| Effects | Presets Stylize (Mirror, Vignette...) de un clic | PARTIAL: solo FX de categoria stylize; presets de `Stylize.presets` no | `ToolPanel.qml` | S | L |
+| Effects | Looks integrados + Deathcore (15) | HAS | `media/looks.cpp` | - | - |
+| Effects | Blend modes (17) | HAS | `media/blend.h` | - | - |
+| Effects | FX en tiempo real (GPU) | MISSING (CPU; lento a 4K) | `media/renderer.cpp`, doc fase 4 | L | H |
+| Effects | Upscaler (MetalFX) al exportar mas grande que la fuente | MISSING | sin hits "upscal" | L | L |
+
+### 3. Transitions
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Transitions | 42 transiciones (`TransitionKind`) | HAS (UI lista 42, compositor las dibuja) | `InspectorPanel.qml:1624-1626`, `media/transitions.cpp` | - | - |
+| Transitions | Add Dissolve en playhead (Ctrl+D) | HAS | `Main.qml:660` | - | - |
+| Transitions | Transicion In/Out por clip + longitud | HAS | `InspectorPanel.qml:1619-1650`, `setTransitionKind/Duration` | - | - |
+| Transitions | Arrastrar el borde de la transicion en el timeline | MISSING | `TimelinePanel.qml` | M | M |
+| Transitions | Aplicar desde el panel por drag | MISSING | ver Effects | M | M |
+| Transitions | Menu contextual Transition In/Out (por clip) | PARTIAL: Add Dissolve / Remove Transition | `TimelinePanel.qml:960-1000` | S | L |
+
+### 4. Text / Shapes / Particles / Color panels
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Text | Add Text (Ctrl+T), Add Solid | HAS | `Main.qml` Clip menu | - | - |
+| Text | 6 animaciones de titulo | HAS | `ToolPanel.qml`, `core/editsession.cpp` | - | - |
+| Text | Titulo arrastrable en el visor (mueve text.x/y) | MISSING | `docs/WINDOWS-UI-PARITY.md` fila visor; `ViewerLayerControls.qml` sin titulos | M | H |
+| Text | Lista de fuentes con vista previa (FontPicker) | PARTIAL: combo sin preview | `InspectorPanel.qml:462-480` | S | L |
+| Shapes | 7 presets (Rect, Rounded, Ellipse, Triangle, Polygon, Star, Line) | HAS | `Main.qml` Add Shape, `renderer.cpp shapeImage` | - | - |
+| Shapes | Editar shape (controles) | MISSING | ver Inspector | M | M |
+| Particles | 6 presets de emisor | HAS | `media/particles.cpp`, `Main.qml` Add Particles | - | - |
+| Particles | Editar emisor (sliders del spec) | MISSING | ver Inspector | M | M |
+| Color panel | Busqueda de Color/Looks en el dock | HAS | `ToolPanel.qml:28` | - | - |
+
+### 5. Color / grade
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Color | Grade basico, Hue/Sat, Levels, Chroma | HAS | `core/adjustments.h`, `media/fxcolor.cpp`, `levels.*` | - | - |
+| Color | Ruedas de color graficas | PARTIAL | `InspectorPanel.qml:1469` | M | M |
+| Color | Copy/Paste Grade | HAS | `Main.qml:735-736` | - | - |
+| Color | AI Color Match | MISSING | `mcptools.cpp:31` | M | M |
+| Color | SourceColor: HDR/Log a Rec.709 (cubos de color por tipo de archivo) | MISSING | sin hits | L | M |
+| Color | Exposicion `2^EV` vs `2^(EV/2.2)` (paridad numerica) | PARTIAL: formula distinta, sin comparar | `docs/WINDOWS-PARITY.md` | S | M |
+| Color | Scopes (waveform/vector) | MISSING en ambas (no hay en Mac tampoco; solo histograma de Levels) | - | - | L |
+
+### 6. Keyframes / curves
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Keyframes | Rombos U/P/S/R/T por propiedad en Inspector | HAS | `InspectorPanel.qml:128-200`, `toggleKey` | - | - |
+| Keyframes | Keyframes de color, FX params, stylize, vmask | HAS | `renderer.cpp` (keys soportadas), `tst_fx` | - | - |
+| Keyframes | Flechas anterior/siguiente keyframe | HAS | `stepKey` | - | - |
+| Keyframes | 9 curvas (Linear, Ease, Hold, Back, Elastic, Bounce, Bezier) | HAS | `InspectorPanel.qml:17-18` | - | - |
+| Keyframes | Arrastrar keyframes en el timeline | HAS | `TimelinePanel.qml:850` (`moveClipKeys`) | - | - |
+| Keyframes | Reveal Keyframed / Position / Scale / Rotation / Opacity (U P S R T) con filas en el timeline | MISSING | `TimelinePanel.qml` sin filas de propiedades; MCP `reveal_properties` unsupported | M | M |
+| Keyframes | Prev/Next Keyframe en la cabecera de capa del timeline | MISSING | `TimelinePanel.qml` | S | L |
+| Keyframes | Graficas de velocidad/valor | MISSING en ambas (Mac solo ZoomGraph/AxisGraph/SpeedRamp) | - | - | L |
+
+### 7. Timeline editing
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Timeline | Mover/recortar clips, split, Cut tool, snap, Ctrl/Shift seleccionar | HAS | `TimelinePanel.qml:840-930` | - | - |
+| Timeline | Marquee (seleccion por caja) | MISSING | sin hits | S | M |
+| Timeline | Asas de fundido arrastrables en el clip | MISSING (fades en Inspector) | `InspectorPanel.qml:1653-1690` | M | M |
+| Timeline | Linea de ganancia (rubber band) en clips de audio | MISSING (volumen por Inspector) | - | M | M |
+| Timeline | Copiar / Cortar / Pegar clips (Ctrl+C/X/V) | HAS (batch A: pega en el playhead, offsets relativos, misma pista, un paso de deshacer, pistas bloqueadas respetadas) | `Main.qml:974-975` solo Shift+C/V; Edit menu sin Cut/Copy/Paste; sin invokable | M | H |
+| Timeline | Duplicate (Ctrl+Shift+D) | HAS | `duplicateSelection` | - | - |
+| Timeline | Delete / Ripple Delete / Ripple Trim Start-End / Close All Gaps | HAS | `Main.qml:741-745` | - | - |
+| Timeline | Borrar un hueco concreto (Delete Gap) | MISSING (solo Close All Gaps) | `projectcontroller.h` | S | L |
+| Timeline | Sticky Edges (el vecino sigue al retime) | MISSING (retirado) | `TimelinePanel.qml:17-20` | M | M |
+| Timeline | Filmstrips (miniaturas en el clip) | MISSING (solo waveform de audio) | `TimelinePanel.qml:17,739` | M | M |
+| Timeline | Waveform en clips de audio | HAS | `TimelinePanel.qml:739`, `WaveformProvider` | - | - |
+| Timeline | Skimming (K) y Snapping (N) | HAS | `Main.qml` View | - | - |
+| Timeline | Zoom in/out/fit (x1.4) | HAS | `Main.qml` View | - | - |
+| Timeline | In/Out, Clear In/Out, marcadores (Add/Clear All) | HAS | `Main.qml` Mark | - | - |
+| Timeline | Marcador: panel (renombrar, mover por drag) | HAS (batch A: panel con nombre, 6 colores, lista, saltar, borrar; arrastrar la bandera mueve; Mark > Markers...) | `TimelinePanel.qml:485-507`, sin `renameMarker` | S | M |
+| Timeline | Tracks: add/delete V/A, rename, mute/solo/lock/hide (iconos ojo/candado y filas "+ Video"/"+ Audio" como Mac, batch A) | HAS | `TimelinePanel.qml` menus | - | - |
+| Timeline | Track: blend mode (columna MODE), parent (PARENT), switches 3D/MB/SW | HAS | `TimelinePanel.qml` cabeceras | - | - |
+| Timeline | Track: nivel (volumen de pista) con deslizador | MISSING | sin `trackLevel` | S | M |
+| Timeline | Duck Under otra pista | HAS | `TimelinePanel.qml` ("Duck Under","Down") | - | - |
+| Timeline | Captions track (seleccion, borrar, estilo, ocultar) | MISSING | sin hits | L | H |
+| Timeline | Composition tabs: +, Back to Main, badge WxH fps; rename/delete | HAS | `TimelinePanel.qml:77-207` | - | - |
+| Timeline | Pre-compose / New Composition / abrir precomp | HAS | `Main.qml`, `projectcontroller.h` | - | - |
+| Timeline | Freeze Frame, Reverse, Detach Audio, Even Out Levels | HAS | `Main.qml` Clip | - | - |
+| Timeline | Copy/Paste Properties; Match Sequence to Clip; Reveal in Media | HAS | `Main.qml:733-740` | - | - |
+| Timeline | Chips Cam/Light/Null, Pen, Select/Cut, T Text, Solid | HAS | `TimelinePanel.qml` toolbar | - | - |
+| Timeline | Soltar efecto arrastrado desde el panel | MISSING | ver Effects | M | H |
+| Timeline | Soltar medios con vista previa de borde (drop outline) | PARTIAL: DropArea `moga/asset` | `TimelinePanel.qml:963` | S | L |
+| Timeline | Previsualizar el fotograma al arrastrar un borde | no verificado | - | S | L |
+| Timeline | Undo/Redo con nombre ("Undo Split") | PARTIAL: Undo/Redo sin nombre | `Main.qml:646-647` | S | L |
+
+### 8. Viewer tools
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Viewer | Transport (play, frame, edit, loop, fullscreen), timecode | HAS | `CompositionPanel.qml` | - | - |
+| Viewer | Zoom Fit/25/50/100/200 | HAS | `CompositionPanel.qml:461-466` | - | - |
+| Viewer | Tablero de transparencia | HAS | `CompositionPanel.qml:17,412` | - | - |
+| Viewer | Safe margins (Action/Title, Social, tercios, mira) | HAS | `SafeMarginsOverlay.qml` | - | - |
+| Viewer | Resolucion de preview (calidad) | HAS | `CompositionPanel.qml`, Settings | - | - |
+| Viewer | Caja del clip (mover/escalar/girar) | HAS (ampliacion Windows) | `ViewerLayerControls.qml` | - | - |
+| Viewer | Gizmo de ejes X/Y/Z para 3D | MISSING | sin hits | M | M |
+| Viewer | Arrastrar titulos (text.x/y) | MISSING | ver Text | M | H |
+| Viewer | Pen tool (Bezier) con tangentes | HAS | `PenOverlay.qml`, `core/pentool.*` | - | - |
+| Viewer | Mascaras rect/elipse con handles | HAS (ampliacion Windows) | `MaskBoxOverlay.qml` | - | - |
+| Viewer | Target de tracking / handles de planar | MISSING | sin hits en qml | M | M |
+| Viewer | 3D viewport: Active Cam, Orbit, Top/Front/Left/Right, Reset Orbit | MISSING | sin hits "orbit" | L | M |
+| Viewer | HUD de camara 3D | MISSING | - | S | L |
+| Viewer | Medidor de nivel de salida (L/R) | MISSING | sin hits "meter" | M | M |
+| Viewer | Menu "+" de camara/luz 3D con presets de lente | PARTIAL: menu Clip con presets; no en el visor | `Main.qml` New 3D Camera | S | L |
+| Viewer | Aviso de funciones no soportadas | HAS (extra de Windows) | `CompositionPanel.qml` ("This project uses features...") | - | - |
+| Viewer | Source Monitor (Mark In/Out, insertar rango) | HAS | `SourceMonitor.qml`, `insertAssetRange` | - | - |
+| Viewer | Dual monitor (Program + Source) | HAS | `DockArea.qml` "Dual" | - | - |
+| Viewer | Fullscreen viewer (F) | HAS | `Main.qml` | - | - |
+| Viewer | RAM preview / Disk cache de fotogramas compuestos | MISSING | sin hits | L | M |
+
+### 9. Audio
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Audio | Mezcla, volumen (dB), fades con curva, ducking | HAS | `media/mixer.cpp`, `tst_duck.cpp` | - | - |
+| Audio | Pitch por velocidad (granular, ~1.5 st de desvio) | PARTIAL | `media/pitchshift.h`, doc reservas | M | L |
+| Audio | Even Out Levels | HAS (medicion 50 ms) | `evenOutLevels` | - | - |
+| Audio | Loudness BS.1770 al exportar (-14/-16/-23) | HAS (pico de muestra, no true-peak) | `media/loudness.cpp` | S | L |
+| Audio | True peak limiter | MISSING | sin `limiter` | S | L |
+| Audio | Medidores de pista y salida (Meters.swift) | MISSING | - | M | H |
+| Audio | Audio Scrubbing (sonar al arrastrar el playhead) | MISSING (retirado) | `TimelinePanel.qml:17-20`, mixer existe | M | M |
+| Audio | Voice Isolation / AudioEnhancer (3 stems) | MISSING | `renderer.cpp` aviso | L | M |
+| Audio | Waveform del clip | HAS | `thumbnail`/`WaveformProvider` | - | - |
+| Audio | Detach Audio | HAS | `detachAudio` | - | - |
+| Audio | Export solo audio WAV / M4A / FLAC | HAS | `ExportSheet.qml:41-43` | - | - |
+| Audio | Export MP3 | MISSING (FFmpeg LGPL) | `mcpedit.cpp:1617` | M | L |
+
+### 10. Export formats / sheet
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Export | MP4 H.264 | HAS | `ExportSheet.qml:28` | - | - |
+| Export | MOV ProRes 422 HQ / 4444 alfa | HAS | `ExportSheet.qml:29-30` | - | - |
+| Export | MOV ProRes 422 / LT / Proxy / 4444 XQ | MISSING | no listados | M | M |
+| Export | HEVC, HEVC alpha, AV1 (en MP4/MOV/MKV/WebM) | MISSING (FFmpeg LGPL) | `mcpedit.cpp:1626` | L | M |
+| Export | DNxHR (HQX/HQ/SQ), CineForm, Ut Video, QT Animation | MISSING | no listados | M | M |
+| Export | MKV H.264 / FFV1 (+ alfa) | HAS | `ExportSheet.qml:31-33` | - | - |
+| Export | WebM VP9 (+ alfa) | HAS | `ExportSheet.qml:34-35` | - | - |
+| Export | GIF / APNG / PNG sequence (+ alfa) | HAS | `ExportSheet.qml:36-39` | - | - |
+| Export | OpenEXR sequence | MISSING (FFmpeg LGPL) | - | M | L |
+| Export | FCPXML (Final Cut/Resolve) | MISSING (toggle de Settings + exportador) | `mcp/mcpread.cpp` solo mencion | M | M |
+| Export | Resolucion 4K/1440/1080/720, rango In-Out, calidad High/Web, audio on/off, loudness | HAS | `ExportSheet.qml:49-60` | - | - |
+| Export | Shape: Sequence / Vertical 9:16 / Square / Portrait 4:5 (recorte + reframe) | MISSING | `mcpedit.cpp:1642` | M | H |
+| Export | Background: Transparent/Opaque como fila propia | PARTIAL: alfa por formato elegido | `ExportSheet.qml` | S | L |
+| Export | HDR HLG (HEVC) | MISSING | `mcpedit.cpp:1442` | L | L |
+| Export | Captions SRT sidecar | HAS (ampliacion; requiere captions existentes) | `media/captions.*` | - | - |
+| Export | Captions quemadas (CaptionRenderer) | MISSING | `renderer.cpp` aviso "Captions" | L | H |
+| Export | Preview en la hoja + resumen de tamano | HAS | `ExportSheet.qml` | - | - |
+| Export | Progreso, cancelar, abrir al terminar | HAS | `cancelExport`, `ExportProgress` equivalente | - | - |
+| Export | Export Lottie | HAS (alcance acotado) | `media/lottieexport.cpp` | - | - |
+| Export | Package Project | HAS | `core/packager.cpp` | - | - |
+
+### 11. Media / library
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Media | Importar archivos / drag-drop, miniaturas/lista, orden, busqueda | HAS | `ProjectPanel.qml:17-50` | - | - |
+| Media | Hover-scrub de miniaturas (ScrubStrips) | HAS (pref) | `thumbnailprovider.h`, Settings | - | - |
+| Media | Open in Source Monitor, Add to Timeline, Locate, Reload, Show in Explorer | HAS | `ProjectPanel.qml` | - | - |
+| Media | Make Proxies / usar proxies | HAS | `media/proxy.cpp`, `makeProxies` | - | - |
+| Media | Match Sequence to Clip | HAS | `matchSequenceTo` | - | - |
+| Media | Carpetas enlazadas (link/sync/relink/reload/remove folder, arbol) | MISSING | `mcpedit.cpp:228,241,785` | M | M |
+| Media | Analisis (beats, mejores momentos, caras), SceneTags, busqueda | MISSING | `mcptools.cpp:20-25` | L | M |
+| Media | Notas por medio | MISSING | `mcptools.cpp:23` | S | L |
+| Media | Frame grid (`look_at_media`/ContactSheet) | MISSING | `mcptools.cpp:22` | S | L |
+| Media | Descarga de medios (`download_media`) | MISSING | `mcptools.cpp:19` | M | L |
+| Media | Medios prometidos (Photos, Mail) -> copia en "From Photos" | n/a Windows | - | - | - |
+| Media | 3D models (.obj .glb .gltf .usdz .dae .stl): importar | PARTIAL: aceptados como asset, no se dibujan | `core/editsession.cpp:1587,1674`, `renderer.cpp:1238` | L | M |
+| Media | Extrusion 3D de shapes/logos (Silhouette) | MISSING | sin hits | L | M |
+| Media | Primitivas 3D (`add_primitive`) | MISSING | `mcptools.cpp:28` | L | L |
+| Media | Reconectar medios faltantes (relink) | HAS | `relinkAsset` | - | - |
+
+### 12. Captions / transcribe
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Captions | Transcribe (Speech) tras importar, cache en disco | MISSING | `mcptools.cpp:21` | L | H |
+| Captions | Add Captions / caption track / editar palabras / estilo | MISSING | sin hits | L | H |
+| Captions | Karaoke (palabra activa resaltada) en render | MISSING | `renderer.cpp` aviso | L | M |
+| Captions | Speech language (Settings) | MISSING (retirado) | `SettingsDialog.qml` | S | M |
+| Captions | Export SRT | HAS | `exportCaptions` | - | - |
+| Captions | Buscar por lo dicho (`search_media`) | MISSING | `mcptools.cpp:24` | L | M |
+
+### 13. Tracking
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Tracking | Point tracking (target + run + apply a otros clips + stabilize) | PARTIAL: motor + MCP; sin UI; renderer avisa "Motion tracking" si hay datos | `media/tracking/point_tracker.*`, `mcpedit.cpp:724-760` | M | M |
+| Tracking | Planar tracking + corner pin | PARTIAL: igual (sin deteccion de cortes) | `planar_tracker.*` | M | M |
+| Tracking | Camera analysis (`analyze_camera`, apply/remove camera track) | PARTIAL: MCP only | `mcpedit.cpp:747-760` | M | M |
+
+### 14. 3D
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| 3D | Capas 3D (Z, rot X/Y/Z), camara One/Two-Node, luces point/spot/dir/ambient | HAS (CPU, homografia) | `media/layer3d.h`, `InspectorPanel.qml:842-975` | - | - |
+| 3D | Camara/luz como capas animables, Null 3D | HAS | `Main.qml` | - | - |
+| 3D | Parent de camara/luz en cadena | MISSING | doc reserva 20 | M | L |
+| 3D | Recorte en el plano de camara | MISSING (omite la capa) | doc reserva 19 | M | L |
+| 3D | Sombras, DoF, bloom/AO, PBR | MISSING | `renderer.cpp` avisos | L | M |
+| 3D | Modelos 3D (Metal/SceneKit/ModelIO) | MISSING | ver Media | L | H |
+| 3D | Vista 3D del visor (orbit/Top/Front/Left/Right) | MISSING | ver Viewer | L | M |
+
+### 15. Masks
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Masks | Mascara vectorial Bezier + Pen | HAS | `core/penpath.*`, `vectormask.cpp` | - | - |
+| Masks | Modos (add/subtract/intersect...), feather, expansion, opacity, invert | HAS | `InspectorPanel.qml:1157-1187` | - | - |
+| Masks | Stroke (cap, trim, dash, taper, wave, miter) | HAS | `InspectorPanel.qml:1278-1312` | - | - |
+| Masks | Track mattes (alpha/luma +invert) | HAS | `InspectorPanel.qml:976-1017` | - | - |
+| Masks | Mover mascara entera arrastrando (Pen apagado) | MISSING | doc Pen "limitaciones" | S | L |
+| Masks | Handles para estrella/poligono | MISSING | doc maskbox | S | L |
+
+### 16. Magic / AI
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Magic | Boton Magic + popover (Claude / ChatGPT / Antigravity / Local) | MISSING | sin hits "magic" en qml | L | H |
+| Magic | Magic Local (AutoPlanner, LocalBrain, LocalImprover...) | MISSING | `mcptools.cpp:26-27` | L | M |
+| Magic | Borrador MCP (`MCPDraft`), un solo undo por run | MISSING | sin hits | L | M |
+| Magic | Menciones @playhead, @selected, @in-out, @clip, @marker, @folder | MISSING | sin hits | M | M |
+| Magic | Magic Show (cursores), Thinking, Presence, History | MISSING | sin hits | M | L |
+| Magic | `auto_edit`, `analyze_media`, `color_match` | MISSING (calculo local, no IA: se podria portar) | `mcptools.cpp:20,26,31` | L | M |
+
+### 17. Settings
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Settings | Theme (6 aspectos) | HAS | `SettingsDialog.qml:165`, `Theme.qml` | - | - |
+| Settings | Media layout Thumbnails/List | HAS | `SettingsDialog.qml:199-210` | - | - |
+| Settings | Show time as (timecode / 0:05.50) | HAS (batch A, `timeformat.cpp`, pref `timeStyle`) | `SettingsDialog.qml` | S | M |
+| Settings | Auto-save toggle | PARTIAL: intervalo fijo 15 s, texto distinto | `SettingsDialog.qml:176` | S | L |
+| Settings | Speech language | MISSING | ver Captions | S | M |
+| Settings | FCPXML toggle | MISSING | - | S | L |
+| Settings | Pestana Shortcuts (rebind, conflictos, restaurar) | MISSING | `ShortcutsDialog.qml` es solo lista | M | M |
+| Settings | Pestana Magic (Enable Magic, Show at work, AI apps con Connect) | MISSING | sin hits | M | M |
+| Settings | Pestana Updates (check automatico) | MISSING | sin hits | M | M |
+| Settings | Snap, Skimmer, calidad preview, proxies | HAS (extra Windows) | `SettingsDialog.qml:184-229` | - | - |
+
+### 18. Menus
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Menus | File: New, Open, Open Recent (+Clear), Save, Save As, Package, Import, Export, Export Lottie, Close | HAS | `Main.qml:500-530` | - | - |
+| Menus | Project Home (Ctrl+Shift+H) | HAS | `Main.qml` Window > Home | - | - |
+| Menus | Edit: Undo (con nombre), Redo | PARTIAL: sin nombre | `Main.qml:646` | S | L |
+| Menus | Edit: Cut / Copy / Paste (clips), Duplicate, Delete | HAS (batch A) | ver Timeline | M | H |
+| Menus | Clip (todo el menu: split ... Add Track) | HAS | `Main.qml:650-780` | - | - |
+| Menus | Mark (In, Out, Clear, Marker) | HAS | `Main.qml:779-781` | - | - |
+| Menus | View: Zoom, Snapping, Skimming, Loop, Full Screen | HAS | `Main.qml` | - | - |
+| Menus | View: Sticky Edges, Audio Scrubbing, Filmstrips | MISSING | ver Timeline | M | M |
+| Menus | Window: Media/Effects/Text&Shapes/Color/Inspector, Previous/Next Tab, 5 workspaces | HAS | `Main.qml` | - | - |
+| Menus | Help: Shortcuts, About, Licenses | HAS | `Main.qml:820` | - | - |
+| Menus | Import Lottie | HAS (extra Windows) | `Main.qml` | - | - |
+| Menus | Pestanas: Close Other Tabs, nueva pestana, reorden | HAS (reorden no verificado) | `ProjectTabs.qml`, `closeOtherTabs` | - | - |
+
+### 19. Shortcuts
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Shortcuts | New/Open/Save/SaveAs/Import/Export/Close/Undo/Redo | HAS (Ctrl en vez de Cmd) | `Main.qml:960-980` | - | - |
+| Shortcuts | Transport (Space, frame, edit, loop L, F), tools V/A/C, M, I/O, Shift+X | HAS | `Main.qml:990-1010` | - | - |
+| Shortcuts | Clip: split, dissolve, detach, duplicate, freeze, reverse, copy/paste props/grade, ripple, reveal | HAS | `Main.qml` | - | - |
+| Shortcuts | Sticky (Shift+R), Audio Scrubbing (Shift+S), Package (Ctrl+Shift+P) | MISSING | ver Settings/Timeline | S | L |
+| Shortcuts | U/P/S/R/T reveal de propiedades | MISSING | `docs/WINDOWS-UI-PARITY.md` | M | M |
+| Shortcuts | G (Pen), `'` (Safe margins), Ctrl+Shift+[ ] | HAS | `Main.qml` | - | - |
+| Shortcuts | Atajos reconfigurables + `list_shortcuts/set_shortcut` | MISSING | `mcptools.cpp:35-36` | M | M |
+| Shortcuts | Copy/Cut/Paste (Ctrl+C/X/V) de clips | HAS (batch A) | `Main.qml:974` | M | H |
+
+### 20. MCP
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
+| MCP | 104 tools listadas: 86 reales, 18 "not supported on Windows yet" | PARTIAL | `mcp/mcptools.cpp:18-37` | - | - |
+| MCP | Unsupported (18): download_media, analyze_media, get_transcript, look_at_media, note_media, search_media, set_captions, auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor, list_shortcuts, set_shortcut | MISSING | idem | M-L | M |
+| MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, formats/codecs, reframe, HDR | PARTIAL | `mcpedit.cpp:124,228,241,785,1296,1383,1442,1477,1617,1626,1642` | M | M |
+| MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
+| MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |
+
+### 21. Home / workspaces / shell
+
+| Area | Mac function | Windows | Evidence | Effort | Impact |
+|---|---|---|---|---|---|
+| Home | Presets de formato, W/H/FPS, recientes, drop de archivos, "Open in workspace", Return to Editor | HAS | `HomeScreen.qml` | - | - |
+| Workspaces | 5 presets (Editing, Motion/3D, Color, Audio, Premiere Dual) + docks arrastrables | HAS | `Workspace.qml`, `DockArea.qml` | - | - |
+| Shell | Auto-save + recuperacion multi-pestana | HAS | `projectcontroller.cpp` recover | - | - |
+| Shell | Actualizacion automatica | MISSING | ver Settings | M | M |
+| Shell | Abrir `.mogaproj/.room/.cutplay` de Mac | HAS | `Main.qml:187` | - | - |

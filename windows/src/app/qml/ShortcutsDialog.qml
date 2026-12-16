@@ -18,7 +18,7 @@ Dialog {
             ["Import Media…", "Ctrl+I"], ["Export…", "Ctrl+E"], ["Close Tab", "Ctrl+W"], ["Home", "Ctrl+Shift+H"],
             ["Settings…", "Ctrl+,"], ["Next / Previous Project", "Ctrl+Tab / Ctrl+Shift+Tab"],
             ["Show Previous / Next Tab", "Ctrl+Shift+[ / Ctrl+Shift+]"]] },
-        { name: "EDIT", rows: [["Undo", "Ctrl+Z"], ["Redo", "Ctrl+Shift+Z"], ["Select All", "Ctrl+A"], ["Split at Playhead", "Ctrl+K"],
+        { name: "EDIT", rows: [["Undo", "Ctrl+Z"], ["Redo", "Ctrl+Shift+Z"], ["Cut / Copy / Paste Clips", "Ctrl+X / Ctrl+C / Ctrl+V"], ["Select All", "Ctrl+A"], ["Split at Playhead", "Ctrl+K"],
             ["Add Dissolve", "Ctrl+D"], ["Duplicate", "Ctrl+Shift+D"], ["Pre-compose", "Ctrl+Alt+P"], ["Add Text", "Ctrl+T"],
             ["Delete", "Backspace"], ["Ripple Delete", "Shift+Backspace"], ["Ripple Trim Previous to Playhead", "Q"],
             ["Ripple Trim Next to Playhead", "W"]] },

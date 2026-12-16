@@ -181,6 +181,17 @@ Dialog {
             }
         }
         Row2 {
+            label: "Show time as"
+            MogaCombo {
+                objectName: "prefTimeStyle"
+                implicitWidth: 170
+                font.family: Theme.mono
+                model: ["00:00:05:15", "0:05.50"]
+                currentIndex: dialog.controller.timeStyle === "simple" ? 1 : 0
+                onActivated: index => dialog.controller.setPref("timeStyle", index === 1 ? "simple" : "timecode")
+            }
+        }
+        Row2 {
             label: "Snap clips to edges and the playhead"
             Toggle {
                 objectName: "prefSnapping"

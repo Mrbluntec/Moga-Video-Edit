@@ -63,17 +63,12 @@ PanelFrame {
         }
         controller.playhead = target
     }
+    // Typed times are read as the Mac does (Timecode.parse): "1:02:03" counts from the right, digits in pairs,
+    // and with Show time as "0:05.50" also minutes and seconds.
     function seekTimecode(typed) {
-        const parts = typed.trim().split(/[:;]/).map(Number)
-        if (typed.trim() === "" || parts.length > 4 || parts.some(v => !isFinite(v) || v < 0))
-            return
-        if (parts.length === 1) {
-            controller.playhead = parts[0] // seconds
-            return
-        }
-        while (parts.length < 4)
-            parts.unshift(0)
-        controller.playhead = parts[0] * 3600 + parts[1] * 60 + parts[2] + parts[3] / Math.round(comp.fps)
+        const seconds = controller.parseTime(typed)
+        if (seconds >= 0)
+            controller.playhead = seconds
     }
     function aspectLabel() {
         let a = comp.width, b = comp.height
@@ -293,7 +288,7 @@ PanelFrame {
                     }
                 }
                 Text {
-                    text: "/ " + panel.controller.timecode(panel.comp.duration)
+                    text: "/ " + (panel.controller.timeStyle, panel.controller.timecode(panel.comp.duration))
                           + (panel.controller.rate !== 0 && panel.controller.rate !== 1
                              ? "  " + panel.controller.rate + "×" : "")
                     color: Theme.faint

@@ -48,6 +48,16 @@ struct Rgba {
     double a = 1;
 };
 
+// What Copy leaves for Paste: clips with times measured from the earliest of them, where each came from
+// (its track id and its place in the stack, V1 / A1 is 0) and the media they play.
+struct ClipBoard {
+    QList<Clip> clips;
+    QStringList trackIds;
+    QList<int> trackIndex;
+    QList<MediaAsset> assets;
+    bool isEmpty() const { return clips.isEmpty(); }
+};
+
 class EditSession {
 public:
     EditSession(); // an empty, saved project
@@ -108,6 +118,14 @@ public:
     QStringList splitAt(double time, const QStringList &clipIds = {}); // empty = all under `time`
     bool deleteClips(const QStringList &clipIds, bool ripple = false);
     QStringList duplicate(const QStringList &clipIds);
+    // Copy / Cut / Paste (EditorModel+Clipboard.swift). copyClips takes the clips named plus their linked
+    // partners on unlocked tracks, with times measured from the earliest, and the media they play.
+    // pasteClips puts fresh copies at `at` (timeline seconds), keeping their relative offsets, each on its own
+    // track (a track of this project by id, one of another project by its place in the stack; a locked or
+    // missing one sends it to the first open track of its kind), over whatever is there. One undo step.
+    // Returns the new clip ids (empty: nothing pasted). A cut is copyClips followed by deleteClips.
+    ClipBoard copyClips(const QStringList &clipIds) const;
+    QStringList pasteClips(const ClipBoard &board, double at);
 
     // `atTime` (timeline seconds) places a keyframe when the property is animated; without it an
     // animation with several keys is left alone (returns false).
@@ -282,6 +300,11 @@ public:
     enum class RangeAction { SetIn, SetOut, Clear };
     bool markRange(RangeAction action, double time = 0);
     bool removeMarker(const QString &markerId);
+    // The marker panel (TimelineCanvas.swift MarkerPanel): name, colour (white yellow green blue purple red)
+    // and place. One undo step each; a call that changes nothing returns false.
+    bool renameMarker(const QString &markerId, const QString &name);
+    bool setMarkerTint(const QString &markerId, const QString &tint);
+    bool moveMarker(const QString &markerId, double time);
 
     // --- History --------------------------------------------------------------------------------
     static constexpr int kUndoLimit = 200;

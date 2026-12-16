@@ -646,7 +646,13 @@ ApplicationWindow {
             MogaMenuItem { text: "Undo"; keys: "Ctrl+Z"; enabled: window.controller.canUndo; onTriggered: window.controller.undo() }
             MogaMenuItem { text: "Redo"; keys: "Ctrl+Shift+Z"; enabled: window.controller.canRedo; onTriggered: window.controller.redo() }
             MogaSeparator {}
-            MogaMenuItem { text: "Select All"; keys: "Ctrl+A"; onTriggered: window.controller.selectAll() }
+            MogaMenuItem { objectName: "editCut"; text: "Cut"; keys: "Ctrl+X"; enabled: clipMenu.picked; onTriggered: window.controller.cutSelection() }
+            MogaMenuItem { objectName: "editCopy"; text: "Copy"; keys: "Ctrl+C"; enabled: clipMenu.picked; onTriggered: window.controller.copySelection() }
+            MogaMenuItem { objectName: "editPaste"; text: "Paste"; keys: "Ctrl+V"; enabled: window.controller.clipboardCount > 0; onTriggered: window.controller.pasteClips() }
+            MogaMenuItem { objectName: "editDuplicate"; text: "Duplicate"; keys: "Ctrl+Shift+D"; enabled: clipMenu.picked; onTriggered: window.controller.duplicateSelection() }
+            MogaMenuItem { objectName: "editDelete"; text: "Delete"; keys: "Backspace"; enabled: clipMenu.picked; onTriggered: window.controller.deleteSelection(false) }
+            MogaSeparator {}
+            MogaMenuItem { objectName: "editSelectAll"; text: "Select All"; keys: "Ctrl+A"; onTriggered: window.controller.selectAll() }
             MogaSeparator {}
             MogaMenuItem { text: "Settings…"; keys: "Ctrl+,"; onTriggered: settingsDialog.open() }
         }
@@ -777,6 +783,7 @@ ApplicationWindow {
             MogaMenuItem { text: "Clear Out"; keys: "Alt+O"; onTriggered: window.controller.clearRangePoint(false) }
             MogaMenuItem { text: "Clear In and Out"; keys: "Shift+X"; onTriggered: window.controller.clearRange() }
             MogaMenuItem { text: "Add Marker"; keys: "M"; onTriggered: window.controller.addMarker() }
+            MogaMenuItem { objectName: "markerListMenu"; text: "Markers…"; enabled: window.controller.markers.length > 0; onTriggered: timeline.openMarkerPanel("") }
             MogaMenuItem { text: "Clear All Markers"; enabled: window.controller.markers.length > 0; onTriggered: window.clearMarkers() }
         }
         MogaMenu {
@@ -971,8 +978,9 @@ ApplicationWindow {
                 case Qt.Key_W: window.guarded(() => window.controller.closeTab()); break
                 case Qt.Key_K: c.splitAtPlayhead(); break
                 case Qt.Key_L: if (shift) c.detachAudio(); else used = false; break
-                case Qt.Key_C: if (shift) c.copyProperties(true); else used = false; break
-                case Qt.Key_V: if (shift) c.pasteProperties(true); else used = false; break
+                case Qt.Key_C: if (shift) c.copyProperties(true); else c.copySelection(); break
+                case Qt.Key_V: if (shift) c.pasteProperties(true); else c.pasteClips(); break
+                case Qt.Key_X: if (shift) used = false; else c.cutSelection(); break
                 case Qt.Key_D: shift ? c.duplicateSelection() : window.addDissolve(); break
                 case Qt.Key_T: c.addTitle(); break
                 case Qt.Key_A: c.selectAll(); break
