@@ -241,7 +241,7 @@ void Server::handleOne(const QJsonObject &m, const std::function<void(const QJso
         const QString asked = m.value("params").toObject().value("protocolVersion").toString();
         result({{"protocolVersion", asked.isEmpty() ? QStringLiteral("2025-03-26") : asked},
                 {"capabilities", QJsonObject{{"tools", QJsonObject{{"listChanged", false}}}}},
-                {"serverInfo", QJsonObject{{"name", "mogavideoedit"}, {"version", "0.2.0"}}},
+                {"serverInfo", QJsonObject{{"name", "mogavideoedit"}, {"version", "1.0.0"}}},
                 {"instructions",
                  QStringLiteral("Moga Video Edit for Windows. The same tools as the Mac app; the ones this port cannot do yet "
                                 "answer \"not supported on Windows yet\". Times are seconds; tracks are V1, V2… and A1, A2….")}});

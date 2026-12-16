@@ -1,5 +1,5 @@
 param(
-    [string]$Setup = "E:\antigravity\Moga Video Edit\windows\dist\installer\MogaVideoEdit-0.2.0-Setup.exe",
+    [string]$Setup = "E:\antigravity\Moga Video Edit\windows\dist\installer\MogaVideoEdit-1.0.0-Setup.exe",
     [string]$Dir = "C:\Users\migue\moga-install-test",
     [string]$Log = "C:\Users\migue\moga-install-test.log"
 )
