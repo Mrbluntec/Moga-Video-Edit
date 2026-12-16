@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Moga Video Edit — Editor 4K Nativo, Motor 3D AE y 104 Herramientas MCP</title>
+  <meta name="description" content="Moga Video Edit: editor no lineal 4K en tiempo real de 7.5 MB para Apple Silicon y Windows, motor 3D unificado estilo After Effects, 59 efectos GPU, AI Color Match offline y 104 herramientas MCP." />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+
+  <!-- Interface icons: Solar via Iconify -->
+  <script defer src="https://code.iconify.design/iconify-icon/2.1.0/iconify-icon.min.js"></script>
+  <!-- Motion stack: GSAP + ScrollTrigger + Lenis (sole smooth-scroll engine) + Three.js r149 -->
+  <script defer src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/ScrollTrigger.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/lenis@1.1.18/dist/lenis.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip-link">Saltar al contenido principal</a>
+
+  <!-- Global Cinema Scroll Progress Bar & Floating Timecode -->
+  <div class="scroll-progress-wrap" aria-hidden="true">
+    <div class="scroll-progress-bar" id="scroll-progress-bar"></div>
+  </div>
+  <div class="floating-tc" aria-hidden="true">
+    <span class="rec-dot"></span>
+    <span>TIMELINE</span>
+    <strong id="global-tc">00:00:00:00</strong>
+  </div>
+  <!-- Custom Cinema Cursor (desktop fine-pointer only, bypassed on reduced motion) -->
+  <div class="cinema-cursor" id="cinema-cursor" aria-hidden="true"><span></span></div>
+
+  <!-- ==================== HEADER ==================== -->
+  <header class="site-header" id="site-header">
+    <div class="container nav-inner">
+      <a href="#hero" class="brand" aria-label="Moga Video Edit — Inicio">
+        <img src="assets/icon.png" alt="Icono de Moga Video Edit" class="brand-icon" width="34" height="34" />
+        <span class="brand-title">MOGA <span>VIDEO EDIT</span></span>
+      </a>
+      <nav aria-label="Navegación principal">
+        <ul class="nav-links">
+          <li><a href="#timeline">Timeline AE</a></li>
+          <li><a href="#motor-3d">Motor 3D</a></li>
+          <li><a href="#efectos">59 GPU FX</a></li>
+          <li><a href="#magic-mcp">Magic &amp; MCP</a></li>
+          <li><a href="#export">Export &amp; Alfa</a></li>
+          <li><a href="#campana">Key Art</a></li>
+        </ul>
+      </nav>
+      <div class="nav-actions">
+        <a href="../../docs/Moga-Video-Edit-Manual-Completo.pdf" class="btn btn-ghost btn-sm" data-magnetic data-cursor-label="PDF" download>
+          <iconify-icon icon="solar:document-text-bold-duotone" aria-hidden="true"></iconify-icon>
+          Manual PDF
+        </a>
+        <a href="https://github.com/Mrbluntec/Moga-Video-Edit" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" data-magnetic data-cursor-label="GITHUB">
+          <iconify-icon icon="solar:download-minimalistic-bold-duotone" aria-hidden="true"></iconify-icon>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ==================== HERO ==================== -->
+    <section class="hero" id="hero" aria-labelledby="hero-heading">
+      <canvas id="hero-webgl" aria-hidden="true"></canvas>
+      <div class="hero-grid-overlay" aria-hidden="true"></div>
+
+      <div class="container hero-content">
+        <div class="hero-top">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            APPLE SILICON · METAL + SCENEKIT · OPEN SOURCE MIT
+          </div>
+
+          <h1 id="hero-heading" class="hero-title" data-split aria-label="7.5 MB. 4K en tiempo real. 3D estilo After Effects.">
+            7.5 MB.<br />4K en tiempo real.<br /><span class="accent">3D estilo After Effects.</span>
+          </h1>
+
+          <p class="hero-sub">
+            El editor no lineal nativo de MogaGod Agency: composición 3D unificada con Z-Buffer de 32 bits,
+            59 efectos GPU, AI Color Match 100% local y 104 herramientas MCP para dirigir tu timeline con agentes IA.
+          </p>
+
+          <div class="hero-ctas">
+            <a href="https://github.com/Mrbluntec/Moga-Video-Edit" target="_blank" rel="noopener noreferrer" class="btn btn-primary" data-magnetic data-cursor-label="DESCARGAR">
+              <iconify-icon icon="solar:play-circle-bold-duotone" aria-hidden="true"></iconify-icon>
+              Descargar en GitHub (macOS / Windows)
+            </a>
+            <a href="../../docs/Moga-Video-Edit-Manual-Completo.pdf" class="btn btn-ghost" data-magnetic data-cursor-label="MANUAL PDF" download>
+              <iconify-icon icon="solar:book-2-bold-duotone" aria-hidden="true"></iconify-icon>
+              Descargar Manual Completo (PDF)
+            </a>
+          </div>
+
+          <div class="hero-metrics" role="list" aria-label="Especificaciones verificadas">
+            <div class="metric-chip spotlight-card" role="listitem">
+              <strong><em class="count-val" data-count="7.5" data-decimals="1">7.5</em> <span>MB</span></strong>
+              <small>App nativa Apple Silicon</small>
+            </div>
+            <div class="metric-chip spotlight-card" role="listitem">
+              <strong><em class="count-val" data-count="59">59</em> <span>FX</span></strong>
+              <small>GPU + 42 Transiciones</small>
+            </div>
+            <div class="metric-chip spotlight-card" role="listitem">
+              <strong><em class="count-val" data-count="104">104</em> <span>MCP</span></strong>
+              <small>Agentes en :47920</small>
+            </div>
+            <div class="metric-chip spotlight-card" role="listitem">
+              <strong><em class="count-val" data-count="13">13</em> <span>FMT</span></strong>
+              <small>Alfa real + BS.1770</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-stage-wrap">
+          <div class="hero-stage" id="hero-stage" data-cursor-label="4K METAL">
+            <div class="hero-stage-inner">
+              <div class="hero-scan-beam" aria-hidden="true"></div>
+              <div class="hero-stage-hud">
+                <iconify-icon icon="solar:videocamera-record-bold-duotone" aria-hidden="true"></iconify-icon>
+                <span id="hero-timecode">00:00:02:00 · 4K 60fps · METAL</span>
+              </div>
+              <img
+                src="assets/screenshot.png"
+                alt="Interfaz real de Moga Video Edit mostrando el visor principal, biblioteca de medios, Inspector y línea de tiempo multipista"
+                width="2000"
+                height="1196"
+                fetchpriority="high"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SEAMLESS KINETIC MARQUEE ==================== -->
+    <div class="marquee-band" aria-hidden="true">
+      <div class="marquee-track">
+        <span class="marquee-item"><b>7.5 MB</b> NATIVO APPLE SILICON <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>4K 60FPS</b> TIEMPO REAL <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>Z-BUFFER 32-BIT</b> 3D ESTILO AE <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>59</b> EFECTOS GPU + DEEP GLOW <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>42</b> TRANSICIONES <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>AI COLOR MATCH</b> 100% OFFLINE <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>104</b> HERRAMIENTAS MCP :47920 <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>PRORES 4444</b> ALFA REAL <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>−14 / −23 LUFS</b> BS.1770 <span class="marquee-sep">✦</span></span>
+        <!-- Seamless duplicate -->
+        <span class="marquee-item"><b>7.5 MB</b> NATIVO APPLE SILICON <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>4K 60FPS</b> TIEMPO REAL <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>Z-BUFFER 32-BIT</b> 3D ESTILO AE <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>59</b> EFECTOS GPU + DEEP GLOW <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>42</b> TRANSICIONES <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>AI COLOR MATCH</b> 100% OFFLINE <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>104</b> HERRAMIENTAS MCP :47920 <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>PRORES 4444</b> ALFA REAL <span class="marquee-sep">✦</span></span>
+        <span class="marquee-item"><b>−14 / −23 LUFS</b> BS.1770 <span class="marquee-sep">✦</span></span>
+      </div>
+    </div>
+
+    <!-- ==================== 01. INTERACTIVE AE TIMELINE ==================== -->
+    <section class="band" id="timeline" aria-labelledby="tl-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">01 · LÍNEA DE TIEMPO ESTILO AFTER EFFECTS</span>
+          <h2 id="tl-heading" class="section-title" data-split aria-label="Agilidad de NLE. Precisión de compositor.">
+            Agilidad de NLE. Precisión de compositor.
+          </h2>
+          <p class="section-desc">
+            Columnas nativas <code>LAYER · SW · 3D · MODE · PARENT</code>, precomposiciones en pestañas (<kbd>⌘⌥P</kbd>),
+            caché híbrida RAM (8 GB verde) + Disco (20 GB azul) y despliegue instantáneo con atajos AE. Pulsa <strong>Play</strong> o arrastra el cabezal.
+          </p>
+        </div>
+
+        <div class="timeline-demo" data-reveal>
+          <div class="tl-toolbar">
+            <div class="tl-tabs" role="tablist" aria-label="Composiciones de ejemplo">
+              <button class="tl-play-btn" id="tl-play-btn" aria-pressed="false" data-cursor-label="PLAY">
+                <span id="tl-play-ico">▶</span> <span id="tl-play-lbl">Play</span>
+              </button>
+              <button class="tl-tab active" role="tab" aria-selected="true" data-comp="main">Main Comp (4K · 30fps)</button>
+              <button class="tl-tab" role="tab" aria-selected="false" data-comp="precomp">Pre-comp 01 · Intro 3D</button>
+            </div>
+            <div class="tl-keys" aria-label="Simulador de atajos de despliegue AE">
+              <span style="font-family:var(--font-mono);font-size:11px;color:var(--faint);margin-right:4px;">Atajos AE:</span>
+              <button class="key-btn active" data-ae-key="U" aria-pressed="true">U · Keys</button>
+              <button class="key-btn" data-ae-key="P" aria-pressed="false">P · Pos</button>
+              <button class="key-btn" data-ae-key="S" aria-pressed="false">S · Scale</button>
+              <button class="key-btn" data-ae-key="R" aria-pressed="false">R · Rot</button>
+              <button class="key-btn" data-ae-key="T" aria-pressed="false">T · Opac</button>
+              <button class="key-btn active" id="mb-toggle" aria-pressed="true">MB 180°</button>
+            </div>
+          </div>
+
+          <div class="tl-body">
+            <div class="tl-headers">
+              <div class="tl-col-head"><span>Layer</span><span>3D</span><span>MB</span><span>Parent</span></div>
+              <div class="tl-layer-row title">
+                <span>▸ Título 3D Extruido</span><span>🧊</span><span id="mb-ind" style="color:var(--lime);">◉</span><span>Null_01</span>
+              </div>
+              <div class="tl-subprop" id="ae-prop-readout">
+                <span id="ae-prop-name">◆ Keyframes activos (U)</span>
+                <span id="ae-prop-val">posZ: −120 → 0</span>
+              </div>
+              <div class="tl-layer-row">
+                <span>▸ A001_4K_Master.mov</span><span>—</span><span>—</span><span>None</span>
+              </div>
+              <div class="tl-layer-row audio">
+                <span>▸ Track_Beat.wav</span><span>—</span><span>—</span><span>Duck −20dB</span>
+              </div>
+            </div>
+
+            <div class="tl-tracks" data-cursor-label="SCRUB">
+              <div class="tl-cache-strip">
+                <span>Caché Visor:</span>
+                <div class="cache-bar" aria-label="54% RAM caché verde, 32% Disk caché azul">
+                  <div class="cache-ram"></div>
+                  <div class="cache-disk"></div>
+                </div>
+                <span>RAM 8 GB · Disco 20 GB</span>
+              </div>
+
+              <div class="tl-track-lane">
+                <div class="tl-clip title" id="clip-title"><span>Título 3D · Easy Ease</span><span>◆ ─── ◆</span></div>
+              </div>
+              <div class="tl-track-lane">
+                <div class="tl-clip video" id="clip-video"><span>A001_4K_Master.mov · Deep Glow · AI Color Match</span><span>ProRes 422 HQ</span></div>
+              </div>
+              <div class="tl-track-lane">
+                <div class="tl-clip audio" id="clip-audio">
+                  <span>Track_Beat.wav · Voice Isolation <span class="waveform-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+                  <span>−14 LUFS</span>
+                </div>
+              </div>
+
+              <div class="tl-playhead" id="tl-playhead" aria-hidden="true"></div>
+
+              <div class="tl-scrubber">
+                <label for="tl-range">Playhead</label>
+                <input id="tl-range" type="range" min="4" max="94" value="34" aria-label="Desplazar cabezal de reproducción" />
+                <span id="tl-tc">00:00:05:04</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 02. LIVE INTERACTIVE 3D VIEWPORT ==================== -->
+    <section class="band" id="motor-3d" aria-labelledby="d3-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">02 · MOTOR 3D UNIFICADO (METAL + SCENEKIT + MODELIO)</span>
+          <h2 id="d3-heading" class="section-title" data-split aria-label="Z-Buffer de 32 bits, Cámara 36 mm y Materiales PBR.">
+            Z-Buffer de 32 bits, Cámara 36 mm y Materiales PBR.
+          </h2>
+          <p class="section-desc">
+            Arrastra dentro del visor 3D abajo para orbitar el modelo en tiempo real y cambia entre los 6 lentes de 36 mm para sentir la óptica de cámara del motor unificado.
+          </p>
+        </div>
+
+        <div class="split-feature">
+          <div class="lens-panel" data-reveal>
+            <div class="viewport-3d-wrap" id="viewport-3d-wrap" data-cursor-label="ORBIT 3D">
+              <div class="vp-hud-top">
+                <span class="vp-badge" id="lens-hud">50MM STANDARD · FOV 39.6° · Z-BUFFER 32-BIT</span>
+                <span class="vp-hint">Arrastra para orbitar</span>
+              </div>
+              <canvas id="viewport-3d" aria-label="Visor 3D interactivo de demostración con geometría PBR y ejes X Y Z"></canvas>
+            </div>
+            <div class="lens-pills" role="group" aria-label="Presets de lente 36 mm de cámara 3D">
+              <button class="lens-pill" data-lens="15mm" data-fov="78">15mm Ultra Wide</button>
+              <button class="lens-pill" data-lens="24mm" data-fov="62">24mm Wide</button>
+              <button class="lens-pill" data-lens="35mm" data-fov="48">35mm Film</button>
+              <button class="lens-pill active" data-lens="50mm" data-fov="38">50mm Standard</button>
+              <button class="lens-pill" data-lens="80mm" data-fov="26">80mm Portrait</button>
+              <button class="lens-pill" data-lens="135mm" data-fov="18">135mm Tele</button>
+            </div>
+          </div>
+
+          <div class="spec-list" data-reveal-group>
+            <div class="spec-card spotlight-card" data-reveal-item>
+              <div class="spec-ico"><iconify-icon icon="solar:camera-bold-duotone" aria-hidden="true"></iconify-icon></div>
+              <div>
+                <h3>Cámara One/Two-Node + Bloom &amp; SSAO</h3>
+                <p>Auto-Focus al Point of Interest, profundidad de campo con iris poligonal (3–10 lados), Bloom, Ambient Occlusion y emparentado a Null 3D.</p>
+              </div>
+            </div>
+            <div class="spec-card spotlight-card" data-reveal-item>
+              <div class="spec-ico"><iconify-icon icon="solar:sun-2-bold-duotone" aria-hidden="true"></iconify-icon></div>
+              <div>
+                <h3>Multi-Luz 3D con Sombras Proyectadas</h3>
+                <p>Cuatro tipos simultáneos (<code>Point</code>, <code>Spot</code>, <code>Parallel</code>, <code>Ambient</code>) con cono, pluma, caída física y sombras suaves 2048 px.</p>
+              </div>
+            </div>
+            <div class="spec-card spotlight-card" data-reveal-item>
+              <div class="spec-ico"><iconify-icon icon="solar:box-bold-duotone" aria-hidden="true"></iconify-icon></div>
+              <div>
+                <h3>Modelos 3D, 7 Primitivas y Extrusión PBR</h3>
+                <p>Importa <code>.glb</code>, <code>.obj</code>, <code>.usdz</code>, <code>.stl</code> y <code>.abc</code>; extruye títulos o logos PNG con bisel automático, <code>Metalness</code> y <code>Roughness</code>.</p>
+              </div>
+            </div>
+            <div class="spec-card spotlight-card" data-reveal-item>
+              <div class="spec-ico"><iconify-icon icon="solar:pen-new-square-bold-duotone" aria-hidden="true"></iconify-icon></div>
+              <div>
+                <h3>Pen Tool Bézier (G), Rotoscopia y Trazos AE</h3>
+                <p>Subdivisión De Casteljau, 4 modos booleanos, Trim Paths, Dashes, Taper, Wave y Apple Vision Point &amp; Planar Tracking.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 03. LIVE FX OPTICAL PREVIEW + 59 GPU FX ==================== -->
+    <section class="band" id="efectos" aria-labelledby="fx-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">03 · COLOR, AI COLOR MATCH, 59 EFECTOS GPU &amp; 42 TRANSICIONES</span>
+          <h2 id="fx-heading" class="section-title" data-split aria-label="Cada efecto preserva el canal alfa real.">
+            Cada efecto preserva el canal alfa real.
+          </h2>
+          <p class="section-desc">
+            Haz clic en cualquier efecto GPU para probar su respuesta óptica en tiempo real sobre el monitor, o explora el catálogo completo verificado píxel a píxel.
+          </p>
+        </div>
+
+        <div class="fx-live-stage" data-reveal>
+          <div class="fx-preview-frame">
+            <img id="fx-preview-img" src="../ads-futuristic/03-color-alchemist-16x9.png" alt="Vista previa interactiva de efectos GPU" loading="lazy" />
+            <div class="fx-preview-tag" id="fx-active-tag">FX ACTIVO: DEEP GLOW · 75%</div>
+          </div>
+          <div>
+            <span class="section-kicker" style="margin-bottom:6px;">INSPECTOR DE EFECTO EN VIVO</span>
+            <h3 id="fx-active-name" style="font-family:var(--font-display); font-size:24px; color:#FFF;">Deep Glow</h3>
+            <p id="fx-active-desc" style="font-size:13.5px; color:var(--dim); margin-top:4px;">5 octavas inverso-cuadráticas · Chromatic · Tint Hue/Amount · Respeta el canal alfa real.</p>
+            <div class="fx-slider-row">
+              <label for="fx-amount">Amount</label>
+              <input id="fx-amount" type="range" min="0" max="100" value="75" aria-label="Intensidad del efecto GPU" />
+              <span id="fx-amount-val">75%</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="fx-tabs" role="tablist" aria-label="Categorías de efectos y transiciones">
+          <button class="fx-tab active" role="tab" aria-selected="true" data-fx-cat="light">Light &amp; Glow (9)</button>
+          <button class="fx-tab" role="tab" aria-selected="false" data-fx-cat="distort">Distort (14)</button>
+          <button class="fx-tab" role="tab" aria-selected="false" data-fx-cat="color">Color &amp; LUTs (16)</button>
+          <button class="fx-tab" role="tab" aria-selected="false" data-fx-cat="stylize">Stylize &amp; Retro (13)</button>
+          <button class="fx-tab" role="tab" aria-selected="false" data-fx-cat="blur">Blur &amp; Sharpen (7)</button>
+          <button class="fx-tab" role="tab" aria-selected="false" data-fx-cat="transitions">42 Transiciones</button>
+        </div>
+
+        <div class="fx-grid" id="fx-grid" role="tabpanel" aria-live="polite">
+          <button class="fx-item selected" data-fx-name="Deep Glow" data-fx-meta="5 octavas · Chromatic · Tint" data-fx-filter="glow"><strong>Deep Glow</strong><span>5 octavas · Chromatic · Tint</span></button>
+          <button class="fx-item" data-fx-name="Light Wrap" data-fx-meta="Intensity · Width · Colour" data-fx-filter="bright"><strong>Light Wrap</strong><span>Intensity · Width · Colour</span></button>
+          <button class="fx-item" data-fx-name="CC Light Rays" data-fx-meta="Intensity · Radius · Center" data-fx-filter="rays"><strong>CC Light Rays</strong><span>Intensity · Radius · Center</span></button>
+          <button class="fx-item" data-fx-name="Glow" data-fx-meta="Radius · Intensity" data-fx-filter="glow"><strong>Glow</strong><span>Radius · Intensity</span></button>
+          <button class="fx-item" data-fx-name="Neon Outline" data-fx-meta="Colour · Edges · Glow" data-fx-filter="neon"><strong>Neon Outline</strong><span>Colour · Edges · Glow</span></button>
+          <button class="fx-item" data-fx-name="Light Sweep" data-fx-meta="Speed · Width · Angle" data-fx-filter="bright"><strong>Light Sweep</strong><span>Speed · Width · Angle</span></button>
+          <button class="fx-item" data-fx-name="Edge Detect" data-fx-meta="Strength 0–100%" data-fx-filter="contrast"><strong>Edge Detect</strong><span>Strength 0–100%</span></button>
+          <button class="fx-item" data-fx-name="Gradient Ramp" data-fx-meta="Start · End · Angle" data-fx-filter="hue"><strong>Gradient Ramp</strong><span>Start · End · Angle</span></button>
+          <button class="fx-item" data-fx-name="Lens Flare" data-fx-meta="Brightness · Center · Tint" data-fx-filter="rays"><strong>Lens Flare</strong><span>Brightness · Center · Tint</span></button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 04. MAGIC IA & 104 MCP TOOLS ==================== -->
+    <section class="band" id="magic-mcp" aria-labelledby="mcp-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">04 · MAGIC IA &amp; SERVIDOR MCP LOCAL (127.0.0.1:47920)</span>
+          <h2 id="mcp-heading" class="section-title" data-split aria-label="Di lo que quieres. Míralo editarse en un solo Undo.">
+            Di lo que quieres. Míralo editarse en un solo Undo.
+          </h2>
+          <p class="section-desc">
+            Elige <strong>Claude</strong>, <strong>ChatGPT / Codex</strong>, <strong>Antigravity (<code>agy</code>)</strong>
+            o el motor <strong>Local</strong> sin internet. Los agentes ven su propio cursor en la línea de tiempo y operan
+            <strong>104 herramientas MCP</strong> sobre un borrador aislado (<code>MCPDraft</code>).
+          </p>
+        </div>
+
+        <div class="mcp-shell" data-reveal>
+          <div role="list" aria-label="Ejemplos de instrucciones Magic IA">
+            <button class="mcp-prompt-btn active" data-mcp-case="reel">
+              <span class="tag">✦ ESCENARIO 01 · MONTAJE AL RITMO + VFX</span>
+              <p>«Haz un reel vertical 9:16 al ritmo de @beat.wav, aplica Deep Glow en @playhead y exporta a −14 LUFS.»</p>
+            </button>
+            <button class="mcp-prompt-btn" data-mcp-case="3d">
+              <span class="tag">✦ ESCENARIO 02 · ESCENA 3D CON CÁMARA Y LUZ</span>
+              <p>«Añade un título 3D extruido PBR, crea un Null 3D con cámara 50mm orbitando y una Spot Light con sombras.»</p>
+            </button>
+            <button class="mcp-prompt-btn" data-mcp-case="color">
+              <span class="tag">✦ ESCENARIO 03 · COLOR MATCH + VOICE ISOLATION</span>
+              <p>«Iguala todas las entrevistas al plano @camA con AI Color Match, limpia la voz y genera subtítulos sincronizados.»</p>
+            </button>
+          </div>
+
+          <div class="mcp-terminal" aria-live="polite">
+            <div class="mcp-term-head">
+              <span>MCP LIVE STREAM · 127.0.0.1:47920/mcp</span>
+              <span style="color:var(--lime);">● 104 TOOLS ONLINE</span>
+            </div>
+            <pre class="mcp-term-log" id="mcp-log"><span class="ok">→</span> <span class="fn">set_sequence</span>({ width: 1080, height: 1920, fps: 30 })
+<span class="ok">→</span> <span class="fn">analyze_media</span>({ asset: "beat.wav", beats: true })
+<span class="ok">→</span> <span class="fn">auto_edit</span>({ sync_to_beat: true, draft: "MCPDraft" })
+<span class="ok">→</span> <span class="fn">set_effects</span>({ clip: "@playhead", fx: "deepGlow", chromatic: 25 })
+<span class="ok">→</span> <span class="fn">export</span>({ format: "mp4", codec: "hevc", loudness: -14 })
+<span class="ok">✓</span> Aplicado al timeline en <strong>1 paso de Undo (⌘Z)</strong></pre>
+            <div style="margin-top:12px; padding-top:10px; border-top:1px solid var(--stroke); font-size:11px; color:var(--faint);">
+              Sin API keys · Conexión en 1 clic desde Settings › Magic · Transcripción &amp; SceneTags on-device
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 05. EXPORT, ALPHA & PARITY ==================== -->
+    <section class="band" id="export" aria-labelledby="exp-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">05 · ENTREGA PROFESIONAL, CANAL ALFA &amp; MULTIPLATAFORMA</span>
+          <h2 id="exp-heading" class="section-title" data-split aria-label="Exporta con alfa real y estándares de emisión.">
+            Exporta con alfa real y estándares de emisión.
+          </h2>
+          <p class="section-desc">
+            Edita con proxies ligeros de 640p y exporta automáticamente desde tus archivos originales 4K.
+            Incluye aviso inteligente de alfa, Reframe interactivo (9:16, 1:1, 4:5), Lottie 5.7, FCPXML 1.10 y <code>Package Project</code> (<kbd>⌘⇧P</kbd>).
+          </p>
+        </div>
+
+        <div class="export-grid" data-reveal>
+          <table class="matrix-table" aria-label="Matriz de formatos de exportación y soporte alfa">
+            <thead>
+              <tr><th>Formato</th><th>Códecs principales</th><th>Alfa</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>MOV QuickTime</strong></td><td>ProRes 4444 / XQ, HEVC Alpha, ProRes 422, DNxHR, RLE, CineForm, Ut Video, FFV1</td><td><span class="badge-alpha">SÍ ALFA</span></td></tr>
+              <tr><td><strong>MP4 / MKV / WebM</strong></td><td>H.264, HEVC 10-bit HLG, AV1, VP9 (alfa), FFV1 Lossless (alfa)</td><td><span class="badge-alpha">VP9 / FFV1</span></td></tr>
+              <tr><td><strong>Secuencias &amp; Web</strong></td><td>OpenEXR 32f, PNG Sequence, APNG, Animated GIF, Lottie 5.7.0 JSON</td><td><span class="badge-alpha">SÍ ALFA</span></td></tr>
+              <tr><td><strong>Audio &amp; NLE</strong></td><td>WAV 48kHz 24-bit, FLAC, M4A AAC, MP3, FCPXML 1.10</td><td><span class="badge-no">AUDIO / XML</span></td></tr>
+            </tbody>
+          </table>
+
+          <div class="loudness-card spotlight-card">
+            <div>
+              <span class="section-kicker" style="margin-bottom:6px;">LOUDNESS ITU-R BS.1770 INTEGRADO</span>
+              <p style="font-size:13.5px; color:var(--dim);">Normalización automática con limitador True-Peak (−1.1 dBTP lossless / −1.5 dBTP comprimido):</p>
+            </div>
+            <div class="lufs-btns" role="group" aria-label="Objetivos de Loudness">
+              <button class="lufs-btn active" data-lufs="Web, YouTube, Reels y TikTok · True-Peak −1.5 dBTP"><strong>−14 LUFS</strong><small>Web / YT</small></button>
+              <button class="lufs-btn" data-lufs="Podcasts y streaming móvil · True-Peak −1.5 dBTP"><strong>−16 LUFS</strong><small>Podcasts</small></button>
+              <button class="lufs-btn" data-lufs="Broadcast TV EBU R128 · True-Peak −1.1 dBTP"><strong>−23 LUFS</strong><small>Broadcast</small></button>
+            </div>
+            <p id="lufs-desc" style="font-family:var(--font-mono); font-size:12px; color:var(--lime);">
+              Web, YouTube, Reels y TikTok · True-Peak −1.5 dBTP
+            </p>
+            <div style="border-top:1px solid var(--stroke); padding-top:12px; font-size:12.5px; color:var(--dim);">
+              <strong style="color:#FFF;">macOS (MIT) &amp; Puerto Windows (AGPL-3.0):</strong> Windows ya cuenta con C++20 · Qt 6 · FFmpeg, 59 efectos, 42 transiciones, 3D CPU y <strong>84/104 herramientas MCP</strong> reales.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 06. CONCEPTUAL CAMPAIGN GALLERY ==================== -->
+    <section class="band" id="campana" aria-labelledby="camp-heading">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">06 · KEY ART CONCEPTUAL · THE ARCHITECTURE OF TIME</span>
+          <h2 id="camp-heading" class="section-title" data-split aria-label="Dirección de arte futurista.">
+            Dirección de arte futurista.
+          </h2>
+          <p class="section-desc">
+            Cuatro piezas conceptuales 3D renderizadas con estética cyber-minimalista, cristal obsidiana, grano 35 mm y telemetría de estudio para redes, banners y lanzamientos.
+          </p>
+        </div>
+        <div class="campaign-grid" data-reveal-group>
+          <a href="../ads-futuristic/01-monolith-75mb-1x1.png" target="_blank" class="campaign-card" data-reveal-item data-cursor-label="VER HD">
+            <div class="campaign-img-wrap"><img src="../ads-futuristic/01-monolith-75mb-1x1.png" alt="01 The Kinetic Blade — Monolito 7.5 MB" loading="lazy" /></div>
+            <div class="campaign-meta"><strong>01 · KINETIC BLADE</strong><span>1:1 · 1080p</span></div>
+          </a>
+          <a href="../ads-futuristic/02-dimension-bender-4x5.png" target="_blank" class="campaign-card" data-reveal-item data-cursor-label="VER HD">
+            <div class="campaign-img-wrap"><img src="../ads-futuristic/02-dimension-bender-4x5.png" alt="02 The Dimension Bender — Motor 3D AE" loading="lazy" /></div>
+            <div class="campaign-meta"><strong>02 · DIMENSION BENDER</strong><span>4:5 · 1080×1350</span></div>
+          </a>
+          <a href="../ads-futuristic/03-color-alchemist-16x9.png" target="_blank" class="campaign-card" data-reveal-item data-cursor-label="VER HD">
+            <div class="campaign-img-wrap"><img src="../ads-futuristic/03-color-alchemist-16x9.png" alt="03 The Color Alchemist — 59 GPU FX" loading="lazy" /></div>
+            <div class="campaign-meta"><strong>03 · COLOR ALCHEMIST</strong><span>16:9 · 1920×1080</span></div>
+          </a>
+          <a href="../ads-futuristic/04-neural-playhead-9x16.png" target="_blank" class="campaign-card" data-reveal-item data-cursor-label="VER HD">
+            <div class="campaign-img-wrap"><img src="../ads-futuristic/04-neural-playhead-9x16.png" alt="04 Autonomous Cut — 104 MCP Tools" loading="lazy" /></div>
+            <div class="campaign-meta"><strong>04 · AUTONOMOUS CUT</strong><span>9:16 · 1080×1920</span></div>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== FINAL CTA ==================== -->
+    <section class="cta-band" aria-labelledby="cta-heading">
+      <div class="container">
+        <div class="cta-box" data-reveal>
+          <div class="eyebrow" style="margin-bottom:18px;">SIN SUSCRIPCIONES · CÓDIGO ABIERTO</div>
+          <h2 id="cta-heading">Lleva tu edición 4K, 3D e IA al nivel de estudio.</h2>
+          <p>Compila en segundos con <code>./scripts/install-app.sh</code> en Apple Silicon o explora el manual gráfico completo de 16 páginas.</p>
+          <div class="hero-ctas">
+            <a href="https://github.com/Mrbluntec/Moga-Video-Edit" target="_blank" rel="noopener noreferrer" class="btn btn-primary" data-magnetic data-cursor-label="GITHUB">
+              <iconify-icon icon="solar:code-square-bold-duotone" aria-hidden="true"></iconify-icon>
+              Ver Repositorio en GitHub
+            </a>
+            <a href="../../docs/Moga-Video-Edit-Manual-Completo.pdf" class="btn btn-ghost" data-magnetic data-cursor-label="PDF 16 PÁGS" download>
+              <iconify-icon icon="solar:document-text-bold-duotone" aria-hidden="true"></iconify-icon>
+              Descargar Manual Completo PDF
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== FOOTER ==================== -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <img src="assets/icon.png" alt="Moga Video Edit" class="brand-icon" width="28" height="28" loading="lazy" />
+        <span><strong>Moga Video Edit</strong> · Fork oficial de MogaGod Agency sobre Editroom (MIT)</span>
+      </div>
+      <div style="font-family:var(--font-mono); font-size:12px;">
+        macOS 14+ Apple Silicon · Windows Qt 6 · MCP 127.0.0.1:47920
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
