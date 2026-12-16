@@ -177,6 +177,13 @@ PanelFrame {
                     controller: panel.controller
                     onInteracted: panel.editingDone()
                 }
+                ViewerGizmo {
+                    objectName: "gizmo"
+                    anchors.fill: parent
+                    visible: panel.layerControls && !panel.penTool && panel.controller.maskTool === "" && panel.comp.duration > 0
+                    controller: panel.controller
+                    onInteracted: panel.editingDone()
+                }
             }
 
             Column {

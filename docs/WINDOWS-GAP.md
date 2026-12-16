@@ -14,11 +14,13 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 
 Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (ver filas). Zoom/Axis graphs e histograma de Levels NO hechos. Los conteos de arriba no se han recontado tras este lote.
 
+Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y/Z en el visor HECHOS. Vistas/orbita 3D y HUD de camara NO hechos (no es barato: requiere camara de inspeccion en el render). Conteos no recontados.
+
 ## Top 25 huecos (MISSING/PARTIAL) por impacto en un editor de video
 
 1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
 2. **Transcripcion + captions** (generar, caption track, estilo, corregir palabras, quemar en el video): Windows solo exporta `.srt` si el proyecto ya trae captions. L, H.
-3. **Interaccion directa en el visor**: titulos arrastrables, gizmo X/Y/Z, handles de tracking, HUD de camara; hoy solo capas visuales/mascaras. M-L, H.
+3. **Interaccion directa en el visor**: titulos, gizmo X/Y/Z y target de tracking **HECHO (batch D)**; **sigue MISSING**: HUD de camara y vistas/orbita 3D. M, M.
 4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi, sin RAM-preview/Disk cache). L, H.
 5. **Panel Effects**: arrastrar sobre clip/timeline, miniaturas, galeria, grupo Adjust, presets Stylize (Windows: solo doble clic). M, H.
 6. **Gestos del timeline**: marquee, asas de fundido, rubber band de ganancia y borde de transicion **HECHO (batch B)**; **sigue MISSING**: hover-scrub de clip. S, L.
@@ -26,7 +28,7 @@ Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (
 8. ~~**Editor de Shape y de Particulas en el Inspector**~~ **HECHO (batch C)**.
 9. ~~**Sticky Edges** y **Filmstrips**~~ **HECHO (batch B)**: Shift+R / chip Sticky (trim), chip Strip.
 10. **Export**: codec menu (HEVC, AV1, DNxHR, ProRes XQ, CineForm, UT, QT-RLE), Shape/reframe 9:16-1:1-4:5, Background, HDR HLG, MP3, EXR, FCPXML (parte limitada por el FFmpeg LGPL). M-L, M-H.
-11. **Tracking UI**: seccion Track del Inspector **HECHO (batch C)**; **sigue MISSING**: target en el visor, progreso/cancelar. S-M, M.
+11. **Tracking UI**: seccion Track (batch C) y target en el visor (batch D) **HECHO**; **sigue MISSING**: progreso/cancelar. S, L.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
 14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion, primitivas, DoF, sombras, falloff UI, orbita/vistas Top-Front-Left del visor. L, H en 3D.
@@ -106,7 +108,7 @@ Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (
 | Inspector | Green Screen (Chroma Key) | HAS | `InspectorPanel.qml:1531-1547` | - | - |
 | Inspector | Drop Shadow | HAS | `InspectorPanel.qml:1589-1618` | - | - |
 | Inspector | Transitions (42 kinds, longitud) + Fade in/out con curva | HAS | `InspectorPanel.qml:1619-1690` | - | - |
-| Inspector | Track (point/planar tracking: target, run, apply, stabilize, remove) | PARTIAL (batch C): seccion Track en clips de video, medicion en hilo aparte, Stabilize / Attach / Remove deshacibles; **falta** target arrastrable en el visor (se pone con X/Y/Size y siempre en el primer fotograma, Mac en el playhead), porcentaje de progreso y cancelar | `InspectorPanel.qml` seccion Track, `ProjectController::runTracking`, `tracking::measureClip` | S-M | M |
+| Inspector | Track (point/planar tracking: target, run, apply, stabilize, remove) | PARTIAL (batch C+D): seccion Track, medicion en hilo aparte, Stabilize / Attach / Remove deshacibles; target arrastrable en el visor y anclado al fotograma del playhead; **falta** porcentaje de progreso y cancelar | `InspectorPanel.qml`, `ViewerLayerControls.qml`, `ProjectController::runTracking/dragTrackTarget`, `tracking::measureClip` | S | L |
 | Inspector | Keyframe: rombo set/remove, flechas prev/next, menu de curva (9 easings), borrar todas | HAS (menu Easing; bezier sin manijas, igual que Mac) | `InspectorPanel.qml:128-200`, `stepKey/setKeyEase` | - | - |
 | Inspector | Pre-composition: boton "Open Pre-comp" | PARTIAL: doble clic en el clip abre la comp; sin seccion | `TimelinePanel.qml:946` | S | L |
 | Inspector | Null Object: texto/explicacion + parent column | PARTIAL: se crea, parent por combo | `Main.qml` New 3D Null | S | L |
@@ -145,7 +147,7 @@ Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (
 |---|---|---|---|---|---|
 | Text | Add Text (Ctrl+T), Add Solid | HAS | `Main.qml` Clip menu | - | - |
 | Text | 6 animaciones de titulo | HAS | `ToolPanel.qml`, `core/editsession.cpp` | - | - |
-| Text | Titulo arrastrable en el visor (mueve text.x/y) | MISSING | `docs/WINDOWS-UI-PARITY.md` fila visor; `ViewerLayerControls.qml` sin titulos | M | H |
+| Text | Titulo arrastrable en el visor (mueve text.x/y) | HAS (batch D: arrastrar en el visor con el titulo seleccionado, un paso de deshacer) | `ViewerLayerControls.qml` | - | - |
 | Text | Lista de fuentes con vista previa (FontPicker) | PARTIAL: combo sin preview | `InspectorPanel.qml:462-480` | S | L |
 | Shapes | 7 presets (Rect, Rounded, Ellipse, Triangle, Polygon, Star, Line) | HAS | `Main.qml` Add Shape, `renderer.cpp shapeImage` | - | - |
 | Shapes | Editar shape (controles) | HAS (batch C) | ver Inspector | - | - |
@@ -222,11 +224,11 @@ Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (
 | Viewer | Safe margins (Action/Title, Social, tercios, mira) | HAS | `SafeMarginsOverlay.qml` | - | - |
 | Viewer | Resolucion de preview (calidad) | HAS | `CompositionPanel.qml`, Settings | - | - |
 | Viewer | Caja del clip (mover/escalar/girar) | HAS (ampliacion Windows) | `ViewerLayerControls.qml` | - | - |
-| Viewer | Gizmo de ejes X/Y/Z para 3D | MISSING | sin hits | M | M |
-| Viewer | Arrastrar titulos (text.x/y) | MISSING | ver Text | M | H |
+| Viewer | Gizmo de ejes X/Y/Z para 3D | HAS (batch D: X/Y en capas y titulos, Z en capas 3D y luces; la camara no lleva gizmo en Active Camera, como Mac) | `ViewerGizmo.qml`, `FrameRenderer::gizmo` | - | - |
+| Viewer | Arrastrar titulos (text.x/y) | HAS (batch D) | ver Text | - | - |
 | Viewer | Pen tool (Bezier) con tangentes | HAS | `PenOverlay.qml`, `core/pentool.*` | - | - |
 | Viewer | Mascaras rect/elipse con handles | HAS (ampliacion Windows) | `MaskBoxOverlay.qml` | - | - |
-| Viewer | Target de tracking / handles de planar | MISSING | sin hits en qml | M | M |
+| Viewer | Target de tracking / handles de planar | HAS (batch D: target de punto arrastrable; Mac tampoco tiene handles de planar en el visor) | `ViewerLayerControls.qml` | - | - |
 | Viewer | 3D viewport: Active Cam, Orbit, Top/Front/Left/Right, Reset Orbit | MISSING | sin hits "orbit" | L | M |
 | Viewer | HUD de camara 3D | MISSING | - | S | L |
 | Viewer | Medidor de nivel de salida (L/R) | MISSING | sin hits "meter" | M | M |
@@ -314,7 +316,7 @@ Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (
 
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
-| Tracking | Point tracking (target + run + apply a otros clips + stabilize) | PARTIAL (batch C): UI en Inspector; falta target en el visor | `media/trackrun.cpp`, `InspectorPanel.qml` | S-M | M |
+| Tracking | Point tracking (target + run + apply a otros clips + stabilize) | HAS (batch C+D: UI en Inspector y target en el visor; falta progreso/cancelar) | `media/trackrun.cpp`, `InspectorPanel.qml` | S | L |
 | Tracking | Planar tracking + corner pin | PARTIAL: "Analyze camera" en Inspector (batch C); sin corner pin ni deteccion de cortes | `planar_tracker.*` | M | M |
 | Tracking | Camera analysis (`analyze_camera`, apply/remove camera track) | HAS (batch C: Analyze / Stabilize / Attach / Remove) | `InspectorPanel.qml` seccion Track | - | - |
 

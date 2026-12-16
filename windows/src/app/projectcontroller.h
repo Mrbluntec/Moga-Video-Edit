@@ -341,6 +341,8 @@ public:
     // viewerGrab notes where the pointer took a handle (fractions of the frame); viewerScale and
     // viewerRotation give the Scale / Rotation (degrees, clockwise) that follow the pointer from there.
     Q_INVOKABLE void viewerGrab(double x, double y);
+    // Puts the tracking target under a viewer point (fractions of the frame), measured from the playhead's frame.
+    Q_INVOKABLE void dragTrackTarget(double x, double y);
     Q_INVOKABLE double viewerScale(double x, double y) const;
     Q_INVOKABLE double viewerRotation(double x, double y, bool snap) const;
 
@@ -464,6 +466,7 @@ private:
     moga::PenTool m_pen{m_session};
     bool m_penOn = false;
     QString m_penPicked; // the clip the Pen was last pointed at
+    QSizeF fitSize(const moga::Clip &clip) const; // the layer at scale 1, as fractions of the frame
     moga::viewer::Layer m_grabLayer; // the picked layer when a viewer handle was taken
     QPointF m_grabAt;                // and where the pointer took it, in frame pixels
     void syncPen();

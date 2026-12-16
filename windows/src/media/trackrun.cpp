@@ -180,7 +180,6 @@ struct Plan {
     QString path;
     std::vector<double> local;  // seconds from the clip start
     std::vector<double> source; // footage time of each
-    int anchor = 0;
 };
 
 std::optional<Plan> plan(const Project &p, const QString &clipId, double from, double to, QString *error)
@@ -214,8 +213,17 @@ std::optional<Plan> plan(const Project &p, const QString &clipId, double from, d
         out.local.push_back(l);
         out.source.push_back(timeline::sourceTime(*clip, clip->start + l));
     }
-    out.anchor = 0;
     return out;
+}
+
+// The measured frame closest to the clip-local second the target was placed at.
+int frameAt(const Plan &plan, double local)
+{
+    int best = 0;
+    for (int i = 1; i < int(plan.local.size()); ++i)
+        if (std::abs(plan.local[size_t(i)] - local) < std::abs(plan.local[size_t(best)] - local))
+            best = i;
+    return best;
 }
 
 FrameSource decoder(const Plan &plan, VideoSource &video)
@@ -278,13 +286,14 @@ QJsonObject measureClip(const Project &project, const QString &clipId, bool plan
     used.x = existing.value("x").toDouble(0.5);
     used.y = existing.value("y").toDouble(0.5);
     used.size = std::clamp(existing.value("size").toDouble(0.12), 0.03, 0.5);
+    const int anchor = planar ? 0 : frameAt(*p, existing.value("anchor").toDouble());
     const Measurement m = planar ? measurePlanar(p->local, decoder(*p, video))
-                                 : measurePoint(p->local, p->anchor, used, decoder(*p, video));
+                                 : measurePoint(p->local, anchor, used, decoder(*p, video));
     if (!m.ok()) {
         if (error) *error = QStringLiteral("The target is outside the picture, or it was lost at once.");
         return {};
     }
-    QJsonObject json = m.toJson(used, p->local.front(), planar);
+    QJsonObject json = m.toJson(used, p->local[size_t(anchor)], planar);
     if (planar) // a camera analysis leaves the point target where it was
         for (const char *key : {"x", "y", "size"})
             json.remove(QLatin1String(key));
@@ -322,8 +331,9 @@ QString trackPoint(EditSession &session, const QString &clipId, const std::optio
         if (error) *error = QStringLiteral("The clip's media could not be opened.");
         return {};
     }
-    const Measurement m = measurePoint(p->local, p->anchor, used, decoder(*p, video));
-    return finish(session, clipId, m, region, used, p->local.front(), false, QStringLiteral("Tracked"), error);
+    const int anchor = region ? 0 : frameAt(*p, existing.value("anchor").toDouble());
+    const Measurement m = measurePoint(p->local, anchor, used, decoder(*p, video));
+    return finish(session, clipId, m, region, used, p->local[size_t(anchor)], false, QStringLiteral("Tracked"), error);
 }
 
 QString trackPlanar(EditSession &session, const QString &clipId, double from, double to, QString *error)

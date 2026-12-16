@@ -175,6 +175,17 @@ inline Camera cameraFrom(const QJsonObject &o, double height)
 // Distance of a world point along the camera's view direction (what orders layers: larger = farther).
 inline double depthOf(const Camera &cam, Vec3 p) { return dot(p - cam.position, cam.forward); }
 
+// Where a world point lands in the frame, as fractions of it; empty when it is behind the camera.
+inline std::optional<QPointF> screenFraction(Vec3 p, const Camera &cam, QSizeF canvas)
+{
+    const Vec3 d = p - cam.position;
+    const double depth = dot(d, cam.forward);
+    if (depth < 1.0)
+        return std::nullopt;
+    const double f = (canvas.height() / 2) / std::tan(cam.fovY * 0.5 * kDeg);
+    return QPointF(0.5 + f * dot(d, cam.right) / depth / canvas.width(), 0.5 + f * dot(d, cam.down) / depth / canvas.height());
+}
+
 // The 3x3 that sends a canvas pixel of the layer's own plane (its picture drawn at the unmoved place)
 // to the screen: perspective of `model` through `cam`. Null when any corner of `plane` is behind the
 // camera (nothing sensible to draw).

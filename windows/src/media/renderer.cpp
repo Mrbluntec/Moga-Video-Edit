@@ -1191,6 +1191,54 @@ void FrameRenderer::clearCache()
     d->stillBytes = 0;
 }
 
+std::optional<AxisGizmo> FrameRenderer::gizmo(const Composition &comp, const QString &clipId, double time)
+{
+    const Clip *clip = nullptr;
+    for (const Clip &c : comp.clips)
+        if (c.id == clipId)
+            clip = &c;
+    if (!clip || clip->kind == QLatin1String("audio") || clip->kind == QLatin1String("camera"))
+        return std::nullopt;
+    const QSize canvas(std::max(1, comp.width), std::max(1, comp.height));
+    const double u = std::clamp(time, clip->start, clip->end()) - clip->start;
+    AxisGizmo out;
+    l3d::Mat4 world;
+    l3d::Vec3 centre; // the middle of the picture, from the middle of the frame
+    const bool light = clip->kind == QLatin1String("light");
+    out.threeD = light || Impl::isThreeD(*clip);
+    if (light) {
+        const QJsonObject o = clip->raw.value(QLatin1String("light3D")).toObject();
+        const char *const keys[] = {"posX", "posY", "posZ"};
+        const double fallback[] = {400, -400, -800}; // as lightsAt
+        for (int i = 0; i < 3; ++i)
+            out.position[i] = timeline::animValue(*clip, QStringLiteral("light.") + QLatin1String(keys[i]), u)
+                                  .value_or(o.value(QLatin1String(keys[i])).toDouble(fallback[i]));
+        world = l3d::translation(out.position[0], out.position[1], out.position[2]);
+    } else {
+        Impl impl;
+        impl.current = &comp;
+        world = Impl::worldModel(*clip, impl.ancestors(*clip), time, canvas);
+        if (clip->kind == QLatin1String("text")) {
+            const QJsonObject style = clip->raw.value(QLatin1String("text")).toObject();
+            centre = {(style.value("x").toDouble(0.5) - 0.5) * canvas.width(),
+                      (style.value("y").toDouble(0.5) - 0.5) * canvas.height(), 0};
+        }
+    }
+    const l3d::Camera camera = out.threeD ? Impl::cameraAt(comp, time, canvas) : l3d::defaultCamera(canvas.height());
+    const double length = std::max(140.0, std::min(canvas.width(), canvas.height()) * 0.16);
+    const auto at = [&](l3d::Vec3 local) {
+        return l3d::screenFraction(l3d::point(world, centre + local), camera, QSizeF(canvas));
+    };
+    const auto origin = at({});
+    if (!origin)
+        return std::nullopt;
+    out.origin = *origin;
+    out.x = at({length, 0, 0}).value_or(*origin);
+    out.y = at({0, length, 0}).value_or(*origin);
+    out.z = at({0, 0, length}).value_or(*origin);
+    return out;
+}
+
 QImage FrameRenderer::render(const Project &project, const QString &compId, double time, QSize size, bool transparent)
 {
     if (size.isEmpty() || (!compId.isEmpty() && compId != project.activeCompId.value_or(QString())

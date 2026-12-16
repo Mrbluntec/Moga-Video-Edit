@@ -4476,9 +4476,9 @@ TrackSampleView sampleAtTime(const std::vector<TrackSampleView> &s, double u)
 
 } // namespace
 
-bool EditSession::setTrackTarget(const QString &clipId, double x, double y, double size)
+bool EditSession::setTrackTarget(const QString &clipId, double x, double y, double size, double anchor)
 {
-    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(size))
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(size) || !std::isfinite(anchor))
         return false;
     return edit(QStringLiteral("Track Target"), false, [&](Project &p) {
         const qsizetype i = indexOfClip(p, clipId);
@@ -4488,7 +4488,7 @@ bool EditSession::setTrackTarget(const QString &clipId, double x, double y, doub
         track.insert("x", std::clamp(x, 0.0, 1.0));
         track.insert("y", std::clamp(y, 0.0, 1.0));
         track.insert("size", std::clamp(size, 0.03, 0.5));
-        track.insert("anchor", 0.0);
+        track.insert("anchor", std::clamp(anchor, 0.0, p.clips[i].duration));
         track.insert("samples", QJsonArray());
         track.insert("planar", false);
         track.remove("lostAt");

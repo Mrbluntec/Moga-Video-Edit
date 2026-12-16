@@ -491,6 +491,69 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
                 input.key(Qt::Key_Z, Qt::ControlModifier);
                 check(near(c.selected().value("viewScale").toDouble(), 1.0, 1e-6), "and one more undo takes the shrink back");
 
+                // Batch D: tracking target, gizmo arrows and titles, dragged with the mouse.
+                const auto centreOf = [&](const char *name) {
+                    QQuickItem *item = find(window->contentItem(), QString::fromLatin1(name));
+                    return item && item->isVisible() ? std::optional<QPointF>(item->mapToScene(
+                                                           QPointF(item->width() / 2, item->height() / 2)))
+                                                     : std::nullopt;
+                };
+                const auto number = [&](const char *key) { return c.selected().value(QString::fromLatin1(key)).toDouble(); };
+                const auto trackValue = [&](const char *key) {
+                    return c.selected().value("track").toMap().value(QString::fromLatin1(key)).toDouble();
+                };
+                c.setPlayhead(0.5);
+                c.beginEdit(QStringLiteral("Track Target"));
+                c.setClipValue(QStringLiteral("track.size"), 0.2);
+                c.endEdit();
+                c.setPlayhead(1.0);
+                spin(150);
+                if (const auto at = centreOf("trackTarget"); check(at.has_value(), "the tracking target shows in the viewer")) {
+                    input.drag(*at, *at + QPointF(30, 20));
+                    check(trackValue("x") > 0.51 && trackValue("y") > 0.51, "dragging the target moves it");
+                    check(near(trackValue("anchor"), 1.0 - picked->start, 1e-6), "the target is placed at the playhead frame");
+                    check(near(number("x"), 0, 1e-6), "and leaves the picture where it was");
+                    input.key(Qt::Key_Z, Qt::ControlModifier);
+                    check(near(trackValue("x"), 0.5, 1e-6) && near(trackValue("anchor"), 0.5 - picked->start, 1e-6),
+                          "one undo reverts the whole target drag");
+                }
+                input.key(Qt::Key_Z, Qt::ControlModifier); // the target itself
+                spin(100);
+                if (const auto at = centreOf("gizmoX"); check(at.has_value(), "the picked layer has an X arrow")) {
+                    input.drag(*at, *at + QPointF(40, 25));
+                    check(number("x") > 0.01 && near(number("y"), 0, 1e-6), "the X arrow moves along X only");
+                    input.key(Qt::Key_Z, Qt::ControlModifier);
+                    check(near(number("x"), 0, 1e-6), "one undo reverts the X drag");
+                }
+                check(!centreOf("gizmoZ"), "a flat layer has no Z arrow");
+                c.beginEdit(QStringLiteral("3D Layer"));
+                c.setClipValue(QStringLiteral("posZ"), 1);
+                c.endEdit();
+                spin(150);
+                if (const auto at = centreOf("gizmoZ"); check(at.has_value(), "a 3D layer has a Z arrow")) {
+                    const double z = number("posZ");
+                    input.drag(*at, *at + QPointF(-30, 30));
+                    check(number("posZ") > z + 10, "the Z arrow moves the layer in depth");
+                    input.key(Qt::Key_Z, Qt::ControlModifier);
+                    check(near(number("posZ"), z, 1e-6), "one undo reverts the Z drag");
+                }
+                input.key(Qt::Key_Z, Qt::ControlModifier); // back to a flat layer
+                spin(100);
+                c.addTitle();
+                spin(200);
+                if (QQuickItem *box = find(window->contentItem(), QStringLiteral("layerControls"));
+                    check(c.selected().value("kind").toString() == QLatin1String("text") && box, "a title is picked")) {
+                    const double x = number("x"), y = number("y");
+                    const QPointF from = box->mapToScene(QPointF(box->width() * 0.2, box->height() * 0.2));
+                    input.drag(from, from + QPointF(40, 30));
+                    check(number("x") > x + 0.01 && number("y") > y + 0.01, "dragging the viewer moves the title");
+                    input.key(Qt::Key_Z, Qt::ControlModifier);
+                    check(near(number("x"), x, 1e-6) && near(number("y"), y, 1e-6), "one undo reverts the title drag");
+                }
+                input.key(Qt::Key_Z, Qt::ControlModifier); // the title
+                c.select(picked->id, false);
+                spin(100);
+
                 // Pen tool: G, then clicks in the viewer draw a real closed Bezier mask, one undo step per click.
                 c.setPlayhead(0.5);
                 spin(100);

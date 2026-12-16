@@ -673,6 +673,15 @@ QVariantList ProjectController::markers() const
     return out;
 }
 
+QSizeF ProjectController::fitSize(const Clip &c) const
+{
+    const MediaAsset *footage = c.assetId ? asset(*c.assetId) : nullptr;
+    if (!footage || footage->width <= 0 || footage->height <= 0 || m_view.width <= 0 || m_view.height <= 0)
+        return {1, 1};
+    const double own = double(footage->width) / footage->height, frame = double(m_view.width) / m_view.height;
+    return own > frame ? QSizeF(1, frame / own) : QSizeF(own / frame, 1);
+}
+
 QVariantMap ProjectController::selected() const
 {
     const Clip *c = clip(primary());
@@ -770,17 +779,9 @@ QVariantMap ProjectController::selected() const
         map.insert("y", value(ClipProperty::Y));
         map.insert("rotation", value(ClipProperty::Rotation));
         // The layer at scale 1, as fractions of the frame: footage is fitted inside it, the rest fills it.
-        double fitW = 1, fitH = 1;
-        const MediaAsset *footage = c->assetId ? asset(*c->assetId) : nullptr;
-        if (footage && footage->width > 0 && footage->height > 0 && m_view.width > 0 && m_view.height > 0) {
-            const double own = double(footage->width) / footage->height, frame = double(m_view.width) / m_view.height;
-            if (own > frame)
-                fitH = frame / own;
-            else
-                fitW = own / frame;
-        }
-        map.insert("fitW", fitW);
-        map.insert("fitH", fitH);
+        const QSizeF fit = fitSize(*c);
+        map.insert("fitW", fit.width());
+        map.insert("fitH", fit.height());
         // Where the renderer really puts the layer (offsets clamped when zoomed in, anchor, keys): the viewer's
         // box is drawn from these, so it sits on the picture whatever the clip's anchor.
         const viewer::Layer placed = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
@@ -878,7 +879,37 @@ QVariantMap ProjectController::selected() const
                                             {"y", t.value("y").toDouble(.5)},
                                             {"size", t.value("size").toDouble(.12)},
                                             {"planar", t.value("planar").toBool()},
-                                            {"samples", int(t.value("samples").toArray().size())}});
+                                            {"samples", int(t.value("samples").toArray().size())},
+                                            {"anchor", t.value("anchor").toDouble()}});
+        if (!t.isEmpty()) {
+            // Where the target shows in the viewer: on what was tracked at the playhead, until the clip's own
+            // Position carries that movement (Stabilize).
+            const double u = std::clamp(m_playhead - c->start, 0.0, c->duration);
+            double tx = t.value("x").toDouble(.5), ty = t.value("y").toDouble(.5);
+            const QJsonArray samples = t.value("samples").toArray();
+            if (samples.size() >= 2 && m_session.keyframes(c->id, "x").isEmpty()
+                && m_session.keyframes(c->id, "y").isEmpty()) {
+                QJsonObject a = samples.first().toObject(), b = a;
+                for (const QJsonValue &v : samples) {
+                    b = v.toObject();
+                    if (b.value("t").toDouble() >= u)
+                        break;
+                    a = b;
+                }
+                const double span = b.value("t").toDouble() - a.value("t").toDouble();
+                const double f = span > 1e-9 ? std::clamp((u - a.value("t").toDouble()) / span, 0.0, 1.0) : 1.0;
+                tx += a.value("dx").toDouble() * (1 - f) + b.value("dx").toDouble() * f;
+                ty += a.value("dy").toDouble() * (1 - f) + b.value("dy").toDouble() * f;
+            }
+            const QSizeF fit = fitSize(*c), canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+            const viewer::Layer placed = viewer::layerAt(*c, u);
+            const QPointF at = viewer::placement(placed, canvas)
+                                   .map(QPointF((0.5 + (tx - 0.5) * fit.width()) * canvas.width(),
+                                                (0.5 + (ty - 0.5) * fit.height()) * canvas.height()));
+            map.insert("trackView", QVariantMap{{"x", at.x() / canvas.width()},
+                                                {"y", at.y() / canvas.height()},
+                                                {"side", t.value("size").toDouble(.12) * fit.height() * placed.scale}});
+        }
         QVariantList targets;
         for (const Clip &other : m_view.clips)
             if (other.id != c->id && other.kind != QLatin1String("audio") && other.kind != QLatin1String("camera")
@@ -890,6 +921,15 @@ QVariantMap ProjectController::selected() const
         const auto spec = c->raw.value("shape").toObject();
         map.insert("shape",spec.toVariantMap());
         map.insert("shapeStroke",jsonColor(spec.value("outlineColor"),Qt::white));
+    }
+    if (const auto g = FrameRenderer::gizmo(m_view, c->id, m_playhead)) {
+        const auto point = [](QPointF p) { return QVariantList{p.x(), p.y()}; };
+        QVariantMap gizmo{{"o", point(g->origin)}, {"x", point(g->x)}, {"y", point(g->y)}, {"threeD", g->threeD}};
+        if (g->threeD)
+            gizmo.insert("z", point(g->z));
+        if (c->kind == QLatin1String("light"))
+            gizmo.insert("light", QVariantList{g->position[0], g->position[1], g->position[2]});
+        map.insert("gizmo", gizmo);
     }
     const QVariantList rgba = value(ClipProperty::Color).toList();
     if (rgba.size() == 4)
@@ -1842,7 +1882,9 @@ void ProjectController::setClipValue(const QString &key, const QVariant &value)
         const auto pick = [&](const char *name, double fallback) {
             return key.mid(6) == QLatin1String(name) ? value.toDouble() : t.value(QLatin1String(name)).toDouble(fallback);
         };
-        if (m_session.setTrackTarget(c->id, pick("x", .5), pick("y", .5), pick("size", .12)))
+        // Typed values keep the frame the target was placed at; a new target takes the playhead's.
+        const double anchor = t.isEmpty() ? m_playhead - c->start : t.value("anchor").toDouble();
+        if (m_session.setTrackTarget(c->id, pick("x", .5), pick("y", .5), pick("size", .12), anchor))
             refresh();
         return;
     }
@@ -2488,6 +2530,24 @@ void ProjectController::viewerGrab(double x, double y)
     if (c)
         m_grabLayer = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
     m_grabAt = QPointF(x * std::max(1, m_view.width), y * std::max(1, m_view.height));
+}
+
+void ProjectController::dragTrackTarget(double x, double y)
+{
+    const Clip *c = clip(primary());
+    if (!c || c->kind != QLatin1String("video") || !std::isfinite(x) || !std::isfinite(y))
+        return;
+    // Back through the layer's placement and fit: the target is a point of the clip's own picture.
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    const double u = std::clamp(m_playhead - c->start, 0.0, c->duration);
+    const QSizeF fit = fitSize(*c);
+    const QPointF local = viewer::placement(viewer::layerAt(*c, u), canvas)
+                              .inverted()
+                              .map(QPointF(x * canvas.width(), y * canvas.height()));
+    const double size = m_session.trackData(c->id).value("size").toDouble(.12);
+    if (m_session.setTrackTarget(c->id, (local.x() / canvas.width() - 0.5) / fit.width() + 0.5,
+                                 (local.y() / canvas.height() - 0.5) / fit.height() + 0.5, size, u))
+        refresh();
 }
 
 double ProjectController::viewerScale(double x, double y) const

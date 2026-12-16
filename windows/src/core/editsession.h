@@ -279,7 +279,8 @@ public:
     // --- Tracking (Model/Track.swift TrackData, stored in the clip's "track" object) ---------------
     // The target of the point tracker on the clip's picture: x, y (0..1, y down) and size (0.03..0.5,
     // a fraction of the picture's height). Changing it forgets what was measured. One undo step.
-    bool setTrackTarget(const QString &clipId, double x, double y, double size = 0.12);
+    // `anchor`: the clip-local second whose frame shows the target (where a measurement starts).
+    bool setTrackTarget(const QString &clipId, double x, double y, double size = 0.12, double anchor = 0);
     // What a measurement left on the clip (empty when none): x, y, size, anchor, samples [{t,dx,dy,rot,scl}],
     // planar, cuts, lostAt. Offsets are fractions of the frame, rotation in degrees.
     QJsonObject trackData(const QString &clipId) const;

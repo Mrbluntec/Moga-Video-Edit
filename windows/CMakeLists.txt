@@ -59,7 +59,7 @@ if(MOGA_BUILD_APP)
     )
     qt_add_resources(moga_video_edit mcp_catalog PREFIX /mcp BASE src/mcp FILES src/mcp/tools.json)
     set_source_files_properties(src/app/qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-    set(moga_qml Main Theme PanelFrame MogaButton ProjectPanel CompositionPanel InspectorPanel TimelinePanel
+    set(moga_qml Main Theme PanelFrame MogaButton ProjectPanel CompositionPanel ViewerGizmo InspectorPanel TimelinePanel
         ScrubValue MogaCombo MogaMenu MogaMenuItem MogaSeparator SplitHandleLine
         TransportIcon IconButton HomeScreen DockArea SourceMonitor ExportSheet Workspace ProjectTabs
         SettingsDialog AboutDialog ShortcutsDialog DialogFooter ToolPanel
