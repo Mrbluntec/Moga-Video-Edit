@@ -52,6 +52,15 @@ bool waitFor(const std::function<bool()> &done, int ms)
     return done();
 }
 
+// Every item of that name under `item`, walking the visual tree (Repeater delegates are not QObject children).
+void findAll(QQuickItem *item, const QString &name, QList<QQuickItem *> &out)
+{
+    if (item->objectName() == name)
+        out.push_back(item);
+    for (QQuickItem *child : item->childItems())
+        findAll(child, name, out);
+}
+
 QQuickItem *find(QQuickItem *item, const QString &name)
 {
     if (item->objectName() == name)
@@ -401,6 +410,88 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
                     while (maskCount() > masksBefore && c.canUndo())
                         c.undo();
                     check(maskCount() == masksBefore, "undo removes the first mask too");
+                }
+                // Rectangle mask tool: a drag in the viewer draws one mask (one undo step), then its handles resize / move it.
+                {
+                    const int before = maskCount(); // (an inner scope: it hides the timeline zoom's `before`, which is not used here)
+                    const auto lastMask = [&] {
+                        const std::optional<Clip> now = clipAt(c, "video", 0);
+                        const QJsonArray ms = now ? now->raw.value("vectorMasks").toArray() : QJsonArray();
+                        return ms.isEmpty() ? QJsonObject() : ms.last().toObject();
+                    };
+                    const auto handle = [&](const char *name) -> QQuickItem * {
+                        QList<QQuickItem *> items;
+                        findAll(window->contentItem(), QStringLiteral("maskHandle"), items);
+                        for (QQuickItem *item : items)
+                            if (item->isVisible() && item->property("handle").toString() == QLatin1String(name))
+                                return item;
+                        return nullptr;
+                    };
+                    const auto centreOf = [](QQuickItem *item) { return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)); };
+                    c.setMaskTool(QStringLiteral("rectangle"));
+                    spin(100);
+                    QQuickItem *area = find(window->contentItem(), QStringLiteral("maskCapture"));
+                    if (check(area && area->isVisible() && area->width() > 100 && c.maskTool() == "rectangle",
+                              "the rectangle mask tool covers the picture with a capture area")) {
+                        const auto at = [&](double fx, double fy) {
+                            return area->mapToScene(QPointF(area->width() * fx, area->height() * fy));
+                        };
+                        input.click(at(0.5, 0.5));
+                        check(maskCount() == before, "a click with the mask tool draws nothing");
+                        input.drag(at(0.3, 0.3), at(0.6, 0.6));
+                        check(maskCount() == before + 1 && lastMask().value("shape").toString() == "rectangle",
+                              "dragging with the mask tool draws a rectangle mask");
+                        check(near(lastMask().value("width").toDouble(), 0.3, 0.02) && near(lastMask().value("height").toDouble(), 0.3, 0.02),
+                              "its size is the dragged one");
+                        check(c.maskTool().isEmpty() && c.maskPicked() == before, "the tool ends after one shape and leaves it picked");
+                        c.undo();
+                        check(maskCount() == before, "one undo takes the whole drawn mask back");
+                        c.redo();
+                        spin(100);
+                        check(maskCount() == before + 1, "redo brings it back");
+                        // Undo drops the pick; the mask's centre grip is still there and picks it again.
+                        if (QQuickItem *pickGrip = handle("move")) {
+                            input.click(centreOf(pickGrip));
+                            spin(100);
+                        }
+                        check(c.maskPicked() == before, "a click on the centre grip picks the mask again");
+                        // The eight handles and the round grip are in the viewer now.
+                        QQuickItem *br = handle("bottomRight");
+                        QQuickItem *radius = handle("radius");
+                        QQuickItem *move = handle("move");
+                        if (check(br && radius && move, "the picked mask shows its handles")) {
+                            const double w0 = lastMask().value("width").toDouble();
+                            const QPointF g = centreOf(br);
+                            input.drag(g, g + QPointF(40, 30));
+                            check(lastMask().value("width").toDouble() > w0 + 0.01, "dragging a corner handle resizes the mask");
+                            c.undo();
+                            check(near(lastMask().value("width").toDouble(), w0, 1e-6), "one undo reverts the resize");
+                            spin(100);
+                            const double x0 = lastMask().value("x").toDouble();
+                            const QPointF m = centreOf(handle("move"));
+                            input.drag(m, m + QPointF(40, 0));
+                            check(lastMask().value("x").toDouble() > x0 + 0.01, "dragging the centre grip moves the mask");
+                            c.undo();
+                            check(near(lastMask().value("x").toDouble(), x0, 1e-6), "one undo reverts the move");
+                            spin(100);
+                            const QPointF rg = centreOf(handle("radius"));
+                            input.drag(rg, rg + QPointF(20, 0));
+                            check(lastMask().value("corner").toDouble() > 0.05, "dragging the round grip sets the corner radius");
+                            c.undo();
+                            spin(100);
+                        }
+                        // A press away from every grip still moves the layer (it passes through the overlay).
+                        const QPointF far = layer->mapToScene(QPointF(layer->width() * 0.93, layer->height() * 0.93));
+                        input.drag(far, far + QPointF(-30, 0));
+                        check(std::abs(c.selected().value("x").toDouble()) > 0.01, "a drag away from the grips still moves the layer");
+                        c.undo();
+                    }
+                    c.setMaskTool(QStringLiteral("ellipse"));
+                    input.key(Qt::Key_Escape);
+                    check(c.maskTool().isEmpty(), "Escape cancels the mask tool");
+                    while (maskCount() > before && c.canUndo())
+                        c.undo();
+                    check(maskCount() == before, "undo removes the drawn mask");
                 }
                 input.key(Qt::Key_Escape);
                 check(!window->property("penTool").toBool(), "Escape ends the Pen tool");

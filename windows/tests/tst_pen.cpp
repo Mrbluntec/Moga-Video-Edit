@@ -247,6 +247,41 @@ private slots:
         QVERIFY(s.project().clips.isEmpty());
     }
 
+    // A mask's offsetX / offsetY moves where its points are painted: presses are compared with them there, and
+    // what a drag stores is taken back by the offset (they used to be compared with the stored place).
+    void followsTheMaskOffset()
+    {
+        Rig r;
+        r.click({0.3, 0.3});
+        r.click({0.7, 0.3});
+        r.click({0.5, 0.7});
+        r.click({0.3, 0.3}); // closed: (0.3,0.3) (0.7,0.3) (0.5,0.7)
+        QVERIFY(r.session.setVectorMask(r.clip, 0, "offsetX", 0.1));
+        QVERIFY(r.session.setVectorMask(r.clip, 0, "offsetY", 0.05));
+        // Painted at (0.4,0.35) (0.8,0.35) (0.6,0.75). The stored place of a point is no longer on it.
+        QVERIFY(!r.pen.press({0.7, 0.3}, metrics(), false, 0));
+        const int depth = undoDepth(r.session);
+        r.stroke({0.8, 0.35}, {0.9, 0.45}, false);
+        QCOMPARE(undoDepth(r.session), depth + 1);
+        const QPointF v = pen::vertexAt(r.path(), 1);
+        QVERIFY(std::abs(v.x() - 0.8) < 1e-6 && std::abs(v.y() - 0.4) < 1e-6); // painted (0.9,0.45) minus the offset
+        const QImage img = render(r.session);
+        QVERIFY(lit(img, 0.63, 0.5));   // inside the painted triangle (0.4,0.35) (0.9,0.45) (0.6,0.75)
+        QVERIFY(!lit(img, 0.3, 0.3));
+        QVERIFY(!lit(img, 0.85, 0.7));
+        // The Pen on: a press on the painted edge puts a point there, in stored space.
+        QVERIFY(r.pen.press({0.65, 0.4}, metrics(), true, 0));
+        r.pen.release();
+        QCOMPARE(pen::count(r.path()), 4);
+        const QPointF added = pen::vertexAt(r.path(), 1);
+        QVERIFY(std::abs(added.x() - 0.55) < 0.03 && std::abs(added.y() - 0.35) < 0.03);
+        // A new point at the end of an open path is stored the same way.
+        r.pen.newPath();
+        r.click({0.2, 0.8});
+        r.click({0.4, 0.8});
+        QVERIFY(std::abs(pen::vertexAt(r.path(1), 1).x() - 0.4) < 1e-6); // a new mask has no offset
+    }
+
     // With the Pen off a press far from any point does nothing and leaves no undo step.
     void penOffOnlyGrabsPoints()
     {

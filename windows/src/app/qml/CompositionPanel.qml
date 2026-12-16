@@ -162,7 +162,7 @@ PanelFrame {
                 ViewerLayerControls {
                     objectName: "layerControls"
                     anchors.fill: parent
-                    visible: panel.layerControls && !panel.penTool && panel.comp.duration > 0
+                    visible: panel.layerControls && !panel.penTool && panel.controller.maskTool === "" && panel.comp.duration > 0
                     controller: panel.controller
                     onInteracted: panel.editingDone()
                 }
@@ -171,6 +171,14 @@ PanelFrame {
                     objectName: "penOverlay"
                     anchors.fill: parent
                     visible: panel.penTool || panel.layerControls
+                    controller: panel.controller
+                    onInteracted: panel.editingDone()
+                }
+                // Rectangle / ellipse masks: drawn by dragging with the shape tool, then resized and moved by handles.
+                MaskBoxOverlay {
+                    objectName: "maskOverlay"
+                    anchors.fill: parent
+                    visible: panel.penTool === false && (panel.layerControls || panel.controller.maskTool !== "")
                     controller: panel.controller
                     onInteracted: panel.editingDone()
                 }
@@ -401,6 +409,28 @@ PanelFrame {
                     tip: "Pen Tool (G)"
                     checked: panel.penTool
                     onClicked: panel.penToolToggled()
+                }
+                IconButton {
+                    objectName: "maskRectButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitWidth: 24
+                    implicitHeight: 22
+                    glyph: "maskRect"
+                    tip: "Rectangle Mask Tool: drag in the viewer to draw, then use the handles"
+                    checked: panel.controller.maskTool === "rectangle"
+                    onClicked: panel.controller.maskTool = panel.controller.maskTool === "rectangle" ? "" : "rectangle"
+                }
+                IconButton {
+                    objectName: "maskEllipseButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: transport.wide
+                    implicitWidth: 24
+                    implicitHeight: 22
+                    glyph: "maskEllipse"
+                    tip: "Ellipse Mask Tool: drag in the viewer to draw, then use the handles"
+                    checked: panel.controller.maskTool === "ellipse"
+                    onClicked: panel.controller.maskTool = panel.controller.maskTool === "ellipse" ? "" : "ellipse"
                 }
                 MogaCombo {
                     objectName: "viewerZoom"

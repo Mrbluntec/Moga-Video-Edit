@@ -1950,6 +1950,7 @@ void ProjectController::setPenOn(bool on)
     m_pen.release();
     m_penOn = on;
     if (on) {
+        setMaskTool(QString()); // one tool at a time
         pause();
         m_penPicked = QStringLiteral("?"); // read the picked clip again
         syncPen();
@@ -2112,6 +2113,133 @@ void ProjectController::penFinishOpen()
     }
     emit selectedChanged();
     setPenOn(false);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rectangle / ellipse mask handles
+
+void ProjectController::syncMaskBox()
+{
+    const Clip *c = clip(primary());
+    m_maskBox.setClip(c && maskable(*c) ? c->id : QString());
+}
+
+QString ProjectController::maskTool() const
+{
+    switch (m_maskBox.shape()) {
+    case moga::MaskBoxTool::Shape::Rectangle: return QStringLiteral("rectangle");
+    case moga::MaskBoxTool::Shape::Ellipse: return QStringLiteral("ellipse");
+    case moga::MaskBoxTool::Shape::Off: break;
+    }
+    return {};
+}
+
+void ProjectController::setMaskTool(const QString &shape)
+{
+    using Shape = moga::MaskBoxTool::Shape;
+    const Shape next = shape == QLatin1String("rectangle") ? Shape::Rectangle
+                     : shape == QLatin1String("ellipse") ? Shape::Ellipse : Shape::Off;
+    if (next == m_maskBox.shape())
+        return;
+    m_maskBox.release();
+    m_maskBox.setShape(next);
+    if (next != Shape::Off) {
+        if (m_penOn)
+            setPenOn(false);
+        pause();
+        syncMaskBox();
+    }
+    emit maskToolChanged();
+}
+
+int ProjectController::maskPicked() const
+{
+    const Clip *c = clip(primary());
+    return c && c->id == m_maskBox.clip() ? m_maskBox.picked() : -1;
+}
+
+QPointF ProjectController::frameToPicture(double x, double y, moga::viewer::Layer *out) const
+{
+    const Clip *c = clip(m_maskBox.clip());
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    viewer::Layer layer;
+    if (c)
+        layer = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
+    if (out)
+        *out = layer;
+    const QPointF p = viewer::placement(layer, canvas).inverted().map(QPointF(x * canvas.width(), y * canvas.height()));
+    return {p.x() / canvas.width(), p.y() / canvas.height()};
+}
+
+moga::MaskBoxTool::Metrics ProjectController::maskMetrics(double pictureHeight, const moga::viewer::Layer &layer) const
+{
+    moga::MaskBoxTool::Metrics metrics;
+    metrics.aspect = double(std::max(1, m_view.width)) / std::max(1, m_view.height);
+    const double pixels = std::max(1.0, pictureHeight) * std::max(0.05, layer.scale);
+    metrics.grip = 12.0 / pixels;
+    metrics.dragTol = 3.0 / pixels;
+    return metrics;
+}
+
+bool ProjectController::maskPress(double x, double y, double pictureHeight)
+{
+    syncMaskBox();
+    if (m_maskBox.clip().isEmpty())
+        return false;
+    viewer::Layer layer;
+    const QPointF at = frameToPicture(x, y, &layer);
+    const bool ok = m_maskBox.press(at, maskMetrics(pictureHeight, layer));
+    refresh();
+    emit selectedChanged();
+    emit maskToolChanged();
+    return ok;
+}
+
+void ProjectController::maskDrag(double x, double y, double pictureHeight, bool shift, bool alt)
+{
+    if (!m_maskBox.dragging())
+        return;
+    viewer::Layer layer;
+    const QPointF at = frameToPicture(x, y, &layer);
+    m_maskBox.drag(at, maskMetrics(pictureHeight, layer), shift, alt);
+    refresh();
+    emit selectedChanged();
+}
+
+void ProjectController::maskRelease()
+{
+    m_maskBox.release();
+    if (m_maskBox.drew()) { // one shape per activation: the handles take over
+        m_maskBox.clearDrew();
+        m_maskBox.setShape(moga::MaskBoxTool::Shape::Off);
+    }
+    refresh();
+    emit selectedChanged();
+    emit maskToolChanged();
+}
+
+QVariantList ProjectController::maskGrips()
+{
+    using moga::maskbox::Handle;
+    syncMaskBox();
+    QVariantList out;
+    const Clip *c = clip(m_maskBox.clip());
+    if (!c)
+        return out;
+    const QSizeF canvas(std::max(1, m_view.width), std::max(1, m_view.height));
+    const viewer::Layer layer = viewer::layerAt(*c, std::clamp(m_playhead - c->start, 0.0, c->duration));
+    const QTransform t = viewer::placement(layer, canvas);
+    static const QHash<int, QString> names{
+        {int(Handle::TopLeft), "topLeft"}, {int(Handle::Top), "top"}, {int(Handle::TopRight), "topRight"},
+        {int(Handle::Right), "right"}, {int(Handle::BottomRight), "bottomRight"}, {int(Handle::Bottom), "bottom"},
+        {int(Handle::BottomLeft), "bottomLeft"}, {int(Handle::Left), "left"}, {int(Handle::Move), "move"},
+        {int(Handle::Radius), "radius"}};
+    for (const moga::MaskBoxTool::Grip &g : m_maskBox.grips(canvas.width() / canvas.height())) {
+        const QPointF p = t.map(QPointF(g.at.x() * canvas.width(), g.at.y() * canvas.height()));
+        out.push_back(QVariantMap{{"mask", g.mask}, {"handle", names.value(int(g.handle))},
+                                  {"x", p.x() / canvas.width()}, {"y", p.y() / canvas.height()}});
+    }
+    return out;
 }
 
 void ProjectController::viewerGrab(double x, double y)

@@ -63,7 +63,7 @@ if(MOGA_BUILD_APP)
         ScrubValue MogaCombo MogaMenu MogaMenuItem MogaSeparator SplitHandleLine
         TransportIcon IconButton HomeScreen DockArea SourceMonitor ExportSheet Workspace ProjectTabs
         SettingsDialog AboutDialog ShortcutsDialog DialogFooter ToolPanel
-        SafeMarginsOverlay ViewerLayerControls PenOverlay)
+        SafeMarginsOverlay ViewerLayerControls PenOverlay MaskBoxOverlay)
     set(moga_qml_files)
     foreach(name IN LISTS moga_qml)
         set_source_files_properties(src/app/qml/${name}.qml PROPERTIES QT_RESOURCE_ALIAS ${name}.qml)

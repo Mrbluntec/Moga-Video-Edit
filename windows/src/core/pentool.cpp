@@ -46,6 +46,20 @@ QJsonObject PenTool::path(int mask) const
     return {};
 }
 
+QPointF PenTool::offset(int mask) const
+{
+    for (const Clip &c : m_session.project().clips) {
+        if (c.id != m_clip)
+            continue;
+        const QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        if (mask >= 0 && mask < masks.size()) {
+            const QJsonObject m = masks.at(mask).toObject();
+            return {m.value(QLatin1String("offsetX")).toDouble(0), m.value(QLatin1String("offsetY")).toDouble(0)};
+        }
+    }
+    return {};
+}
+
 bool PenTool::store(int mask, const QJsonObject &p) { return m_session.setVectorMaskPath(m_clip, mask, p); }
 
 bool PenTool::open(int mask) const { return !pen::isClosed(path(mask)); }
@@ -56,13 +70,14 @@ PenTool::Pick PenTool::pick(QPointF at, const Metrics &m, bool penOn) const
     // Tangent handles sit on top: the picked point's, and with the Pen on those of the mask in hand.
     for (int mi = masks - 1; mi >= 0; --mi) {
         const QJsonObject p = path(mi);
+        const QPointF here = at - offset(mi);
         for (int vi = pen::count(p) - 1; vi >= 0; --vi) {
             const bool shown = (mi == m_mask && vi == m_vertex) || (penOn && mi == m_mask);
             if (!shown)
                 continue;
-            if (pen::hasOut(p, vi) && distance(at, pen::outHandle(p, vi), m.aspect) <= m.vertexTol)
+            if (pen::hasOut(p, vi) && distance(here, pen::outHandle(p, vi), m.aspect) <= m.vertexTol)
                 return {Target::OutHandle, mi, vi};
-            if (pen::hasIn(p, vi) && distance(at, pen::inHandle(p, vi), m.aspect) <= m.vertexTol)
+            if (pen::hasIn(p, vi) && distance(here, pen::inHandle(p, vi), m.aspect) <= m.vertexTol)
                 return {Target::InHandle, mi, vi};
         }
     }
@@ -75,8 +90,9 @@ PenTool::Pick PenTool::pick(QPointF at, const Metrics &m, bool penOn) const
             order.push_back(mi);
     for (const int mi : order) {
         const QJsonObject p = path(mi);
+        const QPointF here = at - offset(mi);
         for (int vi = pen::count(p) - 1; vi >= 0; --vi)
-            if (distance(at, pen::vertexAt(p, vi), m.aspect) <= m.vertexTol)
+            if (distance(here, pen::vertexAt(p, vi), m.aspect) <= m.vertexTol)
                 return {Target::Vertex, mi, vi};
     }
     return {};
@@ -118,7 +134,8 @@ bool PenTool::press(QPointF at, const Metrics &m, bool penOn, double time)
         QJsonObject p = path(mi);
         if (pen::count(p) < 2)
             continue;
-        const auto edge = pen::closestPoint(p, at.x(), at.y(), m.aspect);
+        const QPointF here = at - offset(mi);
+        const auto edge = pen::closestPoint(p, here.x(), here.y(), m.aspect);
         if (!edge || edge->distance >= m.edgeTol)
             continue;
         m_session.beginGesture(QStringLiteral("Add Mask Point"));
@@ -140,14 +157,15 @@ bool PenTool::press(QPointF at, const Metrics &m, bool penOn, double time)
     if (m_mask >= 0 && m_mask < maskCount() && open(m_mask)) {
         QJsonObject p = path(m_mask);
         m_session.beginGesture(QStringLiteral("Add Mask Point"));
-        const int index = pen::append(p, at.x(), at.y());
+        const QPointF here = at - offset(m_mask);
+        const int index = pen::append(p, here.x(), here.y());
         const bool ok = store(m_mask, p);
         m_vertex = index;
         m_drag = Drag::Tangents;
         m_dragMask = m_mask;
         m_dragVertex = index;
         m_press = at;
-        m_vertexStart = at;
+        m_vertexStart = here;
         if (!ok)
             release();
         return ok;
@@ -194,7 +212,8 @@ void PenTool::drag(QPointF at, const Metrics &m, bool broken)
         if (distance(at, m_press, m.aspect) < m.dragTol)
             return;
         const QPointF v = pen::vertexAt(p, m_dragVertex);
-        pen::setTangents(p, m_dragVertex, at.x() - v.x(), at.y() - v.y());
+        const QPointF here = at - offset(m_dragMask);
+        pen::setTangents(p, m_dragVertex, here.x() - v.x(), here.y() - v.y());
         break;
     }
     case Drag::Vertex:
@@ -204,7 +223,8 @@ void PenTool::drag(QPointF at, const Metrics &m, bool broken)
     case Drag::InHandle:
     case Drag::OutHandle: {
         const QPointF v = pen::vertexAt(p, m_dragVertex);
-        pen::setHandle(p, m_dragVertex, m_drag == Drag::OutHandle, at.x() - v.x(), at.y() - v.y(), broken);
+        const QPointF here = at - offset(m_dragMask);
+        pen::setHandle(p, m_dragVertex, m_drag == Drag::OutHandle, here.x() - v.x(), here.y() - v.y(), broken);
         break;
     }
     case Drag::None:

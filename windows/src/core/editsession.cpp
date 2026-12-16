@@ -2860,6 +2860,66 @@ bool EditSession::removeVectorMask(const QString &clipId, int index)
     });
 }
 
+int EditSession::addVectorMaskBox(const QString &clipId, const QString &shape, double x, double y, double width,
+                                  double height)
+{
+    if ((shape != QLatin1String("rectangle") && shape != QLatin1String("ellipse")) || !std::isfinite(x)
+        || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height))
+        return -1;
+    int index = -1;
+    edit(QStringLiteral("Draw Mask"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        if (c.kind == kAudio || c.kind == QLatin1String("camera") || c.kind == QLatin1String("light"))
+            return false;
+        QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        QJsonObject mask = vmask::make(shape);
+        mask.insert("x", std::clamp(x, -1.0, 2.0));
+        mask.insert("y", std::clamp(y, -1.0, 2.0));
+        mask.insert("width", std::clamp(width, 0.01, 4.0));
+        mask.insert("height", std::clamp(height, 0.01, 4.0));
+        vmask::regenerate(mask);
+        index = int(masks.size());
+        masks.append(mask);
+        c.raw.insert(QLatin1String("vectorMasks"), masks);
+        return true;
+    });
+    return index;
+}
+
+bool EditSession::setVectorMaskBox(const QString &clipId, int index, double x, double y, double width, double height,
+                                   double corner)
+{
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height)
+        || !std::isfinite(corner))
+        return false;
+    return edit(QStringLiteral("Edit Mask"), false, [&](Project &p) {
+        const qsizetype i = indexOfClip(p, clipId);
+        if (i < 0 || isLocked(p, p.clips[i].trackId))
+            return false;
+        Clip &c = p.clips[i];
+        QJsonArray masks = c.raw.value(QLatin1String("vectorMasks")).toArray();
+        if (index < 0 || index >= masks.size())
+            return false;
+        QJsonObject mask = masks.at(index).toObject();
+        const QString shape = mask.value(QLatin1String("shape")).toString(QStringLiteral("rectangle"));
+        if (shape != QLatin1String("rectangle") && shape != QLatin1String("ellipse"))
+            return false;
+        mask.insert("x", std::clamp(x, -1.0, 2.0));
+        mask.insert("y", std::clamp(y, -1.0, 2.0));
+        mask.insert("width", std::clamp(width, 0.01, 4.0));
+        mask.insert("height", std::clamp(height, 0.01, 4.0));
+        if (corner >= 0 && shape == QLatin1String("rectangle"))
+            mask.insert("corner", std::clamp(corner, 0.0, 1.0));
+        vmask::regenerate(mask);
+        masks.replace(index, mask);
+        c.raw.insert(QLatin1String("vectorMasks"), masks);
+        return true;
+    });
+}
+
 namespace {
 
 // A path the Pen tool may store: vertices with finite numbers; `closed` needs three of them.

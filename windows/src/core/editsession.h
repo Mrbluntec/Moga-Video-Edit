@@ -223,6 +223,14 @@ public:
     // shape or its measures redraws the path (except for freeform masks).
     bool setVectorMask(const QString &clipId, int index, const QString &field, const QVariant &value);
     bool removeVectorMask(const QString &clipId, int index);
+    // The viewer's rectangle / ellipse handles (Windows addition; the Mac sets these in the Inspector): a new
+    // mask of `shape` (rectangle or ellipse) with this centre and size (fractions of the picture, the same
+    // limits as setVectorMask). Returns its index or -1.
+    int addVectorMaskBox(const QString &clipId, const QString &shape, double x, double y, double width, double height);
+    // Sets centre, size and (`corner` >= 0, rectangles) the corner radius of a rectangle or ellipse mask in one
+    // edit. False for any other shape: a path edited by hand is the Pen's.
+    bool setVectorMaskBox(const QString &clipId, int index, double x, double y, double width, double height,
+                          double corner = -1);
     // The Pen tool (PreviewView.swift VectorMaskHandles): a new freeform mask that starts with `path` (an
     // open path with no points when empty). Returns its index, or -1. One undo step.
     int addFreeformMask(const QString &clipId, const QJsonObject &path = {});

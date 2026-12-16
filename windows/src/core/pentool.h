@@ -40,6 +40,9 @@ public:
     // The path of a mask of the clip ({} when there is none).
     QJsonObject path(int mask) const;
     int maskCount() const;
+    // The mask's own offsetX / offsetY: its points are painted that far from where they are stored, so a
+    // press is compared with them after taking it off.
+    QPointF offset(int mask) const;
 
     enum class Target { None, Vertex, InHandle, OutHandle };
     struct Pick {

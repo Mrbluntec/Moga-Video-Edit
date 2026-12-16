@@ -66,6 +66,22 @@ Canvas {
             for (const p of [[2, 2], [11, 2], [2, 11], [11, 11]])
                 g.fillRect(p[0], p[1], 3, 3)
             break
+        case "maskRect": // rectangle mask tool
+            g.strokeRect(2.5, 4, 11, 8)
+            g.fillRect(1.5, 3, 2.4, 2.4)
+            g.fillRect(12.1, 10.6, 2.4, 2.4)
+            break
+        case "maskEllipse": // ellipse mask tool
+            g.save()
+            g.translate(8, 8)
+            g.scale(1, 8 / 11)
+            g.beginPath()
+            g.arc(0, 0, 5.5, 0, Math.PI * 2)
+            g.restore()
+            g.stroke()
+            g.fillRect(6.8, 2.8, 2.4, 2.4)
+            g.fillRect(6.8, 10.8, 2.4, 2.4)
+            break
         case "pen":
             g.beginPath()
             g.moveTo(3, 13)

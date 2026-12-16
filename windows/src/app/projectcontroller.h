@@ -2,6 +2,7 @@
 
 #include "editsession.h"
 #include "exporter.h"
+#include "maskboxtool.h"
 #include "pentool.h"
 #include "player.h"
 #include "projectio.h"
@@ -293,6 +294,22 @@ public:
     // x' = a x + c y + dx and y' = b x + d y + dy, all fractions of the frame (empty with no clip picked).
     Q_INVOKABLE QVariantList pictureToFrame() const;
 
+    // --- Rectangle / ellipse mask handles (MaskBoxOverlay.qml; Windows addition, the Mac uses the Inspector) ---
+    // maskTool: "" (off: the handles edit), "rectangle" or "ellipse" (a drag in the viewer draws one; the tool
+    // turns itself off after one shape, leaving it picked). Turning it on turns the Pen off. Points and
+    // `pictureHeight` are as for the Pen; a press .. release is one undo step.
+    Q_PROPERTY(QString maskTool READ maskTool WRITE setMaskTool NOTIFY maskToolChanged)
+    Q_PROPERTY(int maskPicked READ maskPicked NOTIFY maskToolChanged)
+    QString maskTool() const;
+    void setMaskTool(const QString &shape);
+    int maskPicked() const;
+    Q_INVOKABLE bool maskPress(double x, double y, double pictureHeight);
+    Q_INVOKABLE void maskDrag(double x, double y, double pictureHeight, bool shift, bool alt);
+    Q_INVOKABLE void maskRelease();
+    // The grips to show now, in the frame's fractions as the viewer shows them (the clip's placement and the
+    // masks' offsets included): [{mask, handle, x, y}], handle one of "topLeft", "top", ..., "move", "radius".
+    Q_INVOKABLE QVariantList maskGrips();
+
     // --- Handles of the picked layer in the viewer (ViewerLayerControls.qml) ---
     // viewerGrab notes where the pointer took a handle (fractions of the frame); viewerScale and
     // viewerRotation give the Scale / Rotation (degrees, clockwise) that follow the pointer from there.
@@ -368,6 +385,7 @@ signals:
     void proxiesChanged();
     void prefsChanged();
     void penChanged();
+    void maskToolChanged();
 
 private:
     void setStatus(const QString &message, bool isError);
@@ -404,6 +422,12 @@ private:
     moga::viewer::Layer m_grabLayer; // the picked layer when a viewer handle was taken
     QPointF m_grabAt;                // and where the pointer took it, in frame pixels
     void syncPen();
+    moga::MaskBoxTool m_maskBox{m_session};
+    void syncMaskBox();
+    // The point of the frame (fractions) as a point of the mask tool's clip's own picture, at the playhead; the
+    // metrics are the grab radii for a viewer `pictureHeight` pixels high.
+    QPointF frameToPicture(double x, double y, moga::viewer::Layer *layer = nullptr) const;
+    moga::MaskBoxTool::Metrics maskMetrics(double pictureHeight, const moga::viewer::Layer &layer) const;
     moga::Composition m_view; // timeline of the composition shown
     ProjectSnapshot m_snapshot;  // what the preview and the sound read: proxies where there are any
     ProjectSnapshot m_original;  // what an export reads: always the originals

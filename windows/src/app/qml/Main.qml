@@ -639,6 +639,8 @@ ApplicationWindow {
             MogaMenuItem { text: "Freeze Frame"; keys: "Alt+F"; enabled: clipMenu.picked; onTriggered: window.controller.freezeFrame() }
             MogaMenuItem { text: "Reverse"; keys: "Alt+R"; enabled: clipMenu.picked; onTriggered: window.controller.reverseSelection() }
             MogaMenuItem { objectName: "penMenu"; text: window.penTool ? "Exit Pen Tool" : "Pen Tool"; keys: "G"; onTriggered: window.penTool = !window.penTool }
+            MogaMenuItem { objectName: "rectMaskMenu"; text: window.controller.maskTool === "rectangle" ? "Exit Rectangle Mask Tool" : "Rectangle Mask Tool"; onTriggered: window.controller.maskTool = window.controller.maskTool === "rectangle" ? "" : "rectangle" }
+            MogaMenuItem { objectName: "ellipseMaskMenu"; text: window.controller.maskTool === "ellipse" ? "Exit Ellipse Mask Tool" : "Ellipse Mask Tool"; onTriggered: window.controller.maskTool = window.controller.maskTool === "ellipse" ? "" : "ellipse" }
             MogaMenuItem {
                 text: "3D Layer"
                 checkable: true
@@ -980,6 +982,8 @@ ApplicationWindow {
                 case Qt.Key_Escape:
                     if (window.penTool) {
                         window.penTool = false
+                    } else if (c.maskTool !== "") {
+                        c.maskTool = ""
                     } else if (window.viewerOnly) {
                         window.toggleViewerOnly()
                     } else {
