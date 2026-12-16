@@ -8,7 +8,7 @@ Assembly: el mismo programa, con su marca, su tema y las funciones que le faltab
 | Upstream | https://github.com/robbietilton/Editroom (remoto `upstream`) — el editor de Wonder Assembly, **Editroom**. A ese remoto no se le sube nunca |
 | Repositorio de la agencia | https://github.com/Mrbluntec/Moga-Video-Edit (remoto `origin`, público) |
 | Commit fijado | `e921fc7` — *Publish update feed for Editroom 1.2.2* (2026-11-30) |
-| Versión | 1.2.2 (build 23) |
+| Versión | macOS 1.3.2 (build 26) · Windows 0.1.0 preview (`windows/`, AGPL-3.0) |
 | Licencia | MIT — © 2026 Wonder Assembly LLC |
 | Rama de trabajo | `moga` — 41 commits por delante de `upstream/main`, que está 18 por detrás |
 | Nombre de la app | **Moga Video Edit** (id `com.moga.VideoEdit`; el ejecutable y el módulo siguen siendo `MogaVideoEdit`) |

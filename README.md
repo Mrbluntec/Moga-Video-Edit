@@ -44,14 +44,29 @@ Lo que añade:
   persigue al punto seguido), **mate de seguimiento** (Alfa/Luma) y **tracker de un punto**.
 - **Máscaras vectoriales y Pen Tool (`G`):** trazado Bézier libre en visor (De Casteljau,
   `⌥` para romper tangentes) con modos sumar, restar, intersecar, diferencia, difuminado y engorde.
-- **Efectos, transiciones y keyframes universales:** catálogo de **58 efectos GPU** (Deep Glow +
+- **Efectos, transiciones y keyframes universales:** catálogo de **59 efectos GPU** (Deep Glow +
   pack Studio After Effects 2027 + catálogo Deathcore), **42 transiciones**, formas, texto
   animado, partículas y keyframes para posición 3D, rotación XYZ, color, máscara, cámara, luces y FX.
 - **Línea de tiempo accesible:** cada clip es un elemento del lector de pantalla con su
   nombre, su pista y sus tiempos, y se recorre con Tab.
-- **74 herramientas MCP + Antigravity en Magic:** servidor en `127.0.0.1:47920` para que
+- **104 herramientas MCP + Antigravity en Magic:** servidor en `127.0.0.1:47920` para que
   agentes (Claude, Codex, **Antigravity `agy`**, ChatGPT o modelo local) monten la línea de tiempo,
   ajusten 3D/efectos/cámaras/luces, empaqueten y exporten sin tocar la interfaz.
+
+## Plataformas
+
+| | macOS | Windows |
+|---|---|---|
+| Código | `MogaVideoEdit/` (Swift 5 · SwiftUI + AppKit · Metal) | `windows/` (C++20 · Qt 6 · FFmpeg, escrito desde cero) |
+| Versión | 1.3.2 (build 26) | 0.1.0 preview (instalador Inno Setup) |
+| Licencia | MIT (upstream Editroom) | AGPL-3.0 (`windows/LICENSE`, avisos en `windows/THIRD-PARTY-NOTICES.txt`) |
+| MCP | 104 herramientas | 86 reales de 104 (el resto, «no soportado aún») |
+| Firma | ad-hoc, sin notarizar (vista previa) | sin firmar; ver `docs/WINDOWS-SIGNING.md` |
+
+Las dos versiones comparten la misma interfaz (tema `moga` y los otros 5), los mismos atajos
+(Ctrl en lugar de ⌘) y **abren siempre en la pantalla de inicio**; las pestañas de la sesión
+anterior se restauran detrás. Estado detallado de la paridad: [`docs/WINDOWS-PARITY.md`](docs/WINDOWS-PARITY.md)
+y [`docs/WINDOWS-UI-PARITY.md`](docs/WINDOWS-UI-PARITY.md).
 
 Documentación: [`PROJECT_MAP.md`](PROJECT_MAP.md) (arquitectura, tokens, módulo por
 módulo y checkpoint) y [`MOGA-CHANGES.md`](MOGA-CHANGES.md) (estado del fork, trampas y
