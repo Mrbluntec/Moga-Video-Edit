@@ -4,6 +4,7 @@
 #include "videosource.h"
 
 #include <QImageReader>
+#include <QMutex>
 
 #include <algorithm>
 #include <atomic>
@@ -34,13 +35,20 @@ QImage mediaThumbnail(const QString &path, const QString &kind, double duration)
 
 QImage mediaFrameAt(const QString &path, double seconds, QSize box)
 {
-    thread_local std::unique_ptr<VideoSource> source;
-    thread_local QString opened;
-    if (!source || opened != path) {
-        source = std::make_unique<VideoSource>();
-        opened = source->open(path) ? path : QString();
+    // One decoder for all callers, never destroyed: a thread_local one was torn down as its thread ended,
+    // under the Windows loader lock, where joining the decoder's own threads hangs the program on quit.
+    struct Cache {
+        QMutex mutex;
+        std::unique_ptr<VideoSource> source;
+        QString opened;
+    };
+    static Cache *const cache = new Cache;
+    const QMutexLocker lock(&cache->mutex);
+    if (!cache->source || cache->opened != path) {
+        cache->source = std::make_unique<VideoSource>();
+        cache->opened = cache->source->open(path) ? path : QString();
     }
-    return opened.isEmpty() ? QImage() : source->frameAt(std::max(0.0, seconds), box).copy();
+    return cache->opened.isEmpty() ? QImage() : cache->source->frameAt(std::max(0.0, seconds), box).copy();
 }
 
 QImage mediaWaveform(const QString &path, double from, double duration, const std::atomic<bool> &cancel)

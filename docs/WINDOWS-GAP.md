@@ -19,10 +19,10 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 3. **Interaccion directa en el visor**: titulos arrastrables, gizmo X/Y/Z, handles de tracking, HUD de camara; hoy solo capas visuales/mascaras. M-L, H.
 4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi, sin RAM-preview/Disk cache). L, H.
 5. **Panel Effects**: arrastrar sobre clip/timeline, miniaturas, galeria, grupo Adjust, presets Stylize (Windows: solo doble clic). M, H.
-6. **Gestos del timeline**: marquee, asas de fundido, linea de ganancia (rubber band), arrastrar borde de transicion, hover-scrub de clip. M, H.
+6. **Gestos del timeline**: marquee, asas de fundido, rubber band de ganancia y borde de transicion **HECHO (batch B)**; **sigue MISSING**: hover-scrub de clip. S, L.
 7. **Audio metering y scrub**: medidores por pista y de salida, Audio Scrubbing, track level en cabecera. M, H.
 8. **Editor de Shape y de Particulas en el Inspector** (tipo, w/h, esquinas, puntos, rate/life/speed/gravity...): el modelo/render existe, la UI no. M, M-H.
-9. **Sticky Edges** (retime ripplea vecinos) y **Filmstrips** en clips. M, M-H.
+9. ~~**Sticky Edges** y **Filmstrips**~~ **HECHO (batch B)**: Shift+R / chip Sticky (trim), chip Strip.
 10. **Export**: codec menu (HEVC, AV1, DNxHR, ProRes XQ, CineForm, UT, QT-RLE), Shape/reframe 9:16-1:1-4:5, Background, HDR HLG, MP3, EXR, FCPXML (parte limitada por el FFmpeg LGPL). M-L, M-H.
 11. **Tracking UI**: seccion Track del Inspector, target en el visor, stabilize/apply (hoy solo MCP). M, M-H.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
@@ -133,7 +133,7 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Transitions | 42 transiciones (`TransitionKind`) | HAS (UI lista 42, compositor las dibuja) | `InspectorPanel.qml:1624-1626`, `media/transitions.cpp` | - | - |
 | Transitions | Add Dissolve en playhead (Ctrl+D) | HAS | `Main.qml:660` | - | - |
 | Transitions | Transicion In/Out por clip + longitud | HAS | `InspectorPanel.qml:1619-1650`, `setTransitionKind/Duration` | - | - |
-| Transitions | Arrastrar el borde de la transicion en el timeline | MISSING | `TimelinePanel.qml` | M | M |
+| Transitions | Arrastrar el borde de la transicion en el timeline | HAS (batch B: 0.1-5 s, un paso de deshacer, el dip crece a ambos lados) | `TimelinePanel.qml` (`transitionMark`), `EditSession::transitionSpan` | - | - |
 | Transitions | Aplicar desde el panel por drag | MISSING | ver Effects | M | M |
 | Transitions | Menu contextual Transition In/Out (por clip) | PARTIAL: Add Dissolve / Remove Transition | `TimelinePanel.qml:960-1000` | S | L |
 
@@ -181,15 +181,15 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
 | Timeline | Mover/recortar clips, split, Cut tool, snap, Ctrl/Shift seleccionar | HAS | `TimelinePanel.qml:840-930` | - | - |
-| Timeline | Marquee (seleccion por caja) | MISSING | sin hits | S | M |
-| Timeline | Asas de fundido arrastrables en el clip | MISSING (fades en Inspector) | `InspectorPanel.qml:1653-1690` | M | M |
-| Timeline | Linea de ganancia (rubber band) en clips de audio | MISSING (volumen por Inspector) | - | M | M |
+| Timeline | Marquee (seleccion por caja) | HAS (batch B: incluye enlazados, salta pistas bloqueadas, Shift/Ctrl suma) | `TimelinePanel.qml`, `selectClips` | - | - |
+| Timeline | Asas de fundido arrastrables en el clip | HAS (batch B: como Mac, solo en clips que ya tienen fundido; un paso de deshacer) | `TimelinePanel.qml` | - | - |
+| Timeline | Linea de ganancia (rubber band) en clips de audio | HAS (batch B: arrastrar -60..+12 dB, doble clic 0 dB) | `TimelinePanel.qml`, `dragValue` | - | - |
 | Timeline | Copiar / Cortar / Pegar clips (Ctrl+C/X/V) | HAS (batch A: pega en el playhead, offsets relativos, misma pista, un paso de deshacer, pistas bloqueadas respetadas) | `Main.qml:974-975` solo Shift+C/V; Edit menu sin Cut/Copy/Paste; sin invokable | M | H |
 | Timeline | Duplicate (Ctrl+Shift+D) | HAS | `duplicateSelection` | - | - |
 | Timeline | Delete / Ripple Delete / Ripple Trim Start-End / Close All Gaps | HAS | `Main.qml:741-745` | - | - |
 | Timeline | Borrar un hueco concreto (Delete Gap) | MISSING (solo Close All Gaps) | `projectcontroller.h` | S | L |
-| Timeline | Sticky Edges (el vecino sigue al retime) | MISSING (retirado) | `TimelinePanel.qml:17-20` | M | M |
-| Timeline | Filmstrips (miniaturas en el clip) | MISSING (solo waveform de audio) | `TimelinePanel.qml:17,739` | M | M |
+| Timeline | Sticky Edges (el vecino sigue al retime) | PARTIAL (batch B: en el trim, `EditSession::trimSticky`; Mac tambien lo aplica a otras operaciones como pegar/insertar, Windows no) | `tst_gestures.cpp`, selftest | S | L |
+| Timeline | Filmstrips (miniaturas en el clip) | HAS (batch B: solo mosaicos visibles, `image://skim`; chip Strip) | `TimelinePanel.qml` | - | - |
 | Timeline | Waveform en clips de audio | HAS | `TimelinePanel.qml:739`, `WaveformProvider` | - | - |
 | Timeline | Skimming (K) y Snapping (N) | HAS | `Main.qml` View | - | - |
 | Timeline | Zoom in/out/fit (x1.4) | HAS | `Main.qml` View | - | - |
@@ -376,7 +376,7 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Menus | Clip (todo el menu: split ... Add Track) | HAS | `Main.qml:650-780` | - | - |
 | Menus | Mark (In, Out, Clear, Marker) | HAS | `Main.qml:779-781` | - | - |
 | Menus | View: Zoom, Snapping, Skimming, Loop, Full Screen | HAS | `Main.qml` | - | - |
-| Menus | View: Sticky Edges, Audio Scrubbing, Filmstrips | MISSING | ver Timeline | M | M |
+| Menus | View: Sticky Edges, Audio Scrubbing, Filmstrips | PARTIAL: Sticky Edges y Filmstrips (batch B); falta Audio Scrubbing | ver Timeline | M | M |
 | Menus | Window: Media/Effects/Text&Shapes/Color/Inspector, Previous/Next Tab, 5 workspaces | HAS | `Main.qml` | - | - |
 | Menus | Help: Shortcuts, About, Licenses | HAS | `Main.qml:820` | - | - |
 | Menus | Import Lottie | HAS (extra Windows) | `Main.qml` | - | - |
@@ -389,7 +389,7 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 | Shortcuts | New/Open/Save/SaveAs/Import/Export/Close/Undo/Redo | HAS (Ctrl en vez de Cmd) | `Main.qml:960-980` | - | - |
 | Shortcuts | Transport (Space, frame, edit, loop L, F), tools V/A/C, M, I/O, Shift+X | HAS | `Main.qml:990-1010` | - | - |
 | Shortcuts | Clip: split, dissolve, detach, duplicate, freeze, reverse, copy/paste props/grade, ripple, reveal | HAS | `Main.qml` | - | - |
-| Shortcuts | Sticky (Shift+R), Audio Scrubbing (Shift+S), Package (Ctrl+Shift+P) | MISSING | ver Settings/Timeline | S | L |
+| Shortcuts | Sticky (Shift+R), Audio Scrubbing (Shift+S), Package (Ctrl+Shift+P) | PARTIAL: Shift+R (batch B) | ver Settings/Timeline | S | L |
 | Shortcuts | U/P/S/R/T reveal de propiedades | MISSING | `docs/WINDOWS-UI-PARITY.md` | M | M |
 | Shortcuts | G (Pen), `'` (Safe margins), Ctrl+Shift+[ ] | HAS | `Main.qml` | - | - |
 | Shortcuts | Atajos reconfigurables + `list_shortcuts/set_shortcut` | MISSING | `mcptools.cpp:35-36` | M | M |

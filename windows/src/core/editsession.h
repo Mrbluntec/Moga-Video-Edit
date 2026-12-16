@@ -115,6 +115,12 @@ public:
     bool moveClips(const QStringList &clipIds, double deltaTime, int deltaTrack = 0);
     bool trimStart(const QString &clipId, double newStart); // timeline seconds
     bool trimEnd(const QString &clipId, double newEnd);
+    // Sticky Edges (Mac updateStickyTrim): the clip keeps its start (trimming its head takes footage off
+    // the front) and what touches or gets run into by its end rides along, linked partners too. A head
+    // edge with nothing against it trims freely. A drag, like trimStart and trimEnd.
+    bool trimSticky(const QString &clipId, double to, bool left);
+    // The stretch of the timeline the clip's incoming transition covers (Project.transitionSpan).
+    std::optional<std::pair<double, double>> transitionSpan(const QString &clipId) const;
     QStringList splitAt(double time, const QStringList &clipIds = {}); // empty = all under `time`
     bool deleteClips(const QStringList &clipIds, bool ripple = false);
     QStringList duplicate(const QStringList &clipIds);

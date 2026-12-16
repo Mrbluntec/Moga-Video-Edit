@@ -793,6 +793,8 @@ ApplicationWindow {
             MogaMenuItem { text: "Zoom to Fit"; keys: "Ctrl+0"; onTriggered: timeline.fit() }
             MogaSeparator {}
             MogaMenuItem { text: "Snapping"; keys: "N"; checkable: true; checked: window.controller.snapping; onTriggered: window.controller.snapping = checked }
+            MogaMenuItem { text: "Sticky Edges"; keys: "Shift+R"; checkable: true; checked: timeline.sticky; onTriggered: timeline.toggleSticky() }
+            MogaMenuItem { text: "Filmstrips"; checkable: true; checked: timeline.filmstrips; onTriggered: timeline.toggleFilmstrips() }
             MogaMenuItem { text: "Skimming"; keys: "K"; checkable: true; checked: timeline.skimming; onTriggered: timeline.toggleSkimming() }
             MogaMenuItem { text: "Loop Playback"; keys: "L"; checkable: true; checked: viewer.loop; onTriggered: viewer.loop = checked }
             MogaSeparator {}
@@ -1006,6 +1008,7 @@ ApplicationWindow {
                 case Qt.Key_V:
                 case Qt.Key_A: timeline.tool = "select"; break
                 case Qt.Key_N: c.snapping = !c.snapping; break
+                case Qt.Key_R: if (shift) timeline.toggleSticky(); else used = false; break
                 case Qt.Key_I: c.setRangePoint(true); break
                 case Qt.Key_O: c.setRangePoint(false); break
                 case Qt.Key_X: if (shift) c.clearRange(); else used = false; break

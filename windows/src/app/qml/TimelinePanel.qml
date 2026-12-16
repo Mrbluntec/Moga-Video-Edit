@@ -14,9 +14,28 @@ Rectangle {
         skimming = !skimming
         controller.setPref("timeline.skimming", skimming)
     }
-    // The Mac toolbar's Strip (filmstrips), Sticky Edges and Audio Scrubbing are not here: Windows draws no
-    // filmstrips, does not ripple neighbours when a clip's length changes and does not play sound while
-    // scrubbing, so a switch for them would do nothing (see docs/WINDOWS-UI-PARITY.md, "Pendiente").
+    // Sticky Edges (Shift+R): a trimmed edge carries what touches the clip's end (ProjectController::drag).
+    // Filmstrips: frames along video clips. (The Mac's Audio Scrubbing is not here: Windows plays no sound
+    // while scrubbing.)
+    readonly property bool sticky: (controller.prefsRevision, controller.pref("timeline.sticky", false) === true)
+    readonly property bool filmstrips: (controller.prefsRevision, controller.pref("timeline.filmstrips", true) === true)
+    function toggleSticky() { controller.setPref("timeline.sticky", !sticky) }
+    function toggleFilmstrips() { controller.setPref("timeline.filmstrips", !filmstrips) }
+    // The marquee being drawn (lane coordinates), and the value shown by the pointer while dragging.
+    property var marquee: null
+    property var bubble: null
+    // The Mac's gain line: 0 dB at 0.3 of the clip's height, +12 at 0.1, -60 at 0.92.
+    function gainNorm(db) { return db >= 0 ? 0.3 - db / 12 * 0.2 : 0.3 - db / 60 * 0.62 }
+    function gainFromNorm(norm) {
+        const n = Math.max(0.1, Math.min(0.92, norm))
+        const db = Math.round((n <= 0.3 ? (0.3 - n) / 0.2 * 12 : -(n - 0.3) / 0.62 * 60) * 10) / 10
+        return db <= -59.5 ? -60 : db
+    }
+    // Where the fade dot of a clip sits, from the clip's left edge: at the end of the ramp, kept inside.
+    function fadeHandleX(clip, width, fadeIn) {
+        const raw = fadeIn ? clip.fadeIn * pps : width - clip.fadeOut * pps
+        return Math.max(6, Math.min(width - 6, raw))
+    }
     // Pen Tool (G): lit here and in the viewer; the window owns the state.
     property bool penActive: false
     signal penToggled
@@ -401,6 +420,20 @@ Rectangle {
             tip: "Snapping (N)"
             active: timeline.controller.snapping
             onClicked: timeline.controller.snapping = !timeline.controller.snapping
+        }
+        ToolButton {
+            objectName: "stickyChip"
+            text: "Sticky"
+            tip: "Sticky Edges (Shift+R)"
+            active: timeline.sticky
+            onClicked: timeline.toggleSticky()
+        }
+        ToolButton {
+            objectName: "stripChip"
+            text: "Strip"
+            tip: "Filmstrips"
+            active: timeline.filmstrips
+            onClicked: timeline.toggleFilmstrips()
         }
         ToolButton {
             text: "Skim"
@@ -865,8 +898,47 @@ Rectangle {
                         Rectangle {
                             width: Math.min(block.width, block.modelData.transition * timeline.pps)
                             height: parent.height
-                            visible: width > 0
+                            visible: width > 0 && block.modelData.spanFrom === undefined
                             color: "#66a3e635"
+                        }
+                        // Filmstrip: one frame per tile, only the tiles in view (the Mac's drawFilmstrip).
+                        Item {
+                            id: strip
+                            anchors.fill: parent
+                            readonly property var asset: timeline.filmstrips && block.modelData.kind === "video" && block.modelData.assetId
+                                ? timeline.controller.media.find(item => item.id === block.modelData.assetId) ?? null : null
+                            readonly property bool usable: asset !== null && !asset.offline && asset.kind !== "audio"
+                            readonly property real tile: Math.round(height * 16 / 9)
+                            readonly property int first: Math.max(0, Math.floor(-block.x / tile))
+                            readonly property int count: usable && block.visible
+                                ? Math.max(0, Math.ceil(Math.min(block.width, lanes.width - block.x) / tile) - first) : 0
+                            opacity: 0.6
+                            Repeater {
+                                model: strip.count
+                                delegate: Image {
+                                    required property int index
+                                    objectName: "filmFrame"
+                                    x: (strip.first + index) * strip.tile
+                                    width: strip.tile
+                                    height: strip.height
+                                    asynchronous: true
+                                    fillMode: Image.PreserveAspectCrop
+                                    clip: true
+                                    source: {
+                                        if (!strip.usable)
+                                            return ""
+                                        const clip = block.modelData, asset = strip.asset
+                                        const url = Qt.btoa(encodeURIComponent(asset.url.toString())).replace(/\//g, "_")
+                                        if (asset.kind === "image")
+                                            return "image://thumb/image/0/" + url
+                                        const local = x / timeline.pps * (clip.speed > 0 ? clip.speed : 1)
+                                        let at = (clip.sourceStart || 0) + local
+                                        if (clip.reversed)
+                                            at = asset.duration - at
+                                        return "image://skim/" + Math.max(0, Math.min(asset.duration - 0.05, at)).toFixed(1) + "/" + url
+                                    }
+                                }
+                            }
                         }
                         Image {
                             anchors.fill: parent
@@ -885,6 +957,53 @@ Rectangle {
                             color: Theme.text
                             font.pixelSize: 11
                         }
+                        // Fades: the ramp's line, and its dot for the fades that are set (Mac fade handles).
+                        Canvas {
+                            anchors.fill: parent
+                            visible: block.modelData.fadeIn > 0 || block.modelData.fadeOut > 0
+                            readonly property real rampIn: block.modelData.fadeIn * timeline.pps
+                            readonly property real rampOut: block.modelData.fadeOut * timeline.pps
+                            onRampInChanged: requestPaint()
+                            onRampOutChanged: requestPaint()
+                            onWidthChanged: requestPaint()
+                            onPaint: {
+                                const g = getContext("2d")
+                                g.reset()
+                                g.fillStyle = "rgba(0,0,0,0.45)"
+                                g.strokeStyle = "rgba(255,255,255,0.8)"
+                                g.lineWidth = 1
+                                for (const ramp of [{ w: rampIn, x: 0, s: 1 }, { w: rampOut, x: width, s: -1 }]) {
+                                    if (ramp.w <= 0)
+                                        continue
+                                    g.beginPath()
+                                    g.moveTo(ramp.x, height); g.lineTo(ramp.x, 0); g.lineTo(ramp.x + ramp.s * ramp.w, 0)
+                                    g.closePath(); g.fill()
+                                    g.beginPath()
+                                    g.moveTo(ramp.x, height); g.lineTo(ramp.x + ramp.s * ramp.w, 0); g.stroke()
+                                }
+                            }
+                        }
+                        Repeater {
+                            model: block.width > 36 && (block.modelData.fadeIn > 0 || block.modelData.fadeOut > 0) ? 2 : 0
+                            delegate: Rectangle {
+                                required property int index
+                                objectName: index === 0 ? "fadeInDot" : "fadeOutDot"
+                                x: timeline.fadeHandleX(block.modelData, block.width, index === 0) - 4
+                                y: 1
+                                width: 8; height: 8; radius: 4
+                                color: Theme.text
+                                border.color: Theme.bg
+                            }
+                        }
+                        // The gain line of an audio clip: drag it up or down, double-click for 0 dB.
+                        Rectangle {
+                            objectName: "gainLine"
+                            visible: block.modelData.kind === "audio"
+                            y: Math.round(timeline.gainNorm(block.modelData.gain) * block.height)
+                            width: parent.width
+                            height: 1
+                            color: "#ccffd36b"
+                        }
                         Repeater {
                             model: block.modelData.keys
                             delegate: Rectangle {
@@ -902,6 +1021,60 @@ Rectangle {
                         }
                     }
                 }
+            }
+        }
+
+        // Transition marks over the stretch each covers; the edge away from the cut drags its length.
+        Repeater {
+            model: {
+                const marks = []
+                const rows = timeline.controller.rows
+                for (let row = 0; row < rows.length; ++row)
+                    for (const clip of rows[row].clips)
+                        if (clip.spanFrom !== undefined)
+                            marks.push({ row: row, from: clip.spanFrom, to: clip.spanTo })
+                return marks
+            }
+            delegate: Rectangle {
+                required property var modelData
+                objectName: "transitionMark"
+                x: modelData.from * timeline.pps - timeline.scrollX
+                y: modelData.row * timeline.rowHeight - timeline.scrollY + 6
+                width: Math.max(4, (modelData.to - modelData.from) * timeline.pps)
+                height: timeline.rowHeight - 12
+                color: "#55a3e635"
+                border.color: "#a3e635"
+                radius: 2
+            }
+        }
+
+        Rectangle {
+            visible: timeline.marquee !== null
+            x: timeline.marquee?.x ?? 0
+            y: timeline.marquee?.y ?? 0
+            width: timeline.marquee?.w ?? 0
+            height: timeline.marquee?.h ?? 0
+            color: Qt.alpha(Theme.accent, 0.12)
+            border.color: Theme.accent
+        }
+        Rectangle {
+            visible: timeline.bubble !== null
+            x: Math.min(lanes.width - width, Math.max(0, (timeline.bubble?.x ?? 0) + 12))
+            y: Math.max(0, (timeline.bubble?.y ?? 0) - 24)
+            z: 2
+            width: bubbleText.width + 12
+            height: 18
+            radius: 4
+            color: Theme.raised
+            border.color: Theme.border
+            Text {
+                id: bubbleText
+                objectName: "dragBubble"
+                anchors.centerIn: parent
+                text: timeline.bubble?.text ?? ""
+                color: Theme.text
+                font.pixelSize: 10
+                font.family: Theme.mono
             }
         }
 
@@ -927,6 +1100,8 @@ Rectangle {
             cursorShape: timeline.tool === "cut" ? Qt.CrossCursor
                        : (press && press.dragging ? press.mode : hoverMode) === "move" ? Qt.SizeAllCursor
                        : (press && press.dragging ? press.mode : hoverMode) === "key" ? Qt.PointingHandCursor
+                       : (press && press.dragging ? press.mode : hoverMode) === "gain" ? Qt.SizeVerCursor
+                       : (press && press.dragging ? press.mode : hoverMode).startsWith("fade") ? Qt.PointingHandCursor
                        : (press && press.dragging ? press.mode : hoverMode) !== "" ? Qt.SizeHorCursor : Qt.ArrowCursor
             acceptedButtons: Qt.LeftButton | Qt.RightButton
 
@@ -935,6 +1110,20 @@ Rectangle {
                 const rows = timeline.controller.rows
                 if (row < 0 || row >= rows.length)
                     return null
+                const inRow = my + timeline.scrollY - row * timeline.rowHeight
+                // A transition mark's edge away from its cut comes before the clips under it.
+                if (!rows[row].locked) {
+                    for (const clip of rows[row].clips) {
+                        if (clip.spanFrom === undefined || inRow < 6 || inRow > timeline.rowHeight - 6)
+                            continue
+                        const cut = clip.start * timeline.pps - timeline.scrollX
+                        for (const t of [clip.spanFrom, clip.spanTo]) {
+                            const ex = t * timeline.pps - timeline.scrollX
+                            if (Math.abs(ex - cut) > 6 && Math.abs(mx - ex) <= 4)
+                                return { clip: clip, mode: "transition", row: row, outward: ex < cut ? -1 : 1 }
+                        }
+                    }
+                }
                 for (const clip of rows[row].clips) {
                     const left = clip.start * timeline.pps - timeline.scrollX
                     const right = left + clip.duration * timeline.pps
@@ -946,8 +1135,25 @@ Rectangle {
                     }
                     if (mx < left || mx >= right)
                         continue
-                    const edge = Math.min(7, (right - left) / 4)
-                    const mode = mx - left < edge ? "trimStart" : right - mx <= edge ? "trimEnd" : "move"
+                    const width = right - left
+                    // Fade dots only for fades set: an unset one has no dot, so the edges always trim.
+                    if (width > 36 && (clip.fadeIn > 0 || clip.fadeOut > 0) && inRow < 3 + 17) {
+                        const hi = left + timeline.fadeHandleX(clip, width, true)
+                        const ho = left + timeline.fadeHandleX(clip, width, false)
+                        const di = clip.fadeIn > 0 ? Math.abs(mx - hi) : Infinity
+                        const dout = clip.fadeOut > 0 ? Math.abs(mx - ho) : Infinity
+                        if (Math.min(di, dout) <= 7) {
+                            let takeIn = di <= dout
+                            if (Math.abs(hi - ho) < 8 && clip.fadeIn > 0 && clip.fadeOut > 0)
+                                takeIn = clip.fadeIn !== clip.fadeOut ? clip.fadeIn > clip.fadeOut : mx < hi
+                            return { clip: clip, mode: takeIn ? "fadeIn" : "fadeOut", row: row }
+                        }
+                    }
+                    const edge = Math.min(7, width / 4)
+                    let mode = mx - left < edge ? "trimStart" : right - mx <= edge ? "trimEnd" : "move"
+                    if (mode === "move" && clip.kind === "audio" && !rows[row].locked
+                        && Math.abs(inRow - 3 - timeline.gainNorm(clip.gain) * (timeline.rowHeight - 6)) <= 3.5)
+                        mode = "gain"
                     return { clip: clip, mode: mode, row: row }
                 }
                 return null
@@ -958,10 +1164,31 @@ Rectangle {
                     timeline.keyDrag = null
                     if (drag && drag.to !== drag.from)
                         timeline.controller.moveClipKeys(drag.id, drag.from, drag.to)
-                } else if (press && press.dragging) {
+                } else if (press && press.dragging && !press.marquee) {
                     timeline.controller.endDrag()
                 }
+                timeline.marquee = null
+                timeline.bubble = null
                 press = null
+            }
+            // The clips the box touches, plus what was selected before a Shift/Ctrl marquee.
+            function drawMarquee(mx, my) {
+                const cx = mx + timeline.scrollX, cy = my + timeline.scrollY
+                const left = Math.min(cx, press.contentX), right = Math.max(cx, press.contentX)
+                const top = Math.min(cy, press.contentY), bottom = Math.max(cy, press.contentY)
+                timeline.marquee = { x: left - timeline.scrollX, y: top - timeline.scrollY, w: right - left, h: bottom - top }
+                const ids = press.base.slice()
+                const rows = timeline.controller.rows
+                for (let row = 0; row < rows.length; ++row) {
+                    const y = row * timeline.rowHeight
+                    if (rows[row].locked || bottom < y + 3 || top > y + timeline.rowHeight - 3)
+                        continue
+                    for (const clip of rows[row].clips)
+                        if (clip.start * timeline.pps <= right && (clip.start + clip.duration) * timeline.pps >= left
+                            && ids.indexOf(clip.id) < 0)
+                            ids.push(clip.id)
+                }
+                timeline.controller.selectClips(ids)
             }
 
             onPressed: mouse => {
@@ -988,9 +1215,13 @@ Rectangle {
                     return
                 }
                 if (!found) {
-                    timeline.controller.clearSelection()
-                    timeline.controller.playhead = time
-                    press = { scrub: true }
+                    // Empty lane: a click moves the playhead, a drag draws a marquee (Shift/Ctrl adds to it).
+                    const extend = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+                    if (!extend)
+                        timeline.controller.clearSelection()
+                    press = { marquee: true, mode: "", x: mouse.x, y: mouse.y, contentX: mouse.x + timeline.scrollX,
+                              contentY: mouse.y + timeline.scrollY, time: time, dragging: false,
+                              base: extend ? timeline.controller.selection.slice() : [] }
                     return
                 }
                 if (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) {
@@ -1008,7 +1239,9 @@ Rectangle {
                     return
                 }
                 press = { scrub: false, id: found.clip.id, mode: found.mode, row: found.row,
-                          x: mouse.x, contentX: mouse.x + timeline.scrollX, y: mouse.y, dragging: false }
+                          x: mouse.x, contentX: mouse.x + timeline.scrollX, y: mouse.y, dragging: false,
+                          gain: found.clip.gain, start: found.clip.start, dip: found.clip.dip === true,
+                          outward: found.outward ?? 1 }
             }
             onPositionChanged: mouse => {
                 if (!pressed) {
@@ -1018,8 +1251,14 @@ Rectangle {
                 }
                 if (!press)
                     return
-                if (press.scrub) {
-                    timeline.controller.playhead = (mouse.x + timeline.scrollX) / timeline.pps
+                if (press.marquee) {
+                    if (!press.dragging) {
+                        if (Math.abs(mouse.x - press.x) < 4 && Math.abs(mouse.y - press.y) < 4)
+                            return
+                        timeline.zoom = timeline.pps
+                        press = Object.assign({}, press, { dragging: true })
+                    }
+                    drawMarquee(mouse.x, mouse.y)
                     return
                 }
                 if (press.mode === "key") {
@@ -1039,18 +1278,51 @@ Rectangle {
                     next = Object.assign({}, next, { dragging: true })
                     press = next
                 }
+                if (next.mode === "gain") {
+                    const height = timeline.rowHeight - 6
+                    const db = timeline.gainFromNorm(timeline.gainNorm(next.gain) + (mouse.y - next.y) / height)
+                    timeline.controller.dragValue(db)
+                    timeline.bubble = { text: (db > 0 ? "+" : "") + db.toFixed(1) + " dB", x: mouse.x, y: mouse.y }
+                    return
+                }
+                if (next.mode === "transition") {
+                    const fps = timeline.controller.composition.fps
+                    const reach = Math.max(0, ((mouse.x + timeline.scrollX) / timeline.pps - next.start) * next.outward)
+                                  * (next.dip ? 2 : 1)
+                    const length = Math.min(5, Math.max(0.1, Math.round(reach * fps) / fps))
+                    timeline.controller.dragValue(length)
+                    timeline.bubble = { text: length.toFixed(2) + "s", x: mouse.x, y: mouse.y }
+                    return
+                }
                 timeline.controller.drag((mouse.x + timeline.scrollX - next.contentX) / timeline.pps,
                                          timeline.rowAt(mouse.y) - next.row, 8 / timeline.pps)
+                if (next.mode === "fadeIn" || next.mode === "fadeOut") {
+                    const clips = timeline.controller.rows[next.row].clips
+                    const clip = clips.find(c => c.id === next.id)
+                    if (clip)
+                        timeline.bubble = { text: clip[next.mode].toFixed(2) + "s", x: mouse.x, y: mouse.y }
+                }
             }
             onReleased: {
                 // A plain click on one clip of a larger selection narrows it to that clip.
-                if (press && !press.scrub && !press.dragging && press.mode !== "key")
+                if (press && press.marquee) {
+                    if (!press.dragging)
+                        timeline.controller.playhead = press.time
+                } else if (press && !press.scrub && !press.dragging && press.mode !== "key") {
                     timeline.controller.select(press.id, false)
+                }
                 finish()
             }
             onCanceled: finish()
             onDoubleClicked: mouse => {
                 const found = hit(mouse.x, mouse.y)
+                if (found && found.mode === "gain") {
+                    press = null
+                    timeline.controller.beginDrag("gain", found.clip.id)
+                    timeline.controller.dragValue(0)
+                    timeline.controller.endDrag()
+                    return
+                }
                 if (found && found.clip.precompId !== "") {
                     press = null
                     timeline.controller.openComposition(found.clip.precompId)

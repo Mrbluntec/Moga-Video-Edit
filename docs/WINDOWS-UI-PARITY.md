@@ -103,7 +103,7 @@ Cambiado (QML):
 - Timeline: herramienta activa como baldosa lila; chips activos (Snap/Skim) como píldora lima; timecode en blanco.
 
 Sigue distinto / pendiente (no se dibuja porque no funciona):
-- Magic (atenuado en la Mac), Strip, Sticky, Audio chips; icono de candado en la pestaña de composición; filas «+ Video»/«+ Audio» y columnas con ojo/candado (aquí hay botones V/L/M/S).
+- Magic (atenuado en la Mac), Strip, Sticky, Audio chips; icono de candado en la pestaña de composición; filas «+ Video»/«+ Audio» y columnas con ojo/candado (aquí hay botones V/L/M/S). (Batch B: Strip y Sticky ya existen; ver WINDOWS-GAP.md.)
 - FRAME (preset 1920x1080 y campos W x H) y FRAME RATE editables, CAMERA/LIGHT «On», DYNAMIC RANGE SDR: no hay API en el controlador para cambiarlos; se muestran los valores en solo lectura.
 - Barra de título nativa de Windows y menús en texto (no hay semáforo de ventana); el texto de estado sigue en la barra.
 - Márgenes seguros apagados por defecto (en la Mac la preferencia también parte de apagada; la captura de referencia los tenía activados).

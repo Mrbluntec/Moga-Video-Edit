@@ -2026,6 +2026,192 @@ bool EditSession::trimEnd(const QString &clipId, double newEnd)
                 [&](Project &p) { return trimEdge(p, clipId, newEnd, false); });
 }
 
+bool EditSession::trimSticky(const QString &clipId, double to, bool left)
+{
+    if (!validTime(to))
+        return false;
+    return edit(left ? QStringLiteral("Trim Start") : QStringLiteral("Trim End"), true, [&](Project &p) {
+        const Clip *found = findClip(p, clipId);
+        if (!found || isLocked(p, found->trackId))
+            return false;
+        const Clip c = *found;
+        const auto edgeOf = [left](const Clip &x) { return left ? x.start : x.end(); };
+        QSet<QString> group{c.id};
+        for (const QString &id : unlocked(p, linked(p, {c.id}))) {
+            const Clip *other = findClip(p, id);
+            if (other && std::abs(edgeOf(*other) - edgeOf(c)) <= 0.5 / p.fps)
+                group.insert(id);
+        }
+        if (left) {
+            const double tolerance = 0.5 / p.fps;
+            bool attached = false;
+            for (const Clip &x : std::as_const(p.clips)) {
+                if (!group.contains(x.id))
+                    continue;
+                attached = attached || x.start <= tolerance;
+                for (const Clip &o : std::as_const(p.clips))
+                    attached = attached || (!group.contains(o.id) && o.trackId == x.trackId
+                                            && std::abs(o.end() - x.start) <= tolerance);
+            }
+            if (!attached)
+                return trimEdge(p, clipId, to, true);
+        }
+        // Only the clips' own length and footage limit the edge; neighbours move out of the way.
+        const double minDur = std::max(kMinClip, 1 / p.fps);
+        double lo = -std::numeric_limits<double>::infinity(), hi = std::numeric_limits<double>::infinity();
+        for (const Clip &x : std::as_const(p.clips)) {
+            if (!group.contains(x.id))
+                continue;
+            if (left) {
+                if (playsSource(x))
+                    lo = std::max(lo, -timelineSpan(x, 0, x.sourceStart));
+                hi = std::min(hi, x.duration - minDur);
+            } else {
+                lo = std::max(lo, minDur - x.duration);
+                if (const auto limit = sourceLimit(p, x))
+                    hi = std::min(hi, timelineSpan(x, x.sourceStart, *limit) - x.duration);
+            }
+        }
+        if (lo > hi)
+            return false;
+        const auto changes = [&](double d) {
+            QHash<QString, Clip> out;
+            for (const Clip &x : std::as_const(p.clips)) {
+                if (!group.contains(x.id))
+                    continue;
+                Clip y = x;
+                if (left) {
+                    trimHead(y, y.start + d);
+                    y.start = x.start;
+                } else {
+                    trimTail(y, y.end() + d);
+                }
+                out.insert(y.id, y);
+            }
+            // Carry along whatever touches an end that moved, and what touches that in turn.
+            struct Move { QString track; double oldEnd, newEnd; };
+            QList<Move> queue;
+            for (const Clip &x : std::as_const(p.clips))
+                if (out.contains(x.id))
+                    queue.append({x.trackId, x.end(), out.value(x.id).end()});
+            QHash<QString, Clip> carried;
+            const double touch = 0.5 / p.fps;
+            for (qsizetype next = 0; next < queue.size() && next < 100000; ++next) {
+                const Move move = queue.at(next);
+                const double shift = move.newEnd - move.oldEnd;
+                if (std::abs(shift) <= 1e-9 || isLocked(p, move.track))
+                    continue;
+                double nearest = std::numeric_limits<double>::infinity();
+                for (const Clip &x : std::as_const(p.clips))
+                    if (x.trackId == move.track && x.start >= move.oldEnd - touch)
+                        nearest = std::min(nearest, x.start);
+                bool reached = false;
+                for (const Clip &x : std::as_const(p.clips))
+                    reached = reached || (x.trackId == move.track && out.contains(x.id)
+                                          && x.start >= move.oldEnd - touch && x.start <= nearest + 1e-9);
+                if (reached)
+                    continue;
+                for (const Clip &x : std::as_const(p.clips)) {
+                    if (x.trackId != move.track || out.contains(x.id) || x.start < move.oldEnd - touch
+                        || x.start > nearest + 1e-9)
+                        continue;
+                    const bool touching = std::abs(x.start - move.oldEnd) <= touch;
+                    const bool runInto = shift > 0 && x.start < move.newEnd - 1e-9;
+                    if (!touching && !runInto)
+                        continue;
+                    const double s = move.newEnd - x.start;
+                    for (const QString &id : linked(p, {x.id})) {
+                        const Clip *m = findClip(p, id);
+                        if (!m || out.contains(id))
+                            continue;
+                        const auto already = carried.constFind(id);
+                        if (already != carried.constEnd() && already->start >= m->start + s - 1e-9)
+                            continue;
+                        Clip moved = *m;
+                        moved.start += s;
+                        queue.append({m->trackId, m->end(), moved.end()});
+                        carried.insert(id, moved);
+                    }
+                }
+            }
+            out.insert(carried);
+            return out;
+        };
+        // Nothing before zero, and no two clips of a track on top of each other.
+        const auto fits = [&](const QHash<QString, Clip> &changed) {
+            QList<Clip> all = p.clips;
+            for (Clip &x : all)
+                if (changed.contains(x.id))
+                    x = changed.value(x.id);
+            for (const Clip &a : std::as_const(all)) {
+                if (!changed.contains(a.id))
+                    continue;
+                if (a.start < -1e-9)
+                    return false;
+                for (const Clip &b : std::as_const(all))
+                    if (a.id != b.id && a.trackId == b.trackId && a.start < b.end() - 1e-6
+                        && b.start < a.end() - 1e-6)
+                        return false;
+            }
+            return true;
+        };
+        double d = std::clamp(snapFrame(p, to) - edgeOf(c), lo, hi);
+        if (!std::isfinite(d))
+            return false;
+        QHash<QString, Clip> out = changes(d);
+        if (!fits(out)) {
+            // Something carried along would hit a clip that is not moving: go as far as fits.
+            double ok = 0, bad = d;
+            for (int i = 0; i < 40; ++i) {
+                const double mid = (ok + bad) / 2;
+                (fits(changes(mid)) ? ok : bad) = mid;
+            }
+            d = std::trunc(ok * p.fps) / p.fps;
+            out = changes(d);
+            if (!fits(out))
+                return false;
+        }
+        if (std::abs(d) < 1e-9)
+            return false;
+        for (Clip &x : p.clips)
+            if (out.contains(x.id))
+                x = out.value(x.id);
+        return true;
+    });
+}
+
+std::optional<std::pair<double, double>> EditSession::transitionSpan(const QString &clipId) const
+{
+    const Project &p = project();
+    const Clip *b = findClip(p, clipId);
+    if (!b || !b->transitionIn || b->kind == kAudio)
+        return std::nullopt;
+    const auto a = previousTouching(p, *b);
+    if (!a)
+        return std::nullopt;
+    const double cut = b->start, frame = 1 / p.fps;
+    if (b->transitionIn->kind == QLatin1String("dipToBlack")) {
+        const double d = std::min({b->transitionIn->duration, 2 * a->duration, 2 * b->duration});
+        if (d < frame)
+            return std::nullopt;
+        return std::make_pair(cut - d / 2, cut + d / 2);
+    }
+    const double want = std::min({b->transitionIn->duration, a->duration, b->duration});
+    double head = std::numeric_limits<double>::infinity(), tail = head;
+    if (playsSource(*b))
+        head = timelineSpan(*b, 0, b->sourceStart);
+    if (const auto limit = sourceLimit(p, *a))
+        tail = std::max(0.0, timelineSpan(*a, a->sourceStart + sourceLength(*a), *limit));
+    if (head >= want)
+        return std::make_pair(cut - want, cut);
+    if (tail >= want)
+        return std::make_pair(cut, cut + want);
+    const double d = std::max(head, tail);
+    if (d < frame)
+        return std::nullopt;
+    return head >= tail ? std::make_pair(cut - d, cut) : std::make_pair(cut, cut + d);
+}
+
 QStringList EditSession::splitAt(double time, const QStringList &clipIds)
 {
     if (!validTime(time))

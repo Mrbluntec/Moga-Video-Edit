@@ -186,6 +186,10 @@ public:
     Q_INVOKABLE void beginDrag(const QString &mode, const QString &clipId);
     Q_INVOKABLE void drag(double delta, int rowDelta, double snapThreshold);
     Q_INVOKABLE void endDrag();
+    // The value of a "gain" (dB) or "transition" (seconds) drag, begun with beginDrag.
+    Q_INVOKABLE void dragValue(double value);
+    // The marquee: these clips and their linked partners, leaving locked tracks out.
+    Q_INVOKABLE void selectClips(const QStringList &clipIds);
 
     Q_INVOKABLE void splitAtPlayhead();
     Q_INVOKABLE void splitClipAt(const QString &clipId, double time); // the cut tool

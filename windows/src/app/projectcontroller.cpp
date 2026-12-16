@@ -626,7 +626,19 @@ QVariantList ProjectController::rows() const
                 {"kind", c.kind == QLatin1String("audio") ? QStringLiteral("audio")
                          : title                          ? QStringLiteral("title")
                                                           : QStringLiteral("video")},
-                {"transition", c.transitionIn ? std::min(c.transitionIn->duration, c.duration) : 0.0}};
+                {"transition", c.transitionIn ? std::min(c.transitionIn->duration, c.duration) : 0.0},
+                {"fadeIn", c.fadeIn},
+                {"fadeOut", c.fadeOut},
+                {"gain", c.gainDB},
+                {"dip", c.transitionIn && c.transitionIn->kind == QLatin1String("dipToBlack")}};
+            if (c.transitionIn) {
+                if (const auto span = m_session.transitionSpan(c.id)) {
+                    QVariantMap item = items.last().toMap();
+                    item.insert("spanFrom", span->first);
+                    item.insert("spanTo", span->second);
+                    items.last() = item;
+                }
+            }
         }
         out << QVariantMap{{"id", track.id},
                            {"kind", track.kind},
@@ -1180,7 +1192,9 @@ void ProjectController::beginDrag(const QString &mode, const QString &clipId)
     } else {
         drag.moving = withLinked(clipId);
     }
-    m_session.beginGesture(mode == QLatin1String("move") ? QStringLiteral("Move") : QStringLiteral("Trim"));
+    static const QHash<QString, QString> names{{"move", "Move"}, {"fadeIn", "Fade In"}, {"fadeOut", "Fade Out"},
+                                               {"gain", "Volume"}, {"transition", "Transition"}};
+    m_session.beginGesture(names.value(mode, QStringLiteral("Trim")));
     m_drag = std::move(drag);
 }
 
@@ -1225,12 +1239,62 @@ void ProjectController::drag(double delta, int rowDelta, double snapThreshold)
     if (m_drag->mode == QLatin1String("move")) {
         const int tracks = grabbed->kind == QLatin1String("audio") ? rowDelta : -rowDelta;
         m_session.moveClips(m_drag->moving, snapped(delta, edges, snapThreshold), tracks);
-    } else if (m_drag->mode == QLatin1String("trimStart")) {
-        m_session.trimStart(m_drag->clipId, grabbed->start + snapped(delta, {grabbed->start}, snapThreshold));
+    } else if (m_drag->mode == QLatin1String("trimStart") || m_drag->mode == QLatin1String("trimEnd")) {
+        const bool left = m_drag->mode == QLatin1String("trimStart");
+        const double edge = left ? grabbed->start : grabbed->end();
+        const double to = edge + snapped(delta, {edge}, snapThreshold);
+        if (pref(QStringLiteral("timeline.sticky"), false).toBool())
+            m_session.trimSticky(m_drag->clipId, to, left);
+        else if (left)
+            m_session.trimStart(m_drag->clipId, to);
+        else
+            m_session.trimEnd(m_drag->clipId, to);
+    } else if (m_drag->mode == QLatin1String("fadeIn") || m_drag->mode == QLatin1String("fadeOut")) {
+        const bool in = m_drag->mode == QLatin1String("fadeIn");
+        const double fps = m_session.project().fps;
+        const double other = in ? grabbed->fadeOut : grabbed->fadeIn;
+        const double wanted = std::round(((in ? grabbed->fadeIn + delta : grabbed->fadeOut - delta)) * fps) / fps;
+        m_session.setClipProperty(m_drag->clipId, in ? ClipProperty::FadeIn : ClipProperty::FadeOut,
+                                  std::clamp(wanted, 0.0, std::max(0.0, grabbed->duration - other)));
     } else {
-        m_session.trimEnd(m_drag->clipId, grabbed->end() + snapped(delta, {grabbed->end()}, snapThreshold));
+        return;
     }
     refresh();
+}
+
+void ProjectController::dragValue(double value)
+{
+    if (!m_drag || !std::isfinite(value))
+        return;
+    if (m_drag->mode == QLatin1String("gain")) {
+        m_session.setClipProperty(m_drag->clipId, ClipProperty::GainDB, value);
+    } else if (m_drag->mode == QLatin1String("transition")) {
+        for (const Clip &c : std::as_const(m_drag->origin.clips))
+            if (c.id == m_drag->clipId && c.transitionIn)
+                m_session.setTransition(c.id, c.transitionIn->kind, std::clamp(value, 0.1, 5.0));
+    } else {
+        return;
+    }
+    refresh();
+}
+
+void ProjectController::selectClips(const QStringList &clipIds)
+{
+    QSet<QString> locked;
+    for (const QList<Track> *list : {&m_session.project().videoTracks, &m_session.project().audioTracks})
+        for (const Track &t : *list)
+            if (t.locked)
+                locked.insert(t.id);
+    QStringList next;
+    for (const QString &id : clipIds)
+        for (const QString &each : withLinked(id))
+            if (const Clip *c = clip(each); c && !locked.contains(c->trackId) && !next.contains(each))
+                next << each;
+    if (next == m_selection)
+        return;
+    m_pen.select(m_pen.mask(), -1);
+    selectOnly(next);
+    emit penChanged();
 }
 
 void ProjectController::endDrag()

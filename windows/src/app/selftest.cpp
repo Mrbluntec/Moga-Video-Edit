@@ -75,9 +75,10 @@ struct Input {
     QQuickWindow *window;
     quint64 time = 0;
 
+    Qt::KeyboardModifiers held_ = Qt::NoModifier; // for Shift/Ctrl clicks
     void mouse(QEvent::Type type, QPointF at, Qt::MouseButton button, Qt::MouseButtons held)
     {
-        QMouseEvent event(type, at, at, window->mapToGlobal(at), button, held, Qt::NoModifier);
+        QMouseEvent event(type, at, at, window->mapToGlobal(at), button, held, held_);
         event.setTimestamp(time += 20);
         QCoreApplication::sendEvent(window, &event);
         QCoreApplication::processEvents();
@@ -205,6 +206,131 @@ bool exportAndWait(ProjectController &c, const QString &path, bool prores, int r
 
 } // namespace
 
+// The timeline's pointer gestures (batch B), on a fresh project: two touching clips with their sound.
+void gestureChecks(ProjectController &c, QQuickWindow *window, Input &input, const QUrl &media)
+{
+    window->setProperty("showHome", false);
+    c.newProject(1920, 1080, 30);
+    c.setPref(QStringLiteral("timeline.sticky"), false);
+    c.importUrls({media});
+    spin(200);
+    if (!check(!c.media().isEmpty(), "gestures: import"))
+        return;
+    const QString asset = c.media().first().toMap().value("id").toString();
+    c.addAssetToTimeline(asset, 0);
+    const double length = clips(c).isEmpty() ? 0 : clips(c).first().duration;
+    c.addAssetToTimeline(asset, length);
+    QString v1, v2, a1;
+    for (const Clip &clip : clips(c)) {
+        if (clip.kind == "video")
+            (near(clip.start, 0, 0.01) ? v1 : v2) = clip.id;
+        else if (near(clip.start, 0, 0.01))
+            a1 = clip.id;
+    }
+    if (!check(clips(c).size() == 4 && !v1.isEmpty() && !v2.isEmpty() && !a1.isEmpty(), "gestures: two clips with sound"))
+        return;
+    QQuickItem *timeline = find(window->contentItem(), QStringLiteral("timeline"));
+    QQuickItem *lanes = find(window->contentItem(), QStringLiteral("lanes"));
+    const double pps = lanes->width() / (length * 3);
+    timeline->setProperty("zoom", pps);
+    timeline->setProperty("scrollX", 0);
+    spin(100);
+
+    // Marquee and Shift/Ctrl click.
+    c.clearSelection();
+    input.drag(clipPoint(c, window, v2, 1.0, 40), clipPoint(c, window, a1, 0.5));
+    check(c.selection().size() == 4, "marquee picks the clips it touches and their linked sound");
+    input.held_ = Qt::ShiftModifier;
+    input.click(clipPoint(c, window, v2, 0.5));
+    check(c.selection().size() == 2 && !c.selection().contains(v2), "Shift-click takes a clip and its sound out");
+    input.held_ = Qt::ControlModifier;
+    input.click(clipPoint(c, window, v2, 0.5));
+    check(c.selection().size() == 4, "Ctrl-click adds it back");
+    input.held_ = Qt::NoModifier;
+    c.clearSelection();
+
+    // Fade dots: only set fades have one; dragging it is one undo step.
+    c.select(v1, false);
+    c.setClipValue("fadeIn", 1.0);
+    c.setClipValue("fadeOut", 0.5);
+    spin(100);
+    const QPointF up(0, -12);
+    QPointF dot = clipPoint(c, window, v1, 0, pps) + up;
+    input.drag(dot, dot + QPointF(0.5 * pps, 0));
+    check(near(clipById(c, v1)->fadeIn, 1.5, 0.1), "fade-in dot drags the fade");
+    c.undo();
+    check(near(clipById(c, v1)->fadeIn, 1.0, 0.01), "fade drag is one undo step");
+    dot = clipPoint(c, window, v1, 1.0, -0.5 * pps) + up;
+    input.drag(dot, dot - QPointF(0.5 * pps, 0));
+    check(near(clipById(c, v1)->fadeOut, 1.0, 0.1), "fade-out dot drags the fade");
+    c.undo();
+    check(near(clipById(c, v1)->fadeOut, 0.5, 0.01), "fade-out drag is one undo step");
+
+    // Gain line of the audio clip: 0 dB sits at 0.3 of the clip's height.
+    const QPointF line = clipPoint(c, window, a1, 0.5) + QPointF(0, -7);
+    input.drag(line, line + QPointF(0, 10));
+    const double lowered = clipById(c, a1)->gainDB;
+    check(lowered < -5, "dragging the gain line down lowers the volume");
+    c.undo();
+    check(near(clipById(c, a1)->gainDB, 0, 0.01), "gain drag is one undo step");
+    c.redo();
+    spin(50);
+    const QPointF moved = line + QPointF(0, 10);
+    input.time += 2000;
+    for (int i = 0; i < 2; ++i) {
+        input.mouse(QEvent::MouseButtonPress, moved, Qt::LeftButton, Qt::LeftButton);
+        if (i == 1) // the platform sends this after the second press; the window does not make it up
+            input.mouse(QEvent::MouseButtonDblClick, moved, Qt::LeftButton, Qt::LeftButton);
+        input.mouse(QEvent::MouseButtonRelease, moved, Qt::LeftButton, Qt::NoButton);
+    }
+    spin(100);
+    check(near(clipById(c, a1)->gainDB, 0, 0.01), "double-click on the gain line is 0 dB again");
+
+    // Transition edge.
+    c.select(v2, false);
+    c.setTransitionKind("dissolve");
+    spin(100);
+    QVariantMap row;
+    for (const QVariant &track : c.rows())
+        for (const QVariant &item : track.toMap().value("clips").toList())
+            if (item.toMap().value("id").toString() == v2)
+                row = item.toMap();
+    if (check(row.contains("spanFrom"), "the dissolve has a mark")) {
+        const double cut = clipById(c, v2)->start;
+        const bool before = row.value("spanFrom").toDouble() < cut - 0.01;
+        const double edge = row.value(before ? "spanFrom" : "spanTo").toDouble();
+        const QPointF at = clipPoint(c, window, v2, 0, (edge - cut) * pps);
+        input.drag(at, at + QPointF((before ? -0.5 : 0.5) * pps, 0));
+        check(clipById(c, v2)->transitionIn && near(clipById(c, v2)->transitionIn->duration, 1.0, 0.1),
+              "dragging the transition's edge changes its length");
+        c.undo();
+        check(clipById(c, v2)->transitionIn && near(clipById(c, v2)->transitionIn->duration, 0.5, 0.01),
+              "transition drag is one undo step");
+        c.undo();
+    }
+
+    // Sticky edges: the neighbour follows the trimmed end.
+    c.clearSelection();
+    input.key(Qt::Key_R, Qt::ShiftModifier);
+    const double end = clipById(c, v1)->end();
+    const QPointF tail = clipPoint(c, window, v1, 1.0, -2);
+    input.drag(tail, tail - QPointF(pps, 0));
+    check(clipById(c, v1)->end() < end - 0.5 && near(clipById(c, v2)->start, clipById(c, v1)->end(), 0.01),
+          "with Sticky Edges the next clip follows the trim");
+    c.undo();
+    check(near(clipById(c, v2)->start, end, 0.01) && near(clipById(c, v1)->end(), end, 0.01),
+          "sticky trim is one undo step");
+    input.key(Qt::Key_R, Qt::ShiftModifier);
+
+    // Filmstrips.
+    check(waitFor([&] { return find(window->contentItem(), QStringLiteral("filmFrame")) != nullptr; }, 3000),
+          "video clips show a filmstrip");
+    c.setPref(QStringLiteral("timeline.filmstrips"), false);
+    spin(100);
+    check(find(window->contentItem(), QStringLiteral("filmFrame")) == nullptr, "Strip off removes it");
+    c.setPref(QStringLiteral("timeline.filmstrips"), true);
+}
+
 int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDir, const QString &mediaDir,
                 const QStringList &warnings)
 {
@@ -285,14 +411,16 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         input.key(Qt::Key_Escape);
         check(!window->property("penTool").toBool(), "Escape turns the Pen tool off");
 
-        // Switches that would only store a preference are gone: Strip / Sticky / Audio chips and Shift+R, Shift+S.
-        check(find(window->contentItem(), QStringLiteral("stripChip")) == nullptr
-                  && find(window->contentItem(), QStringLiteral("stickyChip")) == nullptr
+        // Strip and Sticky are real switches; the Audio Scrubbing one would only store a preference.
+        check(find(window->contentItem(), QStringLiteral("stripChip")) != nullptr
+                  && find(window->contentItem(), QStringLiteral("stickyChip")) != nullptr
                   && find(window->contentItem(), QStringLiteral("audioChip")) == nullptr,
-              "no Strip / Sticky / Audio chips (they did nothing)");
+              "Strip and Sticky chips, no Audio chip");
+        input.key(Qt::Key_R, Qt::ShiftModifier);
+        check(flag("timeline.sticky"), "Shift+R turns Sticky Edges on");
         input.key(Qt::Key_R, Qt::ShiftModifier);
         input.key(Qt::Key_S, Qt::ShiftModifier);
-        check(!flag("timeline.sticky") && !flag("timeline.audioScrub"), "Shift+R and Shift+S store nothing");
+        check(!flag("timeline.sticky") && !flag("timeline.audioScrub"), "Shift+R off; Shift+S stores nothing");
 
         QQuickItem *tl = find(window->contentItem(), QStringLiteral("timeline"));
         const double before = tl->property("pps").toDouble();
@@ -1237,6 +1365,7 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         check(c.openFile(saved) && !window->property("showHome").toBool(), "opening a file directly skips Home");
         c.discardRecovery();
     }
+    gestureChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
     for (const QString &warning : warnings)
         std::printf("     %s\n", qPrintable(warning));
     check(warnings.isEmpty(), "no QML warnings");

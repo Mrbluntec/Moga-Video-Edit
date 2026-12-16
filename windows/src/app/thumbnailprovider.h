@@ -66,8 +66,7 @@ public:
     }
 };
 
-// Hover scrubbing in the Media panel: id is "<seconds>/<encoded url>". Each worker thread keeps the
-// last file it opened, so moving the pointer over one clip seeks instead of reopening.
+// Hover scrubbing in the Media panel and the timeline's filmstrips: id is "<seconds>/<encoded url>".
 class SkimProvider final : public QQuickImageProvider {
 public:
     SkimProvider() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
