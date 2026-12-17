@@ -445,6 +445,15 @@ MagicAgent::MagicAgent(ProjectController &controller, QObject *parent)
         if (m_process)
             m_process->kill();
     });
+
+    // Fill the CLIs cache off the interface thread (nothing probes from the UI: each candidate is
+    // verified by really running --version): the Magic tabs read it through state().
+    QThreadPool::globalInstance()->start([this] {
+        agentcli::find(agentcli::Kind::Claude);
+        agentcli::find(agentcli::Kind::Codex);
+        agentcli::find(agentcli::Kind::Antigravity);
+        QMetaObject::invokeMethod(this, [this] { emit stateChanged(); }, Qt::QueuedConnection);
+    });
 }
 
 MagicAgent::~MagicAgent()

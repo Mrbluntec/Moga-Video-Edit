@@ -963,13 +963,44 @@ ApplicationWindow {
                         radius: 8
                     }
                     contentItem: Column {
+                        id: magicContent
                         spacing: 10
-                        Label {
-                            text: "Local"
-                            color: Theme.text
-                            font.bold: true
+                        property string tab: "local" // the Mac's four tabs: local, claude, chatgpt (codex), antigravity (agy)
+
+                        function agentInstalled(id) {
+                            const state = window.controller.magicState();
+                            const installed = state ? state.installed : null;
+                            return installed ? installed[id] === true : false;
                         }
+                        function runAgent() {
+                            // Runs on a hidden draft over the app's own MCP; the result lands as one undo.
+                            if (window.controller.magicAgentStart(magicContent.tab, magicPromptField.text, "", ""))
+                                magicPromptField.text = "";
+                        }
+
+                        Row {
+                            spacing: 4
+                            MogaButton {
+                                text: "Local"; checkable: true; checked: magicContent.tab === "local"
+                                onClicked: magicContent.tab = "local"
+                            }
+                            MogaButton {
+                                text: "Claude"; checkable: true; checked: magicContent.tab === "claude"
+                                onClicked: magicContent.tab = "claude"
+                            }
+                            MogaButton {
+                                text: "ChatGPT"; checkable: true; checked: magicContent.tab === "codex"
+                                onClicked: magicContent.tab = "codex"
+                            }
+                            MogaButton {
+                                text: "Antigravity"; checkable: true; checked: magicContent.tab === "agy"
+                                onClicked: magicContent.tab = "agy"
+                            }
+                        }
+
+                        // Local: the cut of this port (no AI, no key).
                         Label {
+                            visible: magicContent.tab === "local"
                             width: parent.width
                             wrapMode: Text.WordWrap
                             text: window.controller.currentComposition
@@ -979,15 +1010,8 @@ ApplicationWindow {
                                     : "Make a cut from your media library. Magic uses the longest music track it finds."
                             color: Theme.dim
                         }
-                        Label {
-                            width: parent.width
-                            visible: text.length > 0
-                            wrapMode: Text.WordWrap
-                            textFormat: Text.PlainText
-                            text: window.controller.magicStatus
-                            color: Theme.text
-                        }
                         MogaButton {
+                            visible: magicContent.tab === "local"
                             objectName: "magicRunButton"
                             text: window.controller.magicRunning
                                   ? "Stop"
@@ -1002,6 +1026,77 @@ ApplicationWindow {
                                 else
                                     window.controller.startMagic()
                             }
+                        }
+
+                        // Claude, ChatGPT and Antigravity: an external agent works on a hidden draft
+                        // of the project and the result is put on the timeline as one undo.
+                        Label {
+                            visible: magicContent.tab !== "local"
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            color: Theme.dim
+                            text: magicContent.tab === "claude"
+                                  ? "Claude Code works on a hidden draft of your project and hands it back as one undo. Needs the claude command installed and signed in."
+                                  : magicContent.tab === "codex"
+                                    ? "Codex (ChatGPT) works on a hidden draft of your project and hands it back as one undo. Needs the codex command installed and signed in."
+                                    : "Antigravity works on a hidden draft of your project and hands it back as one undo. Needs the agy command installed and signed in."
+                        }
+                        Label {
+                            visible: magicContent.tab !== "local" && !magicContent.agentInstalled(magicContent.tab)
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            color: Theme.faint
+                            text: "Not found on this computer. Install it, sign in, and try again."
+                        }
+                        TextField {
+                            id: magicPromptField
+                            objectName: "magicPrompt"
+                            visible: magicContent.tab !== "local"
+                            width: parent.width
+                            height: 28
+                            topPadding: 0
+                            bottomPadding: 0
+                            leftPadding: 8
+                            rightPadding: 8
+                            verticalAlignment: TextInput.AlignVCenter
+                            placeholderText: "What should Magic do? (optional) @playhead @selected @in-out @clip: @marker: @folder:"
+                            focusPolicy: Qt.ClickFocus
+                            color: Theme.text
+                            font.pixelSize: 11
+                            enabled: !window.controller.magicRunning
+                            background: Rectangle {
+                                radius: 7
+                                color: Theme.field
+                                border.color: magicPromptField.activeFocus ? Theme.accent : Theme.stroke
+                            }
+                            onAccepted: magicContent.runAgent()
+                        }
+                        MogaButton {
+                            objectName: "magicAgentRunButton"
+                            visible: magicContent.tab !== "local"
+                            text: window.controller.magicRunning
+                                  ? "Stop"
+                                  : magicContent.tab === "claude" ? "Ask Claude"
+                                    : magicContent.tab === "codex" ? "Ask ChatGPT" : "Ask Antigravity"
+                            accented: true
+                            enabled: window.controller.magicRunning ||
+                                     (magicContent.agentInstalled(magicContent.tab) && !window.controller.exporting
+                                      && !window.controller.currentComposition)
+                            onClicked: {
+                                if (window.controller.magicRunning)
+                                    window.controller.magicAgentStop()
+                                else
+                                    magicContent.runAgent()
+                            }
+                        }
+
+                        Label {
+                            width: parent.width
+                            visible: text.length > 0
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: window.controller.magicStatus
+                            color: Theme.text
                         }
                     }
                 }
