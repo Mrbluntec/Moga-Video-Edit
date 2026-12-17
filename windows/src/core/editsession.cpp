@@ -3031,7 +3031,8 @@ QJsonObject EditSession::lightData(const QString &clipId) const
 bool EditSession::setCamera(const QString &clipId, const QString &fieldName, const QVariant &value, std::optional<double> atTime)
 {
     static const QStringList numbers{"posX", "posY", "posZ", "poiX", "poiY", "poiZ", "rotX", "rotY", "rotZ", "fov",
-                                     "dofFocus", "dofAperture", "dofBlur"};
+                                     "dofFocus", "dofAperture", "dofBlur", "bloom", "bloomThreshold",
+                                     "ambientOcclusion"};
     static const QStringList bools{"enabled", "twoNode", "autoFocusPOI", "dofEnabled"};
     QString field = fieldName;
     QVariant val = value;

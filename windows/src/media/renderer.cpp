@@ -1025,9 +1025,49 @@ struct FrameRenderer::Impl {
         return walls;
     }
 
-    // A .moga3d primitive (cube, sphere, cylinder, cone, torus, capsule, pyramid): a real 3D solid
-    // rasterized on the CPU with a z-buffer and lit by the scene's lights (Mac
-    // Model3DRenderer.primitiveNode). Model files (.obj, .glb, .usdz) are not drawn yet.
+    // Camera bloom (Mac Model3DRenderer: SceneKit camera bloomIntensity = bloom/100*1.5, threshold =
+    // bloomThreshold/100, blur 10 px): the bright parts of a 3D layer glow. In place, premultiplied add.
+    void applyBloom(QImage &layer, const l3d::Camera &cam, double scale) const
+    {
+        if (cam.bloom <= 0.01 || layer.isNull())
+            return;
+        const double threshold = std::clamp(cam.bloomThreshold, 0.0, 100.0) / 100.0;
+        QImage bright(layer.size(), QImage::Format_ARGB32_Premultiplied);
+        bright.fill(Qt::transparent);
+        for (int y = 0; y < layer.height(); ++y) {
+            const QRgb *src = reinterpret_cast<const QRgb *>(layer.constScanLine(y));
+            QRgb *dst = reinterpret_cast<QRgb *>(bright.scanLine(y));
+            for (int x = 0; x < layer.width(); ++x) {
+                const QRgb p = src[x];
+                if (!qAlpha(p))
+                    continue;
+                const double luma = (0.2126 * qRed(p) + 0.7152 * qGreen(p) + 0.0722 * qBlue(p)) / 255.0;
+                if (luma <= threshold)
+                    continue;
+                const double k = std::min(1.0, (luma - threshold) / std::max(1e-6, 1.0 - threshold));
+                dst[x] = qRgba(int(qRed(p) * k), int(qGreen(p) * k), int(qBlue(p) * k), int(qAlpha(p) * k));
+            }
+        }
+        const QImage glow = blurRGBA(bright, 10.0 * std::max(0.25, scale));
+        const double intensity = std::clamp(cam.bloom, 0.0, 100.0) / 100.0 * 1.5;
+        for (int y = 0; y < layer.height(); ++y) {
+            const QRgb *g = reinterpret_cast<const QRgb *>(glow.constScanLine(y));
+            QRgb *dst = reinterpret_cast<QRgb *>(layer.scanLine(y));
+            for (int x = 0; x < layer.width(); ++x) {
+                const QRgb a = dst[x], b = g[x];
+                if (!b)
+                    continue;
+                dst[x] = qRgba(std::min(255, int(qRed(a) + qRed(b) * intensity)),
+                               std::min(255, int(qGreen(a) + qGreen(b) * intensity)),
+                               std::min(255, int(qBlue(a) + qBlue(b) * intensity)),
+                               std::min(255, int(qAlpha(a) + qAlpha(b) * intensity)));
+            }
+        }
+    }
+
+    // A .moga3d primitive or a model file (.obj/.stl/.glb/.gltf): a real 3D solid rasterized on the
+    // CPU with a z-buffer and lit by the scene's lights (Mac Model3DRenderer). The camera's bloom and
+    // ambient occlusion apply.
     void drawModel(const Project &project, const Clip &clip, const timeline::Plan &plan, double time, QImage &target)
     {
         const Composition *comp = current;
@@ -1041,9 +1081,10 @@ struct FrameRenderer::Impl {
         const QSize canvas = target.size();
         QImage layer(canvas, QImage::Format_ARGB32_Premultiplied);
         layer.fill(Qt::transparent);
-        primitives::rasterize(layer, *mesh, meshWorld(clip, ancestors(clip), held, canvas),
-                              cameraFor(*comp, held, canvas), lightsAt(*comp, held),
-                              l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()));
+        const l3d::Camera cam = cameraFor(*comp, held, canvas);
+        primitives::rasterize(layer, *mesh, meshWorld(clip, ancestors(clip), held, canvas), cam, lightsAt(*comp, held),
+                              l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()), cam.ambientOcclusion);
+        applyBloom(layer, cam, canvas.height() / 1080.0);
         double opacity = timeline::fadeGain(clip, held);
         // A dissolve (or a transition without its own routine) fades the solid in, like the layers.
         if (plan.reveal && time < plan.reveal->end

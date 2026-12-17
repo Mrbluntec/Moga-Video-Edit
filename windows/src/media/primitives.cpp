@@ -509,7 +509,7 @@ std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension,
 }
 
 void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3d::Camera &camera,
-               const std::vector<l3d::Light> &lights, const l3d::Material &material)
+               const std::vector<l3d::Light> &lights, const l3d::Material &material, double ambientOcclusion)
 {
     const int w = layer.width(), h = layer.height();
     if (w <= 0 || h <= 0 || mesh.triangles.empty() || layer.format() != QImage::Format_ARGB32_Premultiplied)
@@ -575,6 +575,36 @@ void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3
                     continue;
                 zrow[x] = depth;
                 line[x] = pixel;
+            }
+        }
+    }
+    // Ambient occlusion (Mac camera ambientOcclusion, SceneKit SSAO): a cheap screen-space stand-in —
+    // a pixel whose neighbours one step away are clearly in front of it sits in a crease and darkens.
+    if (ambientOcclusion > 0.01) {
+        const int R = std::max(2, std::min(w, h) / 64);
+        static const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}};
+        const double strength = std::clamp(ambientOcclusion, 0.0, 100.0) / 100.0 * 1.5;
+        for (int y = 0; y < h; ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(layer.scanLine(y));
+            for (int x = 0; x < w; ++x) {
+                const float z = zbuf[size_t(y) * size_t(w) + size_t(x)];
+                if (!std::isfinite(z))
+                    continue;
+                double occ = 0;
+                int used = 0;
+                for (const auto &d : dirs) {
+                    const int nx = std::clamp(x + d[0] * R, 0, w - 1), ny = std::clamp(y + d[1] * R, 0, h - 1);
+                    const float nz = zbuf[size_t(ny) * size_t(w) + size_t(nx)];
+                    if (!std::isfinite(nz))
+                        continue;
+                    occ += std::clamp((double(z) - double(nz)) / std::max(1.0, double(z)) * 12.0, 0.0, 1.0);
+                    ++used;
+                }
+                if (used == 0 || occ <= 0)
+                    continue;
+                const double dark = 1.0 - strength * (occ / used);
+                const QRgb p = line[x];
+                line[x] = qRgba(int(qRed(p) * dark), int(qGreen(p) * dark), int(qBlue(p) * dark), qAlpha(p));
             }
         }
     }

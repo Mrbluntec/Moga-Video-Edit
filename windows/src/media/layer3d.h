@@ -132,6 +132,9 @@ struct Camera {
     double dofFocus = 1000, dofAperture = 25, dofBlur = 100;
     bool autoFocusPOI = false;
     double focusDistance = 0; // camera to its point of interest (cameraFrom fills it)
+    // Scene effects of the camera (Mac Camera3D / Model3DRenderer): bloom on the bright parts (0...100,
+    // 0 = off) starting at `bloomThreshold` (0...100), and ambient occlusion (0...100, 0 = off).
+    double bloom = 0, bloomThreshold = 70, ambientOcclusion = 0;
     // Camera3D.circleOfConfusion: the blur diameter (canvas pixels) of a layer `z` away, on the focus
     // plane. 0 when DoF is off or the focus is not in front of the camera.
     double circleOfConfusion(double z) const
@@ -188,6 +191,9 @@ inline Camera cameraFrom(const QJsonObject &o, double height)
     c.dofFocus = o.value("dofFocus").toDouble(1000);
     c.dofAperture = o.value("dofAperture").toDouble(25);
     c.dofBlur = o.value("dofBlur").toDouble(100);
+    c.bloom = o.value("bloom").toDouble(0);
+    c.bloomThreshold = o.value("bloomThreshold").toDouble(70);
+    c.ambientOcclusion = o.value("ambientOcclusion").toDouble(0);
     // Mac: the focus follows the point of interest only on a Two-Node camera with Auto-Focus POI on.
     c.autoFocusPOI = twoNode && o.value("autoFocusPOI").toBool();
     const Vec3 poi{o.value("poiX").toDouble(), o.value("poiY").toDouble(), o.value("poiZ").toDouble()};

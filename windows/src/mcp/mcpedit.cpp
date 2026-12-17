@@ -1130,7 +1130,9 @@ void registerEdit(Registry &r, Context &ctx)
         for (const auto &[key, field] : {std::pair{"pos_x", "posX"}, {"pos_y", "posY"}, {"pos_z", "posZ"}, {"poi_x", "poiX"},
                                          {"poi_y", "poiY"}, {"poi_z", "poiZ"}, {"rot_x", "rotX"}, {"rot_y", "rotY"},
                                          {"rot_z", "rotZ"}, {"fov", "fov"}, {"dof_focus", "dofFocus"},
-                                         {"dof_aperture", "dofAperture"}, {"dof_blur", "dofBlur"}})
+                                         {"dof_aperture", "dofAperture"}, {"dof_blur", "dofBlur"},
+                                         {"bloom", "bloom"}, {"bloom_threshold", "bloomThreshold"},
+                                         {"ambient_occlusion", "ambientOcclusion"}})
             if (const auto v = optNumber(a, key))
                 m.setCamera(id, QLatin1String(field), *v, now);
         if (a.contains("parent_id")) {
@@ -1139,7 +1141,7 @@ void registerEdit(Registry &r, Context &ctx)
             else if (!m.setParent(id, optString(a, "parent_id").value_or(QString()).trimmed()))
                 notApplied.append(QStringLiteral("parent_id: could not be set"));
         }
-        for (const char *k : {"bloom", "bloom_threshold", "ambient_occlusion", "iris_sides", "iris_rotation"})
+        for (const char *k : {"iris_sides", "iris_rotation"})
             if (a.contains(QLatin1String(k)))
                 notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(QLatin1String(k)));
         refresh(*x);

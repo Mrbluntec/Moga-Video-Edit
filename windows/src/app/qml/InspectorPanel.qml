@@ -1533,6 +1533,20 @@ PanelFrame {
                         value: cameraSection.data.dofBlur ?? 100
                         step: 1; from: 0; to: 300; decimals: 0; suffix: " %"
                     }
+                    // Scene effects of the camera (Mac Model3DRenderer): bloom on the bright parts and
+                    // ambient occlusion on the creases of the 3D solids.
+                    Property {
+                        label: "Bloom"; key: "cam.bloom"; value: cameraSection.data.bloom ?? 0
+                        step: 1; from: 0; to: 100; decimals: 0
+                    }
+                    Property {
+                        label: "Bloom Threshold"; key: "cam.bloomThreshold"; value: cameraSection.data.bloomThreshold ?? 70
+                        step: 1; from: 0; to: 100; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Ambient Occlusion"; key: "cam.ambientOcclusion"; value: cameraSection.data.ambientOcclusion ?? 0
+                        step: 1; from: 0; to: 100; decimals: 0
+                    }
                 }
                 Section {
                     id: lightSection

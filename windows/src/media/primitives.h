@@ -47,7 +47,8 @@ std::optional<Mesh> parseGltf(const QByteArray &data, const QString &baseDir = {
 // material options (two-sided flat shading; without lights, or with `material.acceptsLights` off,
 // the flat colour). Every pixel keeps the nearest surface (z-buffer).
 void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3d::Camera &camera,
-               const std::vector<l3d::Light> &lights, const l3d::Material &material = l3d::Material{});
+               const std::vector<l3d::Light> &lights, const l3d::Material &material = l3d::Material{},
+               double ambientOcclusion = 0.0); // camera.ambientOcclusion: creases darken (screen-space, cheap)
 
 // Closed boundary loops of the opaque part of a picture (alpha >= 128), in the picture's own pixels
 // (y down): clockwise around the filled part, counter-clockwise around its holes, with the straight

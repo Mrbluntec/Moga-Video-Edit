@@ -212,6 +212,15 @@ private slots:
         QCOMPARE(from.dofAperture, 10.0);
         QCOMPARE(from.dofBlur, 50.0);
         QVERIFY(!from.autoFocusPOI); // Auto-Focus POI stays off unless asked
+        // Camera scene effects are read from the same object (Mac Camera3D).
+        const l3d::Camera withFx = l3d::cameraFrom(QJsonObject{{"bloom", 40}, {"bloomThreshold", 60}, {"ambientOcclusion", 25}}, 1080);
+        QCOMPARE(withFx.bloom, 40.0);
+        QCOMPARE(withFx.bloomThreshold, 60.0);
+        QCOMPARE(withFx.ambientOcclusion, 25.0);
+        const l3d::Camera plainCam = l3d::cameraFrom(QJsonObject{}, 1080);
+        QCOMPARE(plainCam.bloom, 0.0);
+        QCOMPARE(plainCam.bloomThreshold, 70.0);
+        QCOMPARE(plainCam.ambientOcclusion, 0.0);
     }
 
     void inspectionCamera()
