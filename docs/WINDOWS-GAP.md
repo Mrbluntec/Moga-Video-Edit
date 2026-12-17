@@ -218,7 +218,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Timeline | Copy/Paste Properties; Match Sequence to Clip; Reveal in Media | HAS | `Main.qml:733-740` | - | - |
 | Timeline | Chips Cam/Light/Null, Pen, Select/Cut, T Text, Solid | HAS | `TimelinePanel.qml` toolbar | - | - |
 | Timeline | Soltar efecto arrastrado desde el panel | HAS (batch E: resalta el clip que lo acepta) | ver Effects | - | - |
-| Timeline | Soltar medios con vista previa de borde (drop outline) | PARTIAL: DropArea `moga/asset` | `TimelinePanel.qml:963` | S | L |
+| Timeline | Soltar medios con vista previa de borde (drop outline) | HAS (2026-12-19): al arrastrar un item de la biblioteca (`moga/asset`) el timeline pinta el contorno donde caeria (fila bajo el puntero, inicio por el tiempo del puntero y duracion del medio o 5 s), como los ghosts de Mac TimelineCanvas (`dropOutline`, `onPositionChanged`/`onExited` del DropArea) | `TimelinePanel.qml` | S | L |
 | Timeline | Previsualizar el fotograma al arrastrar un borde | no verificado | - | S | L |
 | Timeline | Undo/Redo con nombre ("Undo Split") | HAS (2026-12-16) | `Main.qml` menu Edit | - | - |
 

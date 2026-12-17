@@ -26,6 +26,9 @@ Rectangle {
     // The marquee being drawn (lane coordinates), and the value shown by the pointer while dragging.
     property var marquee: null
     property string effectTarget // the clip a dragged panel item would land on
+    // Where a library item dragged over the timeline would land (Mac TimelineCanvas's drop ghosts):
+    // { row, start, duration } or null.
+    property var dropOutline: null
     property var bubble: null
     // The Mac's gain line: 0 dB at 0.3 of the clip's height, +12 at 0.1, -60 at 0.92.
     function gainNorm(db) { return db >= 0 ? 0.3 - db / 12 * 0.2 : 0.3 - db / 60 * 0.62 }
@@ -1118,6 +1121,23 @@ Rectangle {
         height: parent.height - y - 12
         clip: true
 
+        // The outline of what a dragged library item would add (Mac drop ghosts): its row, start and
+        // length, in the same place the clip lands.
+        Rectangle {
+            objectName: "dropOutline"
+            visible: !!timeline.dropOutline
+            readonly property var outline: timeline.dropOutline ?? ({ row: 0, start: 0, duration: 0 })
+            x: outline.start * timeline.pps - timeline.scrollX
+            y: timeline.rowTop(outline.row) - timeline.scrollY + 3
+            width: Math.max(2, outline.duration * timeline.pps - 1)
+            height: timeline.rowHeight - 6
+            radius: 3
+            z: 10
+            color: Qt.alpha(Theme.accent, 0.16)
+            border.color: Theme.accent
+            border.width: 2
+        }
+
         Repeater {
             model: timeline.controller.rows
             delegate: Rectangle {
@@ -1695,7 +1715,22 @@ Rectangle {
         DropArea {
             anchors.fill: parent
             keys: ["moga/asset"]
+            onPositionChanged: drag => {
+                const rows = timeline.controller.rows
+                const row = timeline.rowAt(drag.y)
+                if (row < 0 || row >= rows.length || !drag.source) {
+                    timeline.dropOutline = null
+                    return
+                }
+                const assetId = drag.source.assetId ?? ""
+                const item = timeline.controller.media.find(m => m.id === assetId)
+                const start = Math.max(0, (drag.x + timeline.scrollX) / timeline.pps)
+                const duration = item && item.duration > 0 ? item.duration : 5
+                timeline.dropOutline = { row: row, start: start, duration: duration }
+            }
+            onExited: timeline.dropOutline = null
             onDropped: drop => {
+                timeline.dropOutline = null
                 const rows = timeline.controller.rows
                 const row = timeline.rowAt(drop.y)
                 timeline.controller.addAssetToTimeline(drop.source.assetId, (drop.x + timeline.scrollX) / timeline.pps,
