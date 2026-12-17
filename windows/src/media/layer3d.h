@@ -291,27 +291,62 @@ struct Shading {
     double sr = 0, sg = 0, sb = 0; // specular, added (premultiplied by alpha)
 };
 
+// Material options of a 3D layer (Mac Layer3D: matAmbient, matDiffuse, matSpecular, matShininess, and
+// the PBR pair matMetal / matRough; acceptsLights). The Mac defaults every multiplier to 1 and calls
+// the layer PBR when either PBR number is set.
+struct Material {
+    double ambient = 1, diffuse = 1, specular = 1, shininess = 1;
+    std::optional<double> metal, rough;
+    bool acceptsLights = true;
+    bool isPBR() const { return metal.has_value() || rough.has_value(); }
+};
+
+inline Material materialOf(const QJsonObject &layer3D)
+{
+    Material m;
+    m.ambient = layer3D.value("matAmbient").toDouble(1.0);
+    m.diffuse = layer3D.value("matDiffuse").toDouble(1.0);
+    m.specular = layer3D.value("matSpecular").toDouble(1.0);
+    m.shininess = layer3D.value("matShininess").toDouble(1.0);
+    if (layer3D.contains("matMetal"))
+        m.metal = layer3D.value("matMetal").toDouble();
+    if (layer3D.contains("matRough"))
+        m.rough = layer3D.value("matRough").toDouble();
+    m.acceptsLights = layer3D.value("acceptsLights").toBool(true);
+    return m;
+}
+
 // What `lights` do to a surface point with normal `n` at world position `p`, seen from `eye`: diffuse
 // Lambert, specular Blinn-Phong, lit from both sides (the normal turns toward the eye). Shared by the
-// flat layers (shade) and the .moga3d mesh faces (media/primitives.cpp).
-inline Shading shadeAt(const std::vector<Light> &lights, Vec3 n, Vec3 p, Vec3 eye)
+// flat layers (shade), the .moga3d mesh faces and the extruded sides (media/primitives.cpp). `mat`
+// carries the layer's material options (Mac Light3DData.compositeShading): the multipliers scale the
+// ambient, diffuse and specular terms, `shininess` multiplies the exponent, and with the PBR pair
+// set the metalness lowers the diffuse light (an environment floor keeps metal from going black) and
+// the roughness spreads the highlight (exponent 2/rough^4 - 2).
+inline Shading shadeAt(const std::vector<Light> &lights, Vec3 n, Vec3 p, Vec3 eye,
+                       const Material &mat = Material{})
 {
     Shading out;
-    if (lights.empty())
+    if (lights.empty() || !mat.acceptsLights)
         return out;
     n = normalized(n);
     const Vec3 view = normalized(eye - p);
     if (dot(n, view) < 0)
         n = n * -1;
+    const bool pbr = mat.isPBR();
+    const double metal = pbr ? std::clamp(mat.metal.value_or(0.0), 0.0, 1.0) : 0.0;
+    const double rough = pbr ? std::clamp(mat.rough.value_or(0.35), 0.02, 1.0) : 0.5;
+    const double mShin = std::max(0.1, mat.shininess);
     double dr = 0, dg = 0, db = 0, sr = 0, sg = 0, sb = 0;
     for (const Light &l : lights) {
         const double inten = std::max(0.0, l.intensity);
         const double amb = std::clamp(l.ambient, 0.0, 1.0);
         if (l.kind == QLatin1String("ambient")) {
-            dr += l.r * inten; dg += l.g * inten; db += l.b * inten;
+            const double a = inten * mat.ambient;
+            dr += l.r * a; dg += l.g * a; db += l.b * a;
             continue;
         }
-        dr += l.r * amb * 0.5; dg += l.g * amb * 0.5; db += l.b * amb * 0.5;
+        dr += l.r * amb * 0.5 * mat.ambient; dg += l.g * amb * 0.5 * mat.ambient; db += l.b * amb * 0.5 * mat.ambient;
         Vec3 to = l.kind == QLatin1String("directional") ? l.position - l.target : l.position - p;
         const double dist = length(to);
         to = normalized(to);
@@ -340,14 +375,21 @@ inline Shading shadeAt(const std::vector<Light> &lights, Vec3 n, Vec3 p, Vec3 ey
             }
         }
         const double ndotl = std::max(0.0, dot(n, to)) * spot * atten;
-        const double diff = (1 - amb * 0.5) * inten * ndotl;
+        const double diff = (1 - amb * 0.5) * inten * ndotl * mat.diffuse * (pbr ? 1.0 - metal : 1.0);
         dr += l.r * diff; dg += l.g * diff; db += l.b * diff;
-        const double spec = std::clamp(l.specular, 0.0, 2.0);
+        const double spec = std::clamp(l.specular, 0.0, 2.0) * mat.specular * (pbr ? 1.0 + 2.0 * metal : 1.0);
         if (ndotl > 0 && spec > 0 && inten > 0) {
             const Vec3 h = normalized(to + view);
-            const double s = spec * inten * spot * atten * std::pow(std::max(0.0, dot(n, h)), std::clamp(l.shininess, 1.0, 256.0));
+            const double exponent = pbr ? std::clamp(2.0 / (rough * rough * rough * rough) - 2.0, 1.0, 256.0)
+                                        : std::clamp(l.shininess * mShin, 1.0, 256.0);
+            const double s = spec * inten * spot * atten * std::pow(std::max(0.0, dot(n, h)), exponent);
             sr += l.r * s; sg += l.g * s; sb += l.b * s;
         }
+    }
+    // A metal with no studio environment to reflect would go dark: a soft floor stands in for it.
+    if (pbr && metal > 0) {
+        const double env = 0.35 * metal;
+        dr += env; dg += env; db += env;
     }
     out.dr = std::max(0.02, dr);
     out.dg = std::max(0.02, dg);
@@ -358,12 +400,13 @@ inline Shading shadeAt(const std::vector<Light> &lights, Vec3 n, Vec3 p, Vec3 ey
 
 // What `lights` do to a flat layer with the world matrix `model`, seen from `eye`. Diffuse is Lambert
 // per layer (one normal), specular Blinn-Phong; the layer is lit from both sides.
-inline Shading shade(const std::vector<Light> &lights, const Mat4 &model, Vec3 eye)
+inline Shading shade(const std::vector<Light> &lights, const Mat4 &model, Vec3 eye,
+                     const Material &mat = Material{})
 {
-    if (lights.empty())
+    if (lights.empty() || !mat.acceptsLights)
         return Shading{};
     const Vec3 n = normalized(cross(direction(model, {1, 0, 0}), direction(model, {0, 1, 0})));
-    return shadeAt(lights, n, point(model, {0, 0, 0}), eye);
+    return shadeAt(lights, n, point(model, {0, 0, 0}), eye, mat);
 }
 
 } // namespace moga::l3d

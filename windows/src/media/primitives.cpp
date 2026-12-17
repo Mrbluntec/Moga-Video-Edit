@@ -461,7 +461,7 @@ std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension)
 }
 
 void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3d::Camera &camera,
-               const std::vector<l3d::Light> &lights)
+               const std::vector<l3d::Light> &lights, const l3d::Material &material)
 {
     const int w = layer.width(), h = layer.height();
     if (w <= 0 || h <= 0 || mesh.triangles.empty() || layer.format() != QImage::Format_ARGB32_Premultiplied)
@@ -499,7 +499,7 @@ void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3
         const l3d::Vec3 centre = {(p0.x + p1.x + p2.x) / 3, (p0.y + p1.y + p2.y) / 3, (p0.z + p1.z + p2.z) / 3};
         if (l3d::dot(n, camera.position - centre) < 0)
             n = n * -1.0;
-        const l3d::Shading s = l3d::shadeAt(lights, n, centre, camera.position);
+        const l3d::Shading s = l3d::shadeAt(lights, n, centre, camera.position, material);
         const int R = int(std::clamp(baseR * s.dr + s.sr, 0.0, 1.0) * 255 + 0.5);
         const int G = int(std::clamp(baseG * s.dg + s.sg, 0.0, 1.0) * 255 + 0.5);
         const int B = int(std::clamp(baseB * s.db + s.sb, 0.0, 1.0) * 255 + 0.5);

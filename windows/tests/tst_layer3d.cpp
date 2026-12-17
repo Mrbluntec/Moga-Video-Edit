@@ -9,6 +9,7 @@
 #include "renderer.h"
 
 #include <QDataStream>
+#include <QJsonObject>
 #include <QPainter>
 #include <QTest>
 
@@ -358,6 +359,39 @@ private slots:
         // Garbage or an unknown extension is not a model.
         QVERIFY(!primitives::parseModel(QByteArray("hello"), QStringLiteral("glb")).has_value());
         QVERIFY(!primitives::parseModel(obj, QStringLiteral("xyz")).has_value());
+    }
+
+    void materialShading()
+    {
+        // Mac Layer3D material options: multipliers on ambient, diffuse and specular; shininess on
+        // the exponent; the PBR pair (metalness lowers the diffuse, roughness spreads the highlight).
+        l3d::Light ambient;
+        ambient.kind = QStringLiteral("ambient");
+        ambient.intensity = 1.0;
+        const std::vector<l3d::Light> lights{ambient};
+        QCOMPARE(l3d::shadeAt(lights, {0, 0, -1}, {0, 0, 0}, {0, 0, -100}).dr, 1.0);
+        l3d::Material half;
+        half.ambient = 0.5;
+        QCOMPARE(l3d::shadeAt(lights, {0, 0, -1}, {0, 0, 0}, {0, 0, -100}, half).dr, 0.5);
+        l3d::Material off;
+        off.acceptsLights = false;
+        QCOMPARE(l3d::shadeAt(lights, {0, 0, -1}, {0, 0, 0}, {0, 0, -100}, off).dr, 1.0); // unshaded
+        // materialOf reads the layer3D object (Mac defaults: multipliers 1, no PBR).
+        const l3d::Material m = l3d::materialOf(QJsonObject{{"matAmbient", 0.4}, {"matDiffuse", 0.7},
+                                                            {"matSpecular", 1.5}, {"matShininess", 2.0},
+                                                            {"matMetal", 0.8}, {"matRough", 0.25}});
+        QCOMPARE(m.ambient, 0.4);
+        QCOMPARE(m.diffuse, 0.7);
+        QCOMPARE(m.specular, 1.5);
+        QCOMPARE(m.shininess, 2.0);
+        QVERIFY(m.metal.has_value() && *m.metal == 0.8);
+        QVERIFY(m.rough.has_value() && *m.rough == 0.25);
+        QVERIFY(m.isPBR());
+        QVERIFY(m.acceptsLights);
+        const l3d::Material d = l3d::materialOf(QJsonObject{});
+        QCOMPARE(d.ambient, 1.0);
+        QVERIFY(!d.isPBR());
+        QVERIFY(d.acceptsLights);
     }
 
     void keyframesUndoAndRoundTrip()

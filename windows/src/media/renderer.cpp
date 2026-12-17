@@ -966,7 +966,7 @@ struct FrameRenderer::Impl {
     // Z, in the picture's average colour a little darker (the Mac's 0.72). The front face is the
     // layer's own picture, which the normal path draws over this.
     QImage extrudeWalls(const QImage &source, const QRectF &rect, QSize canvas, double depth, const l3d::Mat4 &model,
-                        const l3d::Camera &cam, const std::vector<l3d::Light> &lights)
+                        const l3d::Camera &cam, const std::vector<l3d::Light> &lights, const l3d::Material &material)
     {
         QImage walls(canvas, QImage::Format_ARGB32_Premultiplied);
         walls.fill(Qt::transparent);
@@ -1020,7 +1020,7 @@ struct FrameRenderer::Impl {
                 mesh.triangles.push_back({a, c, d});
             }
         }
-        primitives::rasterize(walls, mesh, model, cam, lights);
+        primitives::rasterize(walls, mesh, model, cam, lights, material);
         return walls;
     }
 
@@ -1041,7 +1041,8 @@ struct FrameRenderer::Impl {
         QImage layer(canvas, QImage::Format_ARGB32_Premultiplied);
         layer.fill(Qt::transparent);
         primitives::rasterize(layer, *mesh, meshWorld(clip, ancestors(clip), held, canvas),
-                              cameraFor(*comp, held, canvas), lightsAt(*comp, held));
+                              cameraFor(*comp, held, canvas), lightsAt(*comp, held),
+                              l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()));
         double opacity = timeline::fadeGain(clip, held);
         // A dissolve (or a transition without its own routine) fades the solid in, like the layers.
         if (plan.reveal && time < plan.reveal->end
@@ -1194,7 +1195,8 @@ struct FrameRenderer::Impl {
             if (!lights.empty()
                 && clip.raw.value(QLatin1String("layer3D")).toObject().value("acceptsLights").toBool(true)) {
                 const l3d::Camera cam = cameraFor(*comp, held, canvas);
-                const l3d::Shading s = l3d::shade(lights, worldModel(clip, parents, held, canvas), cam.position);
+                const l3d::Shading s = l3d::shade(lights, worldModel(clip, parents, held, canvas), cam.position,
+                                                  l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()));
                 if (solid.isValid()) {
                     solid = QColor::fromRgbF(std::clamp(solid.redF() * s.dr + s.sr, 0.0, 1.0),
                                              std::clamp(solid.greenF() * s.dg + s.sg, 0.0, 1.0),
@@ -1283,7 +1285,8 @@ struct FrameRenderer::Impl {
                 .value(QLatin1String("extrusionDepth")).toDouble(0);
             if (depth > 0.5)
                 walls = extrudeWalls(source, rect, canvas, depth, worldModel(clip, parents, held, canvas),
-                                     cameraFor(*comp, held, canvas), lightsAt(*comp, held));
+                                     cameraFor(*comp, held, canvas), lightsAt(*comp, held),
+                                     l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()));
         }
         const bool rotated = f.rotation != 0 || !parents.isEmpty() || (threeD && transform.type() > QTransform::TxScale);
 
