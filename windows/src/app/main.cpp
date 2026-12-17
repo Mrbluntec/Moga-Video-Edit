@@ -131,6 +131,9 @@ int main(int argc, char *argv[])
         if (!mcpServer->listen())
             printError(QStringLiteral("MCP server not started: %1").arg(mcpServer->errorString()));
     }
+    // The runs of Magic with an external agent (Claude, ChatGPT, Antigravity) serve their draft
+    // through the ?draft= addresses of this server.
+    controller.magic()->wireServer(mcpServer.get());
     bool opened = true;
     if (!files.isEmpty() && !testing) {
         opened = controller.openFile(QDir::current().absoluteFilePath(files.first()));

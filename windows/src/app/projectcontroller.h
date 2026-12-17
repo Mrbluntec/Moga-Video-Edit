@@ -29,6 +29,8 @@
 #include <memory>
 #include <optional>
 
+class MagicAgent;
+
 // Bridge between the editing session, the player and the QML panels.
 class ProjectController : public QObject {
     Q_OBJECT
@@ -167,13 +169,26 @@ public:
 
     bool openFile(const QString &path);
     bool saveFile(const QString &path);
-    bool magicRunning() const { return m_magicRunning; }
-    QString magicStatus() const { return m_magicStatus; }
+    // Loads a document already in memory, like openFile without disk. The one thing that puts another
+    // copy of the project in an (isolated) editor: the draft of an external Magic agent.
+    void replaceSession(const moga::Document &document, const QString &filePath = {});
+    // Magic: the local cut runs itself (startMagic); with it, or instead, an external agent (Magic in
+    // the tab of Claude, ChatGPT or Antigravity, part B) runs the request over a hidden draft.
+    bool magicRunning() const { return m_magicRunning || (m_agent && m_agent->running()); }
+    QString magicStatus() const { return !m_magicStatus.isEmpty() ? m_magicStatus : (m_agent ? m_agent->status() : QString()); }
+    MagicAgent *magic() const { return m_agent.get(); }
     Q_INVOKABLE void startMagic();
-    Q_INVOKABLE void stopMagic();
+    Q_INVOKABLE void stopMagic(); // stops the local cut and, when one runs, the agent
+    Q_INVOKABLE bool magicAgentStart(const QString &agentId, const QString &request,
+                                     const QString &model = {}, const QString &effort = {});
+    Q_INVOKABLE void magicAgentStop();
+    // What the `magic` tool reports: the local state, or the agent's (its state, model, effort and
+    // seconds), as the Mac says it.
+    Q_INVOKABLE QVariantMap magicState() const;
     using MagicReply = std::function<void(const QVariantMap &, const QString &)>;
     void autoEdit(MagicReply reply);
 
+    moga::EditSession &session() { return m_session; } // mutable: MagicAgent's draft apply (one undo)
     const moga::EditSession &session() const { return m_session; }
     QVariantMap previewCache() const {
         return {{"frames", m_player.cachedFrames()}, {"bytes", m_player.cachedBytes()},
@@ -606,6 +621,7 @@ private:
     std::shared_ptr<std::atomic_bool> m_magicCancel;
     bool m_magicRunning = false;
     QString m_magicStatus;
+    std::unique_ptr<MagicAgent> m_agent; // the external agents of Magic (Claude, ChatGPT, Antigravity)
     quint64 m_documentGeneration = 0;
 
     struct Tab {

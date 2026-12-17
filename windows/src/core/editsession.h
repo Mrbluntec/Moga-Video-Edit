@@ -329,6 +329,9 @@ public:
     // For bodies of change() that build a timeline: a clip with the defaults every clip carries, and a new track.
     static Clip blankClip(const QString &kind, const QString &trackId, double start, double duration);
     static QString appendTrack(Project &project, const QString &kind);
+    // Keeps a prompt just sent with Magic in the project, the last 20 each once, newest first
+    // (projectio writes the key the Mac reads: magicHistory). Not an undoable edit.
+    void recordMagicPrompt(const QString &text, const QString &tab);
     bool setMarkerTint(const QString &markerId, const QString &tint);
     bool moveMarker(const QString &markerId, double time);
 

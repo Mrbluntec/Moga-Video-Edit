@@ -8,6 +8,7 @@
 #include "vectormodel.h"
 #include "penpath.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -1359,6 +1360,32 @@ Clip EditSession::blankClip(const QString &kind, const QString &trackId, double 
 bool EditSession::change(const QString &name, const std::function<bool(Project &)> &body)
 {
     return edit(name, false, [&body](Project &p) { return body(p); });
+}
+
+void EditSession::recordMagicPrompt(const QString &text, const QString &tab)
+{
+    const QString t = text.trimmed();
+    if (t.isEmpty())
+        return;
+    // MagicHistory of the Mac: the last 20, each once, the newest first; the date in the seconds of
+    // the Swift reference date, so the Mac app reads the same file back.
+    if (!m_document.project.magicHistory)
+        m_document.project.magicHistory = QList<QJsonObject>();
+    QList<QJsonObject> list = *m_document.project.magicHistory;
+    list.erase(std::remove_if(list.begin(), list.end(),
+                              [&](const QJsonObject &entry) {
+                                  return entry.value("text").toString() == t;
+                              }),
+               list.end());
+    QJsonObject entry;
+    entry.insert("text", t);
+    entry.insert("tab", tab);
+    entry.insert("date", double(QDateTime::currentMSecsSinceEpoch() / 1000 - 978307200));
+    list.prepend(entry);
+    while (list.size() > 20)
+        list.removeLast();
+    m_document.project.magicHistory = list;
+    ++m_revision; // unsaved work, but not an undo step (Mac EditorModel.addMagicPrompt)
 }
 
 void EditSession::pushUndo(Project before, quint64 revision, const QString &name)

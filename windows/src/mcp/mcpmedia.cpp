@@ -123,13 +123,11 @@ void registerMedia(Registry &r, Context &ctx)
     });
 
     r.sync.insert("magic", [x](const QJsonObject &args) -> QJsonValue {
-        if (args.value("action").toString() == "stop")
+        // The whole of Magic: the local cut of this port and, when it exists, the run of an external
+        // agent (its state, its model, its effort, its seconds), as the Mac says it.
+        if (args.value("action").toString() == QLatin1String("stop"))
             x->c.stopMagic();
-        const bool running = x->c.magicRunning();
-        const QString status = x->c.magicStatus();
-        return QJsonObject{{"running", running}, {"busy", running},
-                           {"stage", running ? QJsonValue(QStringLiteral("local")) : QJsonValue()},
-                           {"status", status.isEmpty() ? QJsonValue() : QJsonValue(status)}};
+        return x->c.magicState();
     });
 
     r.async.insert("analyze_media", [x](const QJsonObject &a, const Tools::Reply &reply) {

@@ -110,6 +110,9 @@ struct Project {
     std::optional<QList<Composition>> compositions;
     std::optional<QString> activeCompId;
     std::optional<Composition> mainCompSnapshot;
+    // The prompts just sent with Magic, last 20, each once, newest first (Mac MagicHistory): the raw
+    // entries {text, tab, date}, `date` in the seconds of Swift's reference date (the Mac reads them).
+    std::optional<QList<QJsonObject>> magicHistory;
     QJsonObject raw;
 
     const MediaAsset *asset(const QString &id) const;

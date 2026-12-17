@@ -1,6 +1,7 @@
 #include "analyze.h"
 #include "autoplan.h"
 #include "localimprove.h"
+#include "magicagent.h"
 #include "projectcontroller.h"
 #include "colormatch.h"
 #include "thumbnail.h"
@@ -72,6 +73,8 @@ ProjectController::ProjectController(QObject *parent) : QObject(parent)
 {
     connect(this, &ProjectController::documentChanged, this, [this] { ++m_documentGeneration; });
     m_magicPool.setMaxThreadCount(1);
+    m_agent = std::make_unique<MagicAgent>(*this);
+    connect(m_agent.get(), &MagicAgent::stateChanged, this, &ProjectController::magicChanged);
     connect(&m_player, &Player::previewCacheChanged, this, &ProjectController::cachedPreviewRangesChanged);
     connect(&m_player, &Player::frameReady, this, [this](const QImage &frame, double time) {
         m_frame = frame;
@@ -2752,11 +2755,66 @@ void ProjectController::startMagic()
 
 void ProjectController::stopMagic()
 {
-    if (!m_magicRunning)
-        return;
-    *m_magicCancel = true;
-    m_magicStatus = tr("Stopping…");
+    // The local cut first (its pool asks to stop), then a run of an external agent, whose Job dies
+    // whole-tree. Nothing else is touched; the result of the run is thrown away with it.
+    if (m_magicRunning) {
+        *m_magicCancel = true;
+        m_magicStatus = tr("Stopping…");
+    }
+    if (m_agent)
+        m_agent->stop();
     emit magicChanged();
+}
+
+bool ProjectController::magicAgentStart(const QString &agentId, const QString &request, const QString &model,
+                                        const QString &effort)
+{
+    if (!m_agent || !m_agent->start(agentId, request, model, effort)) {
+        emit magicChanged();
+        return false;
+    }
+    return true;
+}
+
+void ProjectController::magicAgentStop()
+{
+    if (m_agent)
+        m_agent->stop();
+    emit magicChanged();
+}
+
+QVariantMap ProjectController::magicState() const
+{
+    // An agent above this local Magic: its state rides on top, the local keys stay the same.
+    if (m_agent && m_agent->running()) {
+        QVariantMap state = m_agent->state();
+        state.insert("local", false);
+        return state;
+    }
+    QVariantMap state;
+    state.insert("running", m_magicRunning);
+    state.insert("busy", m_magicRunning);
+    state.insert("stage", m_magicRunning ? QVariant(QStringLiteral("local")) : QVariant());
+    state.insert("status", m_magicStatus.isEmpty() ? QVariant() : QVariant(m_magicStatus));
+    if (m_agent) {
+        const QVariantMap agent = m_agent->state();
+        if (agent.contains("agent"))
+            state.insert("agent", agent.value("agent"));
+        if (agent.contains("agent_name"))
+            state.insert("agent_name", agent.value("agent_name"));
+        state.insert("installed", agent.value("installed"));
+        if (!m_magicStatus.isEmpty())
+            state.insert("status", m_magicStatus);
+    }
+    return state;
+}
+
+void ProjectController::replaceSession(const moga::Document &document, const QString &filePath)
+{
+    // Like openFile without disk: the document is already loaded (the draft of a Magic agent).
+    pause();
+    m_session.setDocument(moga::Document(document), filePath);
+    documentReplaced();
 }
 
 void ProjectController::autoEdit(MagicReply reply)

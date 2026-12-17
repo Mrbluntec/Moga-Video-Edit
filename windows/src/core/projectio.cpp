@@ -277,6 +277,15 @@ Project readProject(const Reader &r)
     p.activeCompId = r.optionalId("activeCompID");
     if (r.has("mainCompSnapshot"))
         p.mainCompSnapshot = readComposition(r.nested("mainCompSnapshot"));
+    if (const QJsonArray history = r.object().value(QLatin1String("magicHistory")).toArray();
+        !history.isEmpty() && history.size() <= 200) {
+        QList<QJsonObject> entries;
+        for (const QJsonValue &value : history)
+            if (const QJsonObject entry = value.toObject(); !entry.value("text").toString().isEmpty())
+                entries.append(entry);
+        if (!entries.isEmpty())
+            p.magicHistory = entries;
+    }
     return p;
 }
 
@@ -435,6 +444,14 @@ QJsonObject write(const Project &p)
         put(o, "mainCompSnapshot", write(*p.mainCompSnapshot));
     else if (!o.value(QLatin1String("mainCompSnapshot")).isNull())
         o.remove(QLatin1String("mainCompSnapshot"));
+    if (p.magicHistory && !p.magicHistory->isEmpty()) {
+        QJsonArray entries;
+        for (const QJsonObject &entry : *p.magicHistory)
+            entries.append(entry);
+        put(o, "magicHistory", entries);
+    } else if (!o.value(QLatin1String("magicHistory")).isNull()) {
+        o.remove(QLatin1String("magicHistory"));
+    }
     return o;
 }
 

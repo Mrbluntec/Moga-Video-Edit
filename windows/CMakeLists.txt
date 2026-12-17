@@ -48,6 +48,13 @@ qt_add_library(moga_core STATIC ${moga_core_sources})
 target_include_directories(moga_core PUBLIC src/core)
 target_link_libraries(moga_core PUBLIC Qt6::Core)
 
+# Magic: the @ mentions of a request and the CLI of the external agents (Claude Code, Codex, agy),
+# including the Win32 Job objects their runs die by. Qt Core only: no GUI, no server.
+file(GLOB moga_magic_sources CONFIGURE_DEPENDS src/magic/[a-z]*.cpp src/magic/[a-z]*.h)
+qt_add_library(moga_magic STATIC ${moga_magic_sources})
+target_include_directories(moga_magic PUBLIC src/magic)
+target_link_libraries(moga_magic PUBLIC moga_core Qt6::Core)
+
 # Decoding, compositing, audio mixing and export (FFmpeg + QImage/QPainter, no window needed).
 find_package(Qt6 6.5 REQUIRED COMPONENTS Gui)
 set(FFMPEG_ROOT "" CACHE PATH "FFmpeg install prefix (with include/ and lib/)")
@@ -84,6 +91,8 @@ if(MOGA_BUILD_APP)
         src/app/player.cpp
         src/app/selftest.h
         src/app/selftest.cpp
+        src/app/magicagent.h
+        src/app/magicagent.cpp
         ${moga_mcp_sources}
     )
     qt_add_resources(moga_video_edit mcp_catalog PREFIX /mcp BASE src/mcp FILES src/mcp/tools.json)
@@ -104,9 +113,9 @@ if(MOGA_BUILD_APP)
         QML_FILES ${moga_qml_files}
         SOURCES src/app/videoview.h
     )
-    target_include_directories(moga_video_edit PRIVATE src/app src/mcp)
+    target_include_directories(moga_video_edit PRIVATE src/app src/mcp src/magic)
     target_link_libraries(moga_video_edit PRIVATE
-        moga_media Qt6::Gui Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network)
+        moga_magic moga_media Qt6::Gui Qt6::Multimedia Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network)
     set_target_properties(moga_video_edit PROPERTIES WIN32_EXECUTABLE TRUE)
     qt_add_resources(moga_video_edit app_icon PREFIX /icons BASE resources FILES resources/MogaVideoEdit-256.png)
     if(WIN32)
@@ -138,6 +147,17 @@ if(MOGA_BUILD_TESTS)
             qt_add_resources(${name} mcp_catalog_test PREFIX /mcp BASE src/mcp FILES src/mcp/tools.json)
             target_include_directories(${name} PRIVATE src/app src/mcp)
             target_link_libraries(${name} PRIVATE Qt6::Network Qt6::Multimedia)
+        endif()
+        if(name STREQUAL "tst_mentions")
+            target_link_libraries(${name} PRIVATE moga_magic)
+        endif()
+        if(name STREQUAL "tst_magic")
+            # The draft of Magic with an agent: the whole editor plus the server, and mentions/CLI.
+            target_sources(${name} PRIVATE ${moga_mcp_sources} src/app/projectcontroller.h src/app/projectcontroller.cpp src/app/recentprojects.h
+                src/app/captioncontroller.cpp src/app/player.h src/app/player.cpp src/app/magicagent.h src/app/magicagent.cpp)
+            qt_add_resources(${name} mcp_catalog_test PREFIX /mcp BASE src/mcp FILES src/mcp/tools.json)
+            target_include_directories(${name} PRIVATE src/app src/mcp src/magic)
+            target_link_libraries(${name} PRIVATE Qt6::Network Qt6::Multimedia moga_magic)
         endif()
         target_link_libraries(${name} PRIVATE moga_media Qt6::Test)
         if(name STREQUAL "tst_export")

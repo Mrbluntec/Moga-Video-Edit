@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QTimer>
 #include <QTcpSocket>
+#include <QUrl>
 
 #include <memory>
 
@@ -134,7 +135,22 @@ void Server::onData(QTcpSocket *socket)
         respond(socket, 400);
         return;
     }
-    const QByteArray method = request.at(0), target = request.at(1).split('?').first();
+    const QByteArray method = request.at(0);
+    const QList<QByteArray> route = request.at(1).split('?');
+    const QByteArray path = route.first();
+    const QHash<QByteArray, QByteArray> query = [route] {
+        QHash<QByteArray, QByteArray> out;
+        if (route.size() < 2)
+            return out;
+        for (const QByteArray &pair : route.at(1).split('&')) {
+            const qsizetype equals = pair.indexOf('=');
+            if (equals <= 0)
+                continue;
+            out.insert(QByteArray::fromPercentEncoding(pair.left(equals)),
+                       QByteArray::fromPercentEncoding(pair.mid(equals + 1)));
+        }
+        return out;
+    }();
     if (!isLoopbackHost(QString::fromLatin1(headers.value("host")))) {
         respond(socket, 403);
         return;
@@ -146,7 +162,7 @@ void Server::onData(QTcpSocket *socket)
             return;
         }
     }
-    if (target != "/mcp" && target != "/") {
+    if (path != "/mcp" && path != "/") {
         respond(socket, 404);
         return;
     }
@@ -189,13 +205,15 @@ void Server::onData(QTcpSocket *socket)
                     response.isArray() ? QJsonDocument(response.toArray()).toJson(QJsonDocument::Compact)
                                        : QJsonDocument(response.toObject()).toJson(QJsonDocument::Compact));
     };
-    handle(doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object()), send);
+    handle(doc.isArray() ? QJsonValue(doc.array()) : QJsonValue(doc.object()), send,
+           QString::fromUtf8(query.value("draft")));
 }
 
-void Server::handle(const QJsonValue &message, const std::function<void(const QJsonValue &)> &reply)
+void Server::handle(const QJsonValue &message, const std::function<void(const QJsonValue &)> &reply,
+                    const QString &draftToken)
 {
     if (message.isObject()) {
-        handleOne(message.toObject(), reply);
+        handleOne(message.toObject(), reply, draftToken);
         return;
     }
     // A batch: answer once all the calls have.
@@ -216,10 +234,22 @@ void Server::handle(const QJsonValue &message, const std::function<void(const QJ
                 batch->out.append(response);
             if (--batch->pending == 0)
                 reply(batch->out.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(batch->out));
-        });
+        }, draftToken);
 }
 
-void Server::handleOne(const QJsonObject &m, const std::function<void(const QJsonValue &)> &reply)
+namespace {
+
+// The content object of a tool call that failed before any tool ran (the Magic draft of a stopped
+// run, a tool the draft may not run).
+QJsonObject callFailure(const QString &message)
+{
+    return {{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", message}}}}, {"isError", true}};
+}
+
+} // namespace
+
+void Server::handleOne(const QJsonObject &m, const std::function<void(const QJsonValue &)> &reply,
+                       const QString &draftToken)
 {
     const QString method = m.value("method").toString();
     const bool notification = !m.contains("id");
@@ -256,6 +286,7 @@ void Server::handleOne(const QJsonObject &m, const std::function<void(const QJso
         return;
     }
     if (method == QLatin1String("tools/list")) {
+        // The same list a draft gets: the Mac's draft only refuses at call time.
         result({{"tools", m_tools->definitions()}});
         return;
     }
@@ -268,6 +299,25 @@ void Server::handleOne(const QJsonObject &m, const std::function<void(const QJso
         }
         if (params.contains("arguments") && !params.value("arguments").isObject() && !params.value("arguments").isNull()) {
             reply(rpcError(id, -32602, QStringLiteral("params.arguments must be an object")));
+            return;
+        }
+        if (!draftToken.isEmpty()) {
+            // A Magic draft: its tools and its project, with the tools the Mac refuses in a draft.
+            const DraftRoute route = m_draftRouter ? m_draftRouter(draftToken, name) : DraftRoute{};
+            if (!route.tools) {
+                result(callFailure(QStringLiteral("This Magic edit was stopped or has finished. Stop now.")));
+                return;
+            }
+            if (route.blocked) {
+                result(callFailure(QStringLiteral("%1 isn't available while making a Magic edit.").arg(name)));
+                return;
+            }
+            route.tools->call(name, params.value("arguments").toObject(), [id, notification, reply](const QJsonObject &r) {
+                if (notification)
+                    reply(QJsonValue(QJsonValue::Null));
+                else
+                    reply(QJsonObject{{"jsonrpc", "2.0"}, {"id", id}, {"result", r}});
+            });
             return;
         }
         m_tools->call(name, params.value("arguments").toObject(), [id, notification, reply](const QJsonObject &r) {
