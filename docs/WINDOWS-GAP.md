@@ -14,6 +14,8 @@ Paridad aproximada por filas (no ponderada por tamano), tras batch A: ~54 % HAS,
 
 Batch G (2026-12-16): captions y transcripcion (whisper.cpp opcional, `-DWHISPER_DIR`) HECHOS; no hay transcripcion automatica al importar, ni carpetas, ni etiquetas de imagen. Conteos sin recontar.
 
+Batch M (2026-12-18): **LocalImprover** — Magic sobre un montaje ya cargado lo MEJORA (Mac test63 1:1 en `tst_localimprover`): repetidos y debiles fuera, los largos recortados a su mejor momento, cada corte al compas, un look, exposicion pareja y el sonido (musica al nuevo fin, FX en los cortes). Sin caras/estetica (no se miden), sin ramas "speed"/"nivelar audio" de la recipe (sin lector de peticiones). Codigo listo, verificacion en PC pendiente. Conteos sin recontar.
+
 Batch C (2026-12-16): paneles Shape, Particles, Track y ruedas de color HECHOS (ver filas). Zoom/Axis graphs e histograma de Levels NO hechos. Los conteos de arriba no se han recontado tras este lote.
 
 Batch D (2026-12-16): arrastrar titulos y shapes, target de tracking y gizmo X/Y/Z en el visor HECHOS. Vistas/orbita 3D y HUD de camara NO hechos (no es barato: requiere camara de inspeccion en el render). Conteos no recontados.
@@ -353,13 +355,14 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
-| Magic | Boton Magic + popover (Claude / ChatGPT / Antigravity / Local) | MISSING | sin hits "magic" en qml | L | H |
-| Magic | Magic Local (AutoPlanner, LocalBrain, LocalImprover...) | MISSING | `mcptools.cpp:26-27` | L | M |
+| Magic | Boton Magic + popover (Claude / ChatGPT / Antigravity / Local) | HAS (16-12-2026: boton "Magic" junto a Export, popover "Local", corte desde la biblioteca con confirmacion, cancelar y un deshacer); **falta** la conexion de agentes (Claude/ChatGPT/Antigravity) y su borrador | `Main.qml:930-1010`, `projectcontroller.cpp autoEdit` | L | H |
+| Magic | Magic Local (AutoPlanner, LocalBrain, LocalImprover...) | PARTIAL (2026-12-18): AutoPlanner (corte nuevo, `media/autoplan.cpp`) + **LocalImprover** (mejorar un montaje ya cargado, `media/localimprove.cpp`, casos de test63 de Mac 1:1 en `tst_localimprover`); sin LocalBrain (lectura de peticiones), sin SceneTags, sin caras/estetica | `media/autoplan.cpp`, `media/localimprove.cpp` | L | M |
 | Magic | Local: cortar pausas | PARTIAL (batch H): Clip > Cut Silences, por energia de audio (no oye palabras: musica cuenta como sonido), un solo undo | `media/analyze.cpp`, `app/projectcontroller.cpp` | - | - |
 | Magic | Borrador MCP (`MCPDraft`), un solo undo por run | MISSING | sin hits | L | M |
 | Magic | Menciones @playhead, @selected, @in-out, @clip, @marker, @folder | MISSING | sin hits | M | M |
 | Magic | Magic Show (cursores), Thinking, Presence, History | MISSING | sin hits | M | L |
-| Magic | `auto_edit`, `color_match` | PARTIAL (2026-12-16): HAS por MCP; `auto_edit` siempre rehace el montaje (sin `LocalImprover`, sin caras) | `media/autoplan.cpp`, `media/colormatch.cpp` | M | M |
+| Magic | `auto_edit`, `color_match` | HAS (2026-12-18): MCP; `auto_edit` mejora un montaje cargado (LocalImprover) y corta nuevo en Main Comp vacia, como Mac; **sin caras ni score estetico** | `media/autoplan.cpp`, `media/localimprove.cpp`, `media/colormatch.cpp` | - | - |
+| Magic | Primitivas de edicion compartidas (`MagicEdit` + Core) | HAS (2026-12-18, extra): `core/editops.h` — las primitivas de `EditSession` (trim, overlaps, linked/unlocked, rampas) expuestas para el planificador | `core/editops.h`, `core/editsession.cpp` | - | - |
 
 ### 17. Settings
 

@@ -1,5 +1,6 @@
 #include "analyze.h"
 #include "autoplan.h"
+#include "localimprove.h"
 #include "projectcontroller.h"
 #include "colormatch.h"
 #include "thumbnail.h"
@@ -2764,35 +2765,60 @@ void ProjectController::autoEdit(MagicReply reply)
         reply({}, tr("Magic is already running."));
         return;
     }
-    auto finish = [this, reply = std::move(reply)](const QVariantMap &result, const QString &error) {
+    auto finish = [this, reply = std::move(reply)](const QVariantMap &result, const QString &error,
+                                                   const QString &ready) {
         m_magicRunning = false;
         m_magicCancel.reset();
-        m_magicStatus = error.isEmpty() ? tr("Cut ready. Undo to restore the previous edit.") : error;
+        m_magicStatus = error.isEmpty() ? ready : error;
         emit magicChanged();
         reply(result, error);
     };
     if (exporting() || m_session.inGesture()) {
-        finish({}, tr("Finish the current edit or export before starting Magic."));
+        finish({}, tr("Finish the current edit or export before starting Magic."), {});
+        return;
+    }
+    if (!m_session.activeCompositionId().isEmpty()) {
+        finish({}, tr("Open Main Comp to make a cut."), {});
         return;
     }
 
-    if (!m_session.activeCompositionId().isEmpty()) {
-        finish({}, tr("Open Main Comp to make a cut."));
-        return;
-    }
+    const Project &project = m_session.project();
+    const Composition live = m_session.activeComposition();
+    // With an edit on the timeline, Magic improves that edit (its shots, its song) rather than
+    // starting over from the whole library (Mac MagicShow.start).
+    QSet<QString> onTimeline;
+    for (const Clip &c : live.clips)
+        if ((c.kind == QLatin1String("video") || c.kind == QLatin1String("image")) && c.assetId)
+            onTimeline.insert(*c.assetId);
+    const bool improving = !onTimeline.isEmpty();
 
     QList<MediaAsset> visuals;
     std::optional<MediaAsset> song;
-    for (const MediaAsset &asset : m_session.project().assets) {
+    for (const MediaAsset &asset : project.assets) {
         if (asset.isOffline())
             continue;
-        if (asset.kind == "image" || (asset.kind == "video" && asset.duration >= 1))
+        const bool visual = asset.kind == "image" || (asset.kind == "video" && asset.duration >= 1);
+        // Improving uses only the files the edit is made of.
+        if (visual && (!improving || onTimeline.contains(asset.id)))
             visuals.append(asset);
-        else if (asset.kind == "audio" && asset.duration >= 8 && (!song || asset.duration > song->duration))
+        else if (!visual && asset.kind == "audio" && asset.duration >= 8
+                 && (!song || asset.duration > song->duration))
             song = asset;
     }
+    if (improving) {
+        // The song the edit already has (the longest sound-only clip from a music file), none other.
+        song.reset();
+        for (const Clip &c : live.clips) {
+            if (c.kind != QLatin1String("audio") || c.linkId || !c.assetId)
+                continue;
+            const MediaAsset *a = project.asset(*c.assetId);
+            if (a && !a->isOffline() && a->kind == QLatin1String("audio") && a->duration >= 8
+                && (!song || a->duration > song->duration))
+                song = *a;
+        }
+    }
     if (visuals.isEmpty()) {
-        finish({}, tr("Import a video or photo to make a cut."));
+        finish({}, tr("Import a video or photo to make a cut."), {});
         return;
     }
 
@@ -2802,42 +2828,96 @@ void ProjectController::autoEdit(MagicReply reply)
     const auto canceled = std::make_shared<std::atomic_bool>(false);
     m_magicCancel = canceled;
     m_magicRunning = true;
-    m_magicStatus = tr("Analyzing the media library…");
+    m_magicStatus = improving ? tr("Analyzing the edit…") : tr("Analyzing the media library…");
     emit magicChanged();
-    m_magicPool.start([this, visuals, song, revision, document, composition, canceled, finish] {
-        QList<autoplan::Source> sources;
+    m_magicPool.start([this, visuals, song, improving, revision, document, composition, canceled, finish] {
+        // Every file's measurements (analyzeClip caches on disk), and the song's beats.
+        QHash<QString, analyze::ClipAnalysis> analyses;
         for (const auto &asset : visuals) {
             if (*canceled)
                 break;
             if (const auto analysis = analyze::analyzeClip(asset.resolvedPath, asset.kind))
-                sources.append({asset, *analysis});
+                analyses.insert(asset.id, *analysis);
         }
-        std::optional<autoplan::Song> music;
+        std::optional<analyze::MusicAnalysis> music;
         if (song && !*canceled)
-            if (const auto analysis = analyze::analyzeMusic(song->resolvedPath))
-                music = autoplan::Song{*song, *analysis};
-        const auto decision = *canceled ? autoplan::Decision{} : autoplan::decide(sources, music);
-        QMetaObject::invokeMethod(this, [this, decision, revision, document, composition, canceled, finish] {
+            music = analyze::analyzeMusic(song->resolvedPath);
+        QMetaObject::invokeMethod(this, [this, visuals, song, analyses, music, improving, revision, document,
+                                         composition, canceled, finish] {
             if (*canceled)
-                return finish({}, tr("Magic stopped."));
+                return finish({}, tr("Magic stopped."), {});
             if (revision != m_session.revision() || document != m_documentGeneration ||
                 composition != m_session.activeCompositionId() || m_session.inGesture() || exporting())
-                return finish({}, tr("The project changed while Magic was analyzing it. Run Magic again."));
+                return finish({}, tr("The project changed while Magic was analyzing it. Run Magic again."), {});
+            if (improving) {
+                // The recipe is the plain one: the MCP `auto_edit` takes no arguments, like on the Mac.
+                const auto outcome = localimprove::plan(m_session.project(), analyses, music, localimprove::Recipe{});
+                if (!outcome)
+                    return finish({}, QStringLiteral("Your edit already looks good; nothing to change."), {});
+                if (outcome->plan.isEmpty()) {
+                    QString message = outcome->message;
+                    if (message.isEmpty()) {
+                        for (const QString &note : outcome->notes)
+                            message.append(message.isEmpty() ? note : QStringLiteral(". ") + note);
+                        if (!message.isEmpty())
+                            message.append(QStringLiteral("."));
+                    }
+                    if (message.isEmpty())
+                        message = QStringLiteral("Your edit already looks good; nothing to change.");
+                    return finish({{"mode", "improve"}, {"applied", false}, {"detail", message}}, {}, message);
+                }
+                const QString summary = outcome->summary;
+                QString said = outcome->focused
+                    ? summary.left(1).toUpper() + summary.mid(1) + QStringLiteral(".")
+                    : tr("Improved your edit: %1.").arg(summary);
+                if (!outcome->notes.isEmpty()) {
+                    said += QStringLiteral(" ");
+                    said += tr("It couldn't do everything you asked: %1.").arg(outcome->notes.join(QStringLiteral("; ")));
+                }
+                if (!m_session.change(QStringLiteral("Magic — Improve the Edit"),
+                        [plan = outcome->plan](Project &project) {
+                            localimprove::apply(project, plan);
+                            return true;
+                        }))
+                    return finish({}, tr("Could not improve the edit."), {});
+                refresh();
+                double length = 0;
+                for (const Clip &c : m_session.activeComposition().clips)
+                    if (c.kind == QLatin1String("video") || c.kind == QLatin1String("image"))
+                        length = std::max(length, c.end());
+                QVariantMap result{{"mode", "improve"},
+                                   {"applied", true},
+                                   {"edits", outcome->plan.steps.size()},
+                                   {"summary", said},
+                                   {"length_after", std::round(length * 1000) / 1000}};
+                finish(result, {}, said);
+                return;
+            }
+            QList<autoplan::Source> sources;
+            for (const auto &asset : visuals) {
+                if (auto it = analyses.constFind(asset.id); it != analyses.constEnd())
+                    sources.append({asset, *it});
+            }
+            std::optional<autoplan::Song> target;
+            if (song && music)
+                target = *canceled ? std::nullopt : std::optional<autoplan::Song>(autoplan::Song{*song, *music});
+            const auto decision = *canceled ? autoplan::Decision{} : autoplan::decide(sources, target);
             if (decision.shots.isEmpty())
-                return finish({}, tr("Could not find usable media for a cut."));
+                return finish({}, tr("Could not find usable media for a cut."), {});
 
             if (!m_session.change(QStringLiteral("Auto Edit"), [&decision](Project &project) {
                     autoplan::apply(project, decision);
                     return true;
                 }))
-                return finish({}, tr("Could not apply the cut."));
+                return finish({}, tr("Could not apply the cut."), {});
             refresh();
             double duration = 0;
             for (const auto &shot : decision.shots)
                 duration += shot.duration;
             finish({{"shots", decision.shots.size()}, {"duration", std::round(duration * 1000) / 1000},
                     {"music", decision.song ? decision.song->name : QStringLiteral("none")},
-                    {"bpm", std::round(decision.bpm * 1000) / 1000}}, {});
+                    {"bpm", std::round(decision.bpm * 1000) / 1000}},
+                   {}, tr("Cut ready. Undo to restore the previous edit."));
         }, Qt::QueuedConnection);
     });
 }

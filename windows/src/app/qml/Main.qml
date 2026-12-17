@@ -974,7 +974,9 @@ ApplicationWindow {
                             wrapMode: Text.WordWrap
                             text: window.controller.currentComposition
                                   ? "Open Main Comp to make a cut."
-                                  : "Make a cut from your media library. Magic uses the longest music track it finds."
+                                  : window.controller.composition.duration > 0
+                                    ? "Improves the cut that's open: it keeps your shots and music, closes the gaps and evens out the sound. Undo brings the old edit back."
+                                    : "Make a cut from your media library. Magic uses the longest music track it finds."
                             color: Theme.dim
                         }
                         Label {
@@ -987,15 +989,16 @@ ApplicationWindow {
                         }
                         MogaButton {
                             objectName: "magicRunButton"
-                            text: window.controller.magicRunning ? "Stop" : "Make a Cut"
+                            text: window.controller.magicRunning
+                                  ? "Stop"
+                                  : !window.controller.currentComposition && window.controller.composition.duration > 0
+                                    ? "Improve the Edit" : "Make a Cut"
                             accented: true
                             enabled: window.controller.magicRunning ||
                                      (!window.controller.exporting && !window.controller.currentComposition)
                             onClicked: {
                                 if (window.controller.magicRunning)
                                     window.controller.stopMagic()
-                                else if (window.controller.composition.duration > 0)
-                                    magicReplaceDialog.open()
                                 else
                                     window.controller.startMagic()
                             }
@@ -1016,19 +1019,6 @@ ApplicationWindow {
             width: parent.width
             height: 1
             color: Theme.hairline
-        }
-    }
-
-    Dialog {
-        id: magicReplaceDialog
-        anchors.centerIn: parent
-        modal: true
-        title: "Replace the current edit?"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: window.controller.startMagic()
-        Label {
-            text: "Magic replaces the clips in Main Comp. You can undo the new cut."
-            color: Theme.text
         }
     }
 

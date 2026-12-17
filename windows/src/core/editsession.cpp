@@ -1,4 +1,5 @@
 #include "editsession.h"
+#include "editops.h"
 #include "adjustments.h"
 #include "fxcatalog.h"
 
@@ -20,6 +21,14 @@
 #include <vector>
 
 namespace moga {
+
+// The editing primitives shared with media/localimprove.cpp (see editops.h) are defined further
+// down, after the file-local helpers they build on.
+namespace editops {
+}
+
+using namespace editops;
+
 namespace {
 
 constexpr double kMinClip = 1.0 / 60.0;
@@ -29,8 +38,6 @@ constexpr double kStillDuration = 5;
 
 const QString kVideo = QStringLiteral("video");
 const QString kAudio = QStringLiteral("audio");
-
-QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper(); }
 
 bool isUuid(const QString &s)
 {
@@ -119,8 +126,6 @@ QJsonObject textJson(const QString &string)
 }
 
 bool flag(const Clip &c, const char *key) { return c.raw.value(QLatin1String(key)).toBool(); }
-
-bool playsSource(const Clip &c) { return (c.kind == kVideo || c.kind == kAudio) && !flag(c, "freeze"); }
 
 // The speed ramp (SpeedRamp.swift): positions are in source seconds, the clip's speed in the middle.
 struct Ramp {
@@ -222,18 +227,6 @@ std::optional<Ramp> rampOf(const Clip &c)
     if (!(r.startSpeed > 0) || !(r.endSpeed > 0))
         return std::nullopt;
     return r;
-}
-
-double sourceTime(const Clip &c, double t)
-{
-    if (const auto r = rampOf(c))
-        return r->source(c.sourceStart, t - c.start);
-    return c.sourceStart + (t - c.start) * safeSpeed(c);
-}
-
-double sourceLength(const Clip &c)
-{
-    return rampOf(c) ? sourceTime(c, c.end()) - c.sourceStart : c.duration * safeSpeed(c);
 }
 
 double timelineSpan(const Clip &c, double s0, double s1)
@@ -359,51 +352,8 @@ void adjustMotion(Clip &c, double shift)
     }
 }
 
-void clampFades(Clip &c)
-{
-    c.fadeIn = std::min(std::max(0.0, c.fadeIn), c.duration);
-    c.fadeOut = std::min(std::max(0.0, c.fadeOut), c.duration - c.fadeIn);
-}
-
-void trimHead(Clip &c, double t)
-{
-    const double d = t - c.start;
-    const double newSource = sourceTime(c, t);
-    c.start = t;
-    c.duration -= d;
-    if (playsSource(c))
-        c.sourceStart = std::max(0.0, newSource);
-    else if (c.precompId)
-        c.sourceStart = std::max(0.0, c.sourceStart + d);
-    clampFades(c);
-    adjustMotion(c, d);
-}
-
-void trimTail(Clip &c, double t)
-{
-    c.duration = t - c.start;
-    clampFades(c);
-    adjustMotion(c, 0);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Queries over the live timeline (Project's extension in Project.swift).
-
-double snapFrame(const Project &p, double t) { return std::round(t * p.fps) / p.fps; }
-
-qsizetype indexOfClip(const Project &p, const QString &id)
-{
-    for (qsizetype i = 0; i < p.clips.size(); ++i)
-        if (p.clips[i].id == id)
-            return i;
-    return -1;
-}
-
-const Clip *findClip(const Project &p, const QString &id)
-{
-    const qsizetype i = indexOfClip(p, id);
-    return i < 0 ? nullptr : &p.clips.at(i);
-}
 
 const QList<Track> &tracksOf(const Project &p, const QString &kind)
 {
@@ -412,53 +362,12 @@ const QList<Track> &tracksOf(const Project &p, const QString &kind)
 
 QString trackKindOf(const Clip &c) { return c.kind == kAudio ? kAudio : kVideo; }
 
-const Track *findTrack(const Project &p, const QString &id)
-{
-    for (const QList<Track> *list : {&p.videoTracks, &p.audioTracks})
-        for (const Track &t : *list)
-            if (t.id == id)
-                return &t;
-    return nullptr;
-}
-
 qsizetype trackIndex(const QList<Track> &tracks, const QString &id)
 {
     for (qsizetype i = 0; i < tracks.size(); ++i)
         if (tracks[i].id == id)
             return i;
     return -1;
-}
-
-bool isLocked(const Project &p, const QString &trackId)
-{
-    const Track *t = findTrack(p, trackId);
-    return t && t->locked;
-}
-
-// The clips named plus everything linked to them.
-QSet<QString> linked(const Project &p, const QSet<QString> &ids)
-{
-    QSet<QString> links, out;
-    for (const Clip &c : p.clips) {
-        if (!ids.contains(c.id))
-            continue;
-        out.insert(c.id);
-        if (c.linkId)
-            links.insert(*c.linkId);
-    }
-    for (const Clip &c : p.clips)
-        if (c.linkId && links.contains(*c.linkId))
-            out.insert(c.id);
-    return out;
-}
-
-QSet<QString> unlocked(const Project &p, const QSet<QString> &ids)
-{
-    QSet<QString> out;
-    for (const Clip &c : p.clips)
-        if (ids.contains(c.id) && !isLocked(p, c.trackId))
-            out.insert(c.id);
-    return out;
 }
 
 // What an edit on `ids` reaches: as in the Mac app, a clip on a locked track cannot be picked at all
@@ -516,14 +425,6 @@ QString addTrackTo(Project &p, const QString &kind)
     return t.id;
 }
 
-std::optional<double> sourceLimit(const Project &p, const Clip &c)
-{
-    if (!playsSource(c) || !c.assetId)
-        return std::nullopt;
-    const MediaAsset *a = p.asset(*c.assetId);
-    return a ? std::optional<double>(a->duration) : std::nullopt;
-}
-
 // Allowed movement of a clip edge, ignoring the clips in `excluding`.
 std::pair<double, double> trimLimits(const Project &p, const Clip &c, bool left, const QSet<QString> &excluding)
 {
@@ -549,74 +450,6 @@ std::pair<double, double> trimLimits(const Project &p, const Clip &c, bool left,
         hi = std::min(hi, timelineSpan(c, c.sourceStart, *limit) - c.duration);
     const double lo = minDur - c.duration;
     return {lo, std::max(lo, hi)};
-}
-
-// Overwrite edit: the clips in `keep` win, anything underneath is trimmed, split or removed.
-void resolveOverlaps(Project &p, const QSet<QString> &keep)
-{
-    struct Piece {
-        QString id, group;
-    };
-    QList<Piece> rights;
-    QList<Clip> winners;
-    for (const Clip &c : std::as_const(p.clips))
-        if (keep.contains(c.id))
-            winners.append(c);
-
-    for (const Clip &m : std::as_const(winners)) {
-        QList<Clip> result;
-        result.reserve(p.clips.size() + 1);
-        for (Clip c : std::as_const(p.clips)) {
-            if (keep.contains(c.id) || c.trackId != m.trackId || c.end() <= m.start + kEps
-                || c.start >= m.end() - kEps) {
-                result.append(c);
-                continue;
-            }
-            const bool head = c.start < m.start - kEps;
-            const bool tail = c.end() > m.end() + kEps;
-            if (head && tail) {
-                Clip right = c;
-                right.id = newId();
-                right.linkId.reset();
-                right.transitionIn.reset();
-                if (c.linkId)
-                    rights.append({right.id, QStringLiteral("%1|%2|%3")
-                                                 .arg(*c.linkId)
-                                                 .arg(std::llround(m.start * 1000))
-                                                 .arg(std::llround(m.end() * 1000))});
-                right.fadeIn = 0;
-                trimHead(right, m.end());
-                c.fadeOut = 0;
-                trimTail(c, m.start);
-                result.append(c);
-                result.append(right);
-            } else if (head) {
-                trimTail(c, m.start);
-                result.append(c);
-            } else if (tail) {
-                trimHead(c, m.end());
-                result.append(c);
-            }
-        }
-        p.clips = result;
-    }
-
-    // A linked pair split by the same drop: the two right-hand pieces are linked to each other.
-    QHash<QString, QStringList> groups;
-    for (const Piece &piece : std::as_const(rights))
-        groups[piece.group].append(piece.id);
-    for (const QStringList &ids : std::as_const(groups)) {
-        QSet<QString> kinds;
-        for (const QString &id : ids)
-            if (const Clip *c = findClip(p, id))
-                kinds.insert(trackKindOf(*c));
-        if (ids.size() < 2 || kinds.size() < 2)
-            continue;
-        const QString link = newId();
-        for (const QString &id : ids)
-            if (const qsizetype i = indexOfClip(p, id); i >= 0)
-                p.clips[i].linkId = link;
-    }
 }
 
 QStringList splitClips(Project &p, const QSet<QString> &ids, double t)
@@ -1236,6 +1069,188 @@ bool applyStyle(QJsonObject &text, const QString &key, const QVariant &value)
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------------------------
+// The editing primitives that media/localimprove.cpp shares (editops.h).
+namespace editops {
+
+QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper(); }
+
+bool playsSource(const Clip &c) { return (c.kind == kVideo || c.kind == kAudio) && !flag(c, "freeze"); }
+
+double sourceTime(const Clip &c, double t)
+{
+    if (const auto r = rampOf(c))
+        return r->source(c.sourceStart, t - c.start);
+    return c.sourceStart + (t - c.start) * safeSpeed(c);
+}
+
+double sourceLength(const Clip &c)
+{
+    return rampOf(c) ? sourceTime(c, c.end()) - c.sourceStart : c.duration * safeSpeed(c);
+}
+
+void clampFades(Clip &c)
+{
+    c.fadeIn = std::min(std::max(0.0, c.fadeIn), c.duration);
+    c.fadeOut = std::min(std::max(0.0, c.fadeOut), c.duration - c.fadeIn);
+}
+
+void trimHead(Clip &c, double t)
+{
+    const double d = t - c.start;
+    const double newSource = sourceTime(c, t);
+    c.start = t;
+    c.duration -= d;
+    if (playsSource(c))
+        c.sourceStart = std::max(0.0, newSource);
+    else if (c.precompId)
+        c.sourceStart = std::max(0.0, c.sourceStart + d);
+    clampFades(c);
+    adjustMotion(c, d);
+}
+
+void trimTail(Clip &c, double t)
+{
+    c.duration = t - c.start;
+    clampFades(c);
+    adjustMotion(c, 0);
+}
+
+double snapFrame(const Project &p, double t) { return std::round(t * p.fps) / p.fps; }
+
+qsizetype indexOfClip(const Project &p, const QString &id)
+{
+    for (qsizetype i = 0; i < p.clips.size(); ++i)
+        if (p.clips[i].id == id)
+            return i;
+    return -1;
+}
+
+const Clip *findClip(const Project &p, const QString &id)
+{
+    const qsizetype i = indexOfClip(p, id);
+    return i < 0 ? nullptr : &p.clips.at(i);
+}
+
+const Track *findTrack(const Project &p, const QString &id)
+{
+    for (const QList<Track> *list : {&p.videoTracks, &p.audioTracks})
+        for (const Track &t : *list)
+            if (t.id == id)
+                return &t;
+    return nullptr;
+}
+
+bool isLocked(const Project &p, const QString &trackId)
+{
+    const Track *t = findTrack(p, trackId);
+    return t && t->locked;
+}
+
+// The clips named plus everything linked to them.
+QSet<QString> linked(const Project &p, const QSet<QString> &ids)
+{
+    QSet<QString> links, out;
+    for (const Clip &c : p.clips) {
+        if (!ids.contains(c.id))
+            continue;
+        out.insert(c.id);
+        if (c.linkId)
+            links.insert(*c.linkId);
+    }
+    for (const Clip &c : p.clips)
+        if (c.linkId && links.contains(*c.linkId))
+            out.insert(c.id);
+    return out;
+}
+
+QSet<QString> unlocked(const Project &p, const QSet<QString> &ids)
+{
+    QSet<QString> out;
+    for (const Clip &c : p.clips)
+        if (ids.contains(c.id) && !isLocked(p, c.trackId))
+            out.insert(c.id);
+    return out;
+}
+
+std::optional<double> sourceLimit(const Project &p, const Clip &c)
+{
+    if (!playsSource(c) || !c.assetId)
+        return std::nullopt;
+    const MediaAsset *a = p.asset(*c.assetId);
+    return a ? std::optional<double>(a->duration) : std::nullopt;
+}
+
+// Overwrite edit: the clips in `keep` win, anything underneath is trimmed, split or removed.
+void resolveOverlaps(Project &p, const QSet<QString> &keep)
+{
+    struct Piece {
+        QString id, group;
+    };
+    QList<Piece> rights;
+    QList<Clip> winners;
+    for (const Clip &c : std::as_const(p.clips))
+        if (keep.contains(c.id))
+            winners.append(c);
+
+    for (const Clip &m : std::as_const(winners)) {
+        QList<Clip> result;
+        result.reserve(p.clips.size() + 1);
+        for (Clip c : std::as_const(p.clips)) {
+            if (keep.contains(c.id) || c.trackId != m.trackId || c.end() <= m.start + kEps
+                || c.start >= m.end() - kEps) {
+                result.append(c);
+                continue;
+            }
+            const bool head = c.start < m.start - kEps;
+            const bool tail = c.end() > m.end() + kEps;
+            if (head && tail) {
+                Clip right = c;
+                right.id = newId();
+                right.linkId.reset();
+                right.transitionIn.reset();
+                if (c.linkId)
+                    rights.append({right.id, QStringLiteral("%1|%2|%3")
+                                                 .arg(*c.linkId)
+                                                 .arg(std::llround(m.start * 1000))
+                                                 .arg(std::llround(m.end() * 1000))});
+                right.fadeIn = 0;
+                trimHead(right, m.end());
+                c.fadeOut = 0;
+                trimTail(c, m.start);
+                result.append(c);
+                result.append(right);
+            } else if (head) {
+                trimTail(c, m.start);
+                result.append(c);
+            } else if (tail) {
+                trimHead(c, m.end());
+                result.append(c);
+            }
+        }
+        p.clips = result;
+    }
+
+    // A linked pair split by the same drop: the two right-hand pieces are linked to each other.
+    QHash<QString, QStringList> groups;
+    for (const Piece &piece : std::as_const(rights))
+        groups[piece.group].append(piece.id);
+    for (const QStringList &ids : std::as_const(groups)) {
+        QSet<QString> kinds;
+        for (const QString &id : ids)
+            if (const Clip *c = findClip(p, id))
+                kinds.insert(trackKindOf(*c));
+        if (ids.size() < 2 || kinds.size() < 2)
+            continue;
+        const QString link = newId();
+        for (const QString &id : ids)
+            if (const qsizetype i = indexOfClip(p, id); i >= 0)
+                p.clips[i].linkId = link;
+    }
+}
+
+} // namespace editops
 
 // ---------------------------------------------------------------------------------------------
 // Document and history

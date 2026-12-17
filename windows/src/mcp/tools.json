@@ -874,7 +874,7 @@
  {
   "name": "auto_edit",
   "title": "Auto edit",
-  "description": "Builds a whole cut from the library on its own: best moments, cut to the beat of a song if there is one, titled. Replaces what's on the timeline (one undo brings it back).",
+  "description": "Builds an automatic edit with no AI: with an empty Main Comp it makes one from the library (best moments, cut to the beat of a song if there is one, titled, one undo brings it back); with an edit already on the timeline it improves that edit instead (repeats and weak shots out, long shots trimmed to their best moment, cuts on the beat, gaps closed).",
   "inputSchema": {
    "type": "object",
    "properties": {},
