@@ -316,9 +316,17 @@ void registerRead(Registry &r, Context &ctx)
     });
 
     r.sync.insert("get_ui", [x](const QJsonObject &) -> QJsonValue {
+        const QString view3d = x->c.view3D();
+        const QString view3dLabel = view3d == QLatin1String("orbit") ? QStringLiteral("Custom View (Orbit)")
+                                  : view3d == QLatin1String("front") ? QStringLiteral("Front")
+                                  : view3d == QLatin1String("top") ? QStringLiteral("Top")
+                                  : view3d == QLatin1String("left") ? QStringLiteral("Left")
+                                  : view3d == QLatin1String("right") ? QStringLiteral("Right")
+                                  : QStringLiteral("Active Camera");
         return QJsonObject{{"playhead", x->c.playhead()},
                            {"playing", x->c.playing()},
                            {"snapping", x->c.snapping()},
+                           {"viewport_3d_view", view3dLabel},
                            {"preview_resolution", QStringList{"full", "half", "third", "quarter"}.value(std::clamp(x->c.previewDivisor(), 1, 4) - 1)},
                            {"preview_cache", QJsonObject::fromVariantMap(x->c.previewCache())},
                            {"selection", QJsonArray::fromStringList(x->c.selection())},

@@ -207,6 +207,33 @@ private slots:
         QVERIFY(!from.autoFocusPOI); // Auto-Focus POI stays off unless asked
     }
 
+    void inspectionCamera()
+    {
+        // The Mac's Viewport3DView: Orbit (yaw -28, pitch 18, 1400 px), Front, Top, Left, Right.
+        l3d::InspectState s;
+        s.view = l3d::Inspect::Orbit;
+        const l3d::Camera orbit = l3d::inspectionCamera(s, 1080);
+        QVERIFY(orbit.active);
+        QCOMPARE(orbit.fovY, 45.0);
+        const double yr = s.yaw * l3d::kDeg, pr = s.pitch * l3d::kDeg;
+        QVERIFY(std::abs(orbit.position.x - 1400.0 * std::cos(pr) * std::sin(yr)) < 1e-6);
+        QVERIFY(std::abs(orbit.position.y - 1400.0 * std::sin(pr)) < 1e-6);
+        QVERIFY(std::abs(orbit.position.z + 1400.0 * std::cos(pr) * std::cos(yr)) < 1e-6);
+        QVERIFY(std::abs(l3d::depthOf(orbit, l3d::Vec3{0, 0, 0}) - 1400.0) < 1e-3); // it looks at the origin
+        s.view = l3d::Inspect::Front;
+        const l3d::Camera front = l3d::inspectionCamera(s, 1080);
+        QCOMPARE(front.position.z, -1400.0);
+        QVERIFY(std::abs(l3d::depthOf(front, l3d::Vec3{0, 0, 0}) - 1400.0) < 1e-3);
+        s.view = l3d::Inspect::Top;
+        const l3d::Camera top = l3d::inspectionCamera(s, 1080);
+        QCOMPARE(top.position.y, 1400.0);
+        QVERIFY(std::abs(l3d::depthOf(top, l3d::Vec3{0, 0, 0}) - 1400.0) < 1e-2);
+        s.view = l3d::Inspect::Left;
+        QCOMPARE(l3d::inspectionCamera(s, 1080).position.x, -1400.0);
+        s.view = l3d::Inspect::Right;
+        QCOMPARE(l3d::inspectionCamera(s, 1080).position.x, 1400.0);
+    }
+
     void keyframesUndoAndRoundTrip()
     {
         std::unique_ptr<EditSession> s(fresh());

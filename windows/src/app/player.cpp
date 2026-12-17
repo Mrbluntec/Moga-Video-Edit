@@ -147,7 +147,8 @@ void PreviewWorker::process()
     if (!fromDisk) {
         if (!d->renderer)
             d->renderer = std::make_unique<FrameRenderer>();
-        frame = d->renderer->render(*request->project, request->compId, request->time, request->size, request->transparent);
+        frame = d->renderer->render(*request->project, request->compId, request->time, request->size, request->transparent,
+                                    &request->inspect);
     }
     if (!frame.isNull() && request->generation == m_generation.load())
         emit rendered(frame, request->time, request->generation, request->serial, fromDisk, request->prefetch);
@@ -505,7 +506,7 @@ void Player::requestFrame(double time, QSize size)
             m_prefetchTimer.start(220);
         return;
     }
-    m_video->post({m_project, m_compId, time, size, m_transparent, m_previewGeneration, serial});
+    m_video->post({m_project, m_compId, time, size, m_transparent, m_previewGeneration, serial, false, m_inspect});
 }
 
 void Player::prefetchFrame()
@@ -521,7 +522,7 @@ void Player::prefetchFrame()
             return;
         if (!m_frames.contains(time) && !m_diskTimes.contains(time)) {
             m_video->post({m_project, m_compId, time, m_previewSize, m_transparent,
-                           m_previewGeneration, m_previewSerial, true});
+                           m_previewGeneration, m_previewSerial, true, m_inspect});
             return;
         }
     }
@@ -582,6 +583,21 @@ void Player::setTransparent(bool on)
     if (m_transparent == on)
         return;
     m_transparent = on;
+    invalidatePreview();
+}
+
+void Player::setInspection(const moga::l3d::InspectState &state)
+{
+    // The viewer's 3D inspection camera (preview only). A different view means the frames cached so
+    // far were drawn through another camera: they are dropped and drawn again (Mac Viewport3DState
+    // does the same by clearing the frame cache when the view changes).
+    const auto same = [](const moga::l3d::InspectState &a, const moga::l3d::InspectState &b) {
+        return a.view == b.view && a.yaw == b.yaw && a.pitch == b.pitch && a.distance == b.distance
+            && a.panX == b.panX && a.panY == b.panY;
+    };
+    if (same(m_inspect, state))
+        return;
+    m_inspect = state;
     invalidatePreview();
 }
 

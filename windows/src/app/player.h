@@ -1,5 +1,6 @@
 #pragma once
 
+#include "layer3d.h"
 #include "mixer.h"
 #include "model.h"
 
@@ -35,6 +36,7 @@ public:
         quint64 generation = 0;
         quint64 serial = 0;
         bool prefetch = false;
+        moga::l3d::InspectState inspect{}; // the viewer's 3D inspection camera (preview only)
     };
 
     PreviewWorker();
@@ -133,6 +135,7 @@ public:
     bool audioDriven() const { return m_audioDriven; } // the sound card is the clock
     void setVolume(float volume) { m_volume = volume; }
     void setTransparent(bool on);
+    void setInspection(const moga::l3d::InspectState &state); // another camera: the preview cache is dropped
 
 signals:
     void positionChanged(double time);
@@ -165,6 +168,7 @@ private:
     float m_volume = 1;
     quint64 m_serial = 0;
     double m_scrubTime = 0;
+    moga::l3d::InspectState m_inspect{};
     double m_prefetchOrigin = 0;
     int m_prefetchOffset = 0;
     qsizetype m_previewFrameBytes = 0;

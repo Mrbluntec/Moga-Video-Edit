@@ -1711,8 +1711,20 @@ void registerEdit(Registry &r, Context &ctx)
             selectOnly(*x, requireClips(*x, stringList(a, "select")));
         if (a.value("cancel_tracking").toBool())
             x->c.cancelTracking();
+        // The viewer's 3D inspection camera (the Mac's set_ui viewport_3d_view / reset_3d_viewport).
+        if (const auto v = optString(a, "viewport_3d_view")) {
+            const QString want = v->trimmed().toLower();
+            const QStringList known{"active", "active camera", "activecam", "orbit", "customorbit",
+                                    "custom view (orbit)", "3d orbit", "front", "top", "left", "right"};
+            if (!known.contains(want))
+                throw ToolError{QStringLiteral("viewport_3d_view is one of: active, customOrbit, front, top, left, right.")};
+            x->c.setView3D(want);
+        }
+        if (a.value("reset_3d_viewport").toBool())
+            x->c.resetOrbit3D();
         for (const QString &k : a.keys())
-            if (!QStringList{"snapping", "preview_resolution", "select", "cancel_tracking"}.contains(k))
+            if (!QStringList{"snapping", "preview_resolution", "select", "cancel_tracking", "viewport_3d_view",
+                             "reset_3d_viewport"}.contains(k))
                 notApplied.append(QStringLiteral("%1: this window setting is not driven by MCP on Windows yet").arg(k));
         QJsonObject o = ok();
         if (!notApplied.isEmpty())

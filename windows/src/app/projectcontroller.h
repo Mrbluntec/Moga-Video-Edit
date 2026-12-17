@@ -3,6 +3,7 @@
 #include "captiontrack.h"
 #include "editsession.h"
 #include "exporter.h"
+#include "layer3d.h"
 #include "maskboxtool.h"
 #include "pentool.h"
 #include "player.h"
@@ -69,6 +70,8 @@ class ProjectController : public QObject {
     // Meters: [left, right] in dBFS by audio track id ("" = output) while playing; empty when stopped.
     Q_PROPERTY(QVariantMap levels READ levels NOTIFY levelsChanged)
     Q_PROPERTY(int previewDivisor READ previewDivisor WRITE setPreviewDivisor NOTIFY previewDivisorChanged)
+    // The viewer's 3D inspection camera (preview only): active | orbit | front | top | left | right.
+    Q_PROPERTY(QString view3D READ view3D NOTIFY view3DChanged)
     Q_PROPERTY(bool snapping READ snapping WRITE setSnapping NOTIFY snappingChanged)
     Q_PROPERTY(bool exporting READ exporting NOTIFY exportChanged)
     Q_PROPERTY(double exportProgress READ exportProgress NOTIFY exportChanged)
@@ -166,6 +169,16 @@ public:
     QStringList fontFamilies() const;
     void setPreviewDivisor(int divisor);
     void setSnapping(bool on);
+
+    // The viewer's 3D inspection camera (Mac Viewport3DView + Viewport3DState): it draws the preview
+    // through an outside camera; the export never uses it. orbit/pan/dolly only act on the inspection
+    // views, and follow the Mac's steps (0.45 deg per pixel, pan scaled by distance/900, dolly 0.8 %).
+    QString view3D() const;
+    Q_INVOKABLE void setView3D(const QString &view);
+    Q_INVOKABLE void orbit3D(double dx, double dy);
+    Q_INVOKABLE void pan3D(double dx, double dy);
+    Q_INVOKABLE void dolly3D(double delta);
+    Q_INVOKABLE void resetOrbit3D();
 
     bool openFile(const QString &path);
     bool saveFile(const QString &path);
@@ -558,6 +571,7 @@ public:
 
 signals:
     void magicChanged();
+    void view3DChanged();
     void cachedPreviewRangesChanged();
     void trackingChanged();
     void documentChanged();
@@ -590,6 +604,7 @@ private:
     void refresh(); // after anything that may have changed the project
     void documentReplaced(); // after new, open or recover
     void requestFrame();
+    void applyInspect(); // hands the inspection camera to the Player and redraws the playhead
     QSize previewSize() const;
     const moga::Clip *clip(const QString &id) const;
     void jumpTo(double seconds); // the playhead at an exact time, without frame rounding
@@ -666,6 +681,7 @@ private:
     QVariantList propRows(const moga::Track &track, const QString &mode) const;
     double m_playhead = 0;
     double m_playStart = 0;
+    moga::l3d::InspectState m_inspect{};
     QImage m_frame;
     double m_frameTime = -1;
     int m_divisor = 2;

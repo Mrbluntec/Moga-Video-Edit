@@ -28,7 +28,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 
 1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
 2. ~~Transcripcion + captions~~ **HECHO (batch G)**: whisper.cpp local en hilo propio (progreso, cancelar, auto/es/en), pista de captions, texto y estilo editables, quemado en preview y export, en el `.srt`. Falta: transcribir al importar.
-3. **Interaccion directa en el visor**: titulos, gizmo X/Y/Z y target de tracking **HECHO (batch D)**; **sigue MISSING**: HUD de camara y vistas/orbita 3D. M, M.
+3. **Interaccion directa en el visor**: titulos, gizmo X/Y/Z y target de tracking **HECHO (batch D)**; vistas/orbita 3D y HUD **HECHOS (2026-12-19, preview only)**. M, M.
 4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi; **RAM preview y Disk cache HECHOS** el 16-12; el compositor GPU requiere Deathcore, F: desconectado). L, H.
 5. **Panel Effects**: arrastrar sobre clip e Inspector, miniaturas (FX y Looks) y grupo Adjust **HECHO (batch E)**; **falta**: vista galeria, presets Stylize, miniaturas de transiciones. S, L.
 6. **Gestos del timeline**: marquee, asas de fundido, rubber band de ganancia y borde de transicion **HECHO (batch B)**; **sigue MISSING**: hover-scrub de clip. S, L.
@@ -39,7 +39,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 11. **Tracking UI**: seccion Track (batch C) y target en el visor (batch D) **HECHO**; **sigue MISSING**: progreso/cancelar. S, L.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
-14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion, primitivas, DoF, sombras, falloff UI, orbita/vistas Top-Front-Left del visor. L, H en 3D.
+14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion, primitivas, sombras (DoF, orbita/vistas y keyframes 3D HECHOS 2026-12-19). L, H en 3D.
 15. **Color**: ruedas Shadows/Midtones/Highlights y AI Color Match (MCP) **HECHO**; **sigue MISSING**: histograma de Levels, copy/paste/reset por seccion. M.
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
 17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
@@ -237,8 +237,8 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Viewer | Pen tool (Bezier) con tangentes | HAS | `PenOverlay.qml`, `core/pentool.*` | - | - |
 | Viewer | Mascaras rect/elipse con handles | HAS (ampliacion Windows) | `MaskBoxOverlay.qml` | - | - |
 | Viewer | Target de tracking / handles de planar | HAS (batch D: target de punto arrastrable; Mac tampoco tiene handles de planar en el visor) | `ViewerLayerControls.qml` | - | - |
-| Viewer | 3D viewport: Active Cam, Orbit, Top/Front/Left/Right, Reset Orbit | MISSING | sin hits "orbit" | L | M |
-| Viewer | HUD de camara 3D | MISSING | - | S | L |
+| Viewer | 3D viewport: Active Cam, Orbit, Top/Front/Left/Right, Reset Orbit | HAS (2026-12-19, **solo preview**; la exportacion usa la camara de la composicion): camara de inspeccion `l3d::inspectionCamera` (Mac Viewport3DState: yaw -28, pitch 18, dist 1400, pan) en `renderer.cpp` (`cameraFor`), estado en `ProjectController` (`view3D`, `setView3D/orbit3D/pan3D/dolly3D/resetOrbit3D`), `Player::setInspection` invalida la cache del preview; menu «3D» en el visor (`CompositionPanel.qml`), arrastre=orbit, Shift+arrastre/boton medio=pan, rueda=dolly; MCP `get_ui.viewport_3d_view` + `set_ui.viewport_3d_view/reset_3d_viewport`; `tst_layer3d inspectionCamera` | `media/layer3d.h`, `media/renderer.cpp`, `app/player.*`, `app/projectcontroller.*`, `qml/CompositionPanel.qml`, `mcp/mcpedit.cpp`, `mcp/mcpread.cpp` | L | M |
+| Viewer | HUD de camara 3D | HAS (2026-12-19): HUD sobre el visor con el nombre de la vista (Custom View (Orbit)/Front/Top/Left/Right), pistas de gesto y boton «Active Cam» (`view3dHud`, `CompositionPanel.qml`) | `qml/CompositionPanel.qml` | S | L |
 | Viewer | Medidor de nivel de salida (L/R) | HAS (batch F: pico real de la mezcla) | `LevelMeter.qml`, `mixer.cpp` | - | - |
 | Viewer | Menu "+" de camara/luz 3D con presets de lente | PARTIAL: menu Clip con presets; no en el visor | `Main.qml` New 3D Camera | S | L |
 | Viewer | Aviso de funciones no soportadas | HAS (extra de Windows) | `CompositionPanel.qml` ("This project uses features...") | - | - |
@@ -338,7 +338,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | 3D | Recorte en el plano de camara | MISSING (omite la capa) | doc reserva 19 | M | L |
 | 3D | Sombras, DoF, bloom/AO, PBR | PARTIAL (2026-12-19): **DoF HECHO** en el compositor CPU (formula Camera3D.circleOfConfusion, blur por capa en `renderer.cpp`, `tst_layer3d circleOfConfusion`); **sombras** solo existen en el renderer Metal de modelos 3D (sin portar; siguen en `unsupportedFeatures`); bloom/AO y materiales PBR pendientes | `media/renderer.cpp`, `media/layer3d.h` | L | M |
 | 3D | Modelos 3D (Metal/SceneKit/ModelIO) | MISSING | ver Media | L | H |
-| 3D | Vista 3D del visor (orbit/Top/Front/Left/Right) | MISSING | ver Viewer | L | M |
+| 3D | Vista 3D del visor (orbit/Top/Front/Left/Right) | HAS (2026-12-19): ver fila Viewer 3D viewport (preview only) | `media/layer3d.h`, `app/projectcontroller.cpp`, `qml/CompositionPanel.qml` | L | M |
 
 ### 15. Masks
 

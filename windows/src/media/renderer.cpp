@@ -561,6 +561,9 @@ struct FrameRenderer::Impl {
     qint64 stillBytes = 0;
     quint64 frame = 0;
     const Composition *current = nullptr; // the composition being drawn: parents are looked up here
+    // The viewer's 3D inspection camera (preview only): when it is not Active the 3D layers are drawn
+    // through it instead of the composition's camera (Mac TimelineCompositor viewportOverride).
+    const l3d::InspectState *inspect = nullptr;
 
     // The parents of a clip, nearest first. A clip is never its own ancestor, and a parent that is
     // gone ends the chain (ParentChain.of).
@@ -700,7 +703,7 @@ struct FrameRenderer::Impl {
             double depth;
         };
         std::vector<Item> items;
-        const l3d::Camera camera = cameraAt(comp, time, target.size());
+        const l3d::Camera camera = cameraFor(comp, time, target.size());
         for (const Track &track : comp.videoTracks) {
             if (track.hidden)
                 continue;
@@ -823,6 +826,15 @@ struct FrameRenderer::Impl {
         if (global.value("enabled").toBool())
             return l3d::cameraFrom(global, canvas.height());
         return l3d::defaultCamera(canvas.height(), global.value("fov").toDouble(50));
+    }
+
+    // The camera every 3D layer is drawn with at `tt`: the viewer's inspection camera while the
+    // person looks at the scene from outside (preview only), else the composition's own camera.
+    l3d::Camera cameraFor(const Composition &comp, double tt, QSize canvas) const
+    {
+        if (inspect && inspect->view != l3d::Inspect::Active)
+            return l3d::inspectionCamera(*inspect, canvas.height());
+        return cameraAt(comp, tt, canvas);
     }
 
     static std::vector<l3d::Light> lightsAt(const Composition &comp, double tt)
@@ -1041,7 +1053,7 @@ struct FrameRenderer::Impl {
             const std::vector<l3d::Light> lights = lightsAt(*comp, held);
             if (!lights.empty()
                 && clip.raw.value(QLatin1String("layer3D")).toObject().value("acceptsLights").toBool(true)) {
-                const l3d::Camera cam = cameraAt(*comp, held, canvas);
+                const l3d::Camera cam = cameraFor(*comp, held, canvas);
                 const l3d::Shading s = l3d::shade(lights, worldModel(clip, parents, held, canvas), cam.position);
                 if (solid.isValid()) {
                     solid = QColor::fromRgbF(std::clamp(solid.redF() * s.dr + s.sr, 0.0, 1.0),
@@ -1083,7 +1095,7 @@ struct FrameRenderer::Impl {
         const auto placeAt = [&](double tt) {
             if (threeD && comp) {
                 // The layer's plane through the camera: a perspective quad (a homography).
-                const auto t = l3d::projection(worldModel(clip, parents, tt, canvas), cameraAt(*comp, tt, canvas),
+                const auto t = l3d::projection(worldModel(clip, parents, tt, canvas), cameraFor(*comp, tt, canvas),
                                                QSizeF(canvas), rect);
                 if (!t) {
                     behindCamera = true;
@@ -1111,7 +1123,7 @@ struct FrameRenderer::Impl {
         // on, the layer is blurred by half the circle of confusion of its depth, measured on the
         // canvas and scaled into the layer's own pixels (its picture is blurred before it is placed).
         if (threeD && comp && !solid.isValid() && !source.isNull()) {
-            const l3d::Camera dofCam = cameraAt(*comp, held, canvas);
+            const l3d::Camera dofCam = cameraFor(*comp, held, canvas);
             if (dofCam.active && dofCam.dofEnabled) {
                 const double z = l3d::depthOf(dofCam, l3d::point(worldModel(clip, parents, held, canvas), {0, 0, 0}));
                 const double radius = dofCam.circleOfConfusion(z) / 2;
@@ -1251,7 +1263,8 @@ void FrameRenderer::clearCache()
     d->stillBytes = 0;
 }
 
-std::optional<AxisGizmo> FrameRenderer::gizmo(const Composition &comp, const QString &clipId, double time)
+std::optional<AxisGizmo> FrameRenderer::gizmo(const Composition &comp, const QString &clipId, double time,
+                                              const l3d::InspectState *inspect)
 {
     const Clip *clip = nullptr;
     for (const Clip &c : comp.clips)
@@ -1284,7 +1297,10 @@ std::optional<AxisGizmo> FrameRenderer::gizmo(const Composition &comp, const QSt
                       (style.value("y").toDouble(0.5) - 0.5) * canvas.height(), 0};
         }
     }
-    const l3d::Camera camera = out.threeD ? Impl::cameraAt(comp, time, canvas) : l3d::defaultCamera(canvas.height());
+    const l3d::Camera camera = out.threeD
+        ? (inspect && inspect->view != l3d::Inspect::Active ? l3d::inspectionCamera(*inspect, canvas.height())
+                                                            : Impl::cameraAt(comp, time, canvas))
+        : l3d::defaultCamera(canvas.height());
     const double length = std::max(140.0, std::min(canvas.width(), canvas.height()) * 0.16);
     const auto at = [&](l3d::Vec3 local) {
         return l3d::screenFraction(l3d::point(world, centre + local), camera, QSizeF(canvas));
@@ -1299,7 +1315,8 @@ std::optional<AxisGizmo> FrameRenderer::gizmo(const Composition &comp, const QSt
     return out;
 }
 
-QImage FrameRenderer::render(const Project &project, const QString &compId, double time, QSize size, bool transparent)
+QImage FrameRenderer::render(const Project &project, const QString &compId, double time, QSize size, bool transparent,
+                             const l3d::InspectState *inspect)
 {
     if (size.isEmpty() || (!compId.isEmpty() && compId != project.activeCompId.value_or(QString())
                            && !project.composition(compId)))
@@ -1316,7 +1333,9 @@ QImage FrameRenderer::render(const Project &project, const QString &compId, doub
     if (canvas.isNull())
         return {};
     canvas.fill(transparent ? Qt::transparent : Qt::black);
+    d->inspect = inspect; // preview only: null on the export
     d->compose(project, comp, time, canvas, 0);
+    d->inspect = nullptr;
     captions::paint(project, comp, time, canvas);
     if (canvasSize == size)
         return canvas;

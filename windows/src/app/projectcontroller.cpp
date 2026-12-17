@@ -242,6 +242,93 @@ void ProjectController::requestFrame()
 }
 
 // ---------------------------------------------------------------------------------------------
+// The viewer's 3D inspection camera (preview only; the export uses the composition's camera)
+
+QString ProjectController::view3D() const
+{
+    switch (m_inspect.view) {
+    case moga::l3d::Inspect::Active: return QStringLiteral("active");
+    case moga::l3d::Inspect::Orbit: return QStringLiteral("orbit");
+    case moga::l3d::Inspect::Front: return QStringLiteral("front");
+    case moga::l3d::Inspect::Top: return QStringLiteral("top");
+    case moga::l3d::Inspect::Left: return QStringLiteral("left");
+    case moga::l3d::Inspect::Right: return QStringLiteral("right");
+    }
+    return QStringLiteral("active");
+}
+
+void ProjectController::applyInspect()
+{
+    // The Player drops the frames it cached (drawn through another camera) and the playhead is
+    // drawn again through the inspection camera.
+    m_player.setInspection(m_inspect);
+    requestFrame();
+    emit view3DChanged();
+}
+
+void ProjectController::setView3D(const QString &view)
+{
+    const QString v = view.trimmed().toLower();
+    moga::l3d::Inspect target = m_inspect.view;
+    if (v == QLatin1String("active") || v == QLatin1String("active camera") || v == QLatin1String("activecam"))
+        target = moga::l3d::Inspect::Active;
+    else if (v == QLatin1String("orbit") || v == QLatin1String("customorbit") || v == QLatin1String("3d orbit")
+             || v == QLatin1String("custom view (orbit)"))
+        target = moga::l3d::Inspect::Orbit;
+    else if (v == QLatin1String("front"))
+        target = moga::l3d::Inspect::Front;
+    else if (v == QLatin1String("top"))
+        target = moga::l3d::Inspect::Top;
+    else if (v == QLatin1String("left"))
+        target = moga::l3d::Inspect::Left;
+    else if (v == QLatin1String("right"))
+        target = moga::l3d::Inspect::Right;
+    else
+        return;
+    if (target == m_inspect.view)
+        return;
+    m_inspect.view = target;
+    applyInspect();
+}
+
+void ProjectController::orbit3D(double dx, double dy)
+{
+    if (m_inspect.view != moga::l3d::Inspect::Orbit || !std::isfinite(dx) || !std::isfinite(dy))
+        return;
+    m_inspect.yaw += dx * 0.45;
+    m_inspect.pitch = std::clamp(m_inspect.pitch + dy * 0.45, -85.0, 85.0);
+    applyInspect();
+}
+
+void ProjectController::pan3D(double dx, double dy)
+{
+    if (m_inspect.view == moga::l3d::Inspect::Active || !std::isfinite(dx) || !std::isfinite(dy))
+        return;
+    const double k = m_inspect.distance / 900.0;
+    m_inspect.panX -= dx * k;
+    m_inspect.panY -= dy * k;
+    applyInspect();
+}
+
+void ProjectController::dolly3D(double delta)
+{
+    if (m_inspect.view == moga::l3d::Inspect::Active || !std::isfinite(delta))
+        return;
+    m_inspect.distance = std::clamp(m_inspect.distance * (1.0 - delta * 0.008), 120.0, 8000.0);
+    applyInspect();
+}
+
+void ProjectController::resetOrbit3D()
+{
+    m_inspect.yaw = -28;
+    m_inspect.pitch = 18;
+    m_inspect.distance = 1400;
+    m_inspect.panX = 0;
+    m_inspect.panY = 0;
+    applyInspect();
+}
+
+// ---------------------------------------------------------------------------------------------
 // Document
 
 void ProjectController::documentReplaced()
@@ -1266,7 +1353,7 @@ QVariantMap ProjectController::selected() const
         map.insert("shape",spec.toVariantMap());
         map.insert("shapeStroke",jsonColor(spec.value("outlineColor"),Qt::white));
     }
-    if (const auto g = FrameRenderer::gizmo(m_view, c->id, m_playhead)) {
+    if (const auto g = FrameRenderer::gizmo(m_view, c->id, m_playhead, &m_inspect)) {
         const auto point = [](QPointF p) { return QVariantList{p.x(), p.y()}; };
         QVariantMap gizmo{{"o", point(g->origin)}, {"x", point(g->x)}, {"y", point(g->y)}, {"threeD", g->threeD}};
         if (g->threeD)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "layer3d.h"
 #include "model.h"
 
 #include <QImage>
@@ -30,11 +31,14 @@ public:
     FrameRenderer &operator=(const FrameRenderer &) = delete;
 
     // A picture (opaque by default) of exactly `size`; the composition is letterboxed when the shapes differ.
-    // Null when `size` is empty or `compId` names no composition.
-    QImage render(const Project &project, const QString &compId, double time, QSize size, bool transparent = false);
+    // Null when `size` is empty or `compId` names no composition. `inspect` is the viewer's 3D
+    // inspection camera (null or Active: the composition's own camera).
+    QImage render(const Project &project, const QString &compId, double time, QSize size, bool transparent = false,
+                  const l3d::InspectState *inspect = nullptr);
     void clearCache();
     // Empty for sound, cameras, or an origin behind the camera.
-    static std::optional<AxisGizmo> gizmo(const Composition &comp, const QString &clipId, double time);
+    static std::optional<AxisGizmo> gizmo(const Composition &comp, const QString &clipId, double time,
+                                          const l3d::InspectState *inspect = nullptr);
 
 private:
     struct Impl;

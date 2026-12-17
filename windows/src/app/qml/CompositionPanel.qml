@@ -16,6 +16,9 @@ PanelFrame {
     readonly property bool crosshair: viewerFlag("crosshair", false)
     readonly property bool transparencyGrid: viewerFlag("transparencyGrid", false)
     readonly property bool layerControls: viewerFlag("layerControls", true)
+    // The viewer's 3D inspection camera (preview only): active | orbit | front | top | left | right.
+    readonly property string view3D: controller.view3D
+    readonly property bool inspecting3D: view3D !== "active"
     readonly property bool guidesActive: safeMargins || socialSafe || thirdsGrid || crosshair
     property bool penTool: false // Pen Tool (G): PenOverlay draws Bézier masks on the picture
     signal penToolToggled
@@ -158,7 +161,7 @@ PanelFrame {
                 ViewerLayerControls {
                     objectName: "layerControls"
                     anchors.fill: parent
-                    visible: panel.layerControls && !panel.penTool && panel.controller.maskTool === "" && panel.comp.duration > 0
+                    visible: !panel.inspecting3D && panel.layerControls && !panel.penTool && panel.controller.maskTool === "" && panel.comp.duration > 0
                     controller: panel.controller
                     onInteracted: panel.editingDone()
                 }
@@ -166,7 +169,7 @@ PanelFrame {
                 PenOverlay {
                     objectName: "penOverlay"
                     anchors.fill: parent
-                    visible: panel.penTool || panel.layerControls
+                    visible: !panel.inspecting3D && (panel.penTool || panel.layerControls)
                     controller: panel.controller
                     onInteracted: panel.editingDone()
                 }
@@ -174,16 +177,77 @@ PanelFrame {
                 MaskBoxOverlay {
                     objectName: "maskOverlay"
                     anchors.fill: parent
-                    visible: panel.penTool === false && (panel.layerControls || panel.controller.maskTool !== "")
+                    visible: !panel.inspecting3D && panel.penTool === false && (panel.layerControls || panel.controller.maskTool !== "")
                     controller: panel.controller
                     onInteracted: panel.editingDone()
                 }
                 ViewerGizmo {
                     objectName: "gizmo"
                     anchors.fill: parent
-                    visible: panel.layerControls && !panel.penTool && panel.controller.maskTool === "" && panel.comp.duration > 0
+                    visible: !panel.inspecting3D && panel.layerControls && !panel.penTool && panel.controller.maskTool === "" && panel.comp.duration > 0
                     controller: panel.controller
                     onInteracted: panel.editingDone()
+                }
+                // The inspection camera's gestures (Mac Viewport3DState.orbit/pan/dolly): only while a 3D
+                // inspection view is on. Drag orbits, Shift+drag (or middle/right button) pans, the wheel dollies.
+                MouseArea {
+                    objectName: "inspect3D"
+                    anchors.fill: parent
+                    enabled: panel.inspecting3D
+                    visible: enabled
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                    property point last
+                    onPressed: mouse => last = Qt.point(mouse.x, mouse.y)
+                    onPositionChanged: mouse => {
+                        if (!pressed)
+                            return
+                        const dx = mouse.x - last.x, dy = mouse.y - last.y
+                        last = Qt.point(mouse.x, mouse.y)
+                        if ((mouse.buttons & Qt.LeftButton && (mouse.modifiers & Qt.ShiftModifier))
+                                || (mouse.buttons & (Qt.MiddleButton | Qt.RightButton)))
+                            panel.controller.pan3D(dx, dy)
+                        else
+                            panel.controller.orbit3D(dx, dy)
+                    }
+                    onWheel: wheel => panel.controller.dolly3D(wheel.angleDelta.y / 12)
+                }
+            }
+
+            // The inspection camera's HUD (Mac PreviewView): the view's name, how to move it, and a
+            // way back to the active camera. Preview only.
+            Rectangle {
+                objectName: "view3dHud"
+                visible: panel.inspecting3D
+                x: 8
+                y: 8
+                width: hudRow.implicitWidth + 16
+                height: 26
+                radius: 6
+                color: Qt.darker(Theme.panel, 1.05)
+                border.color: Theme.stroke
+                Row {
+                    id: hudRow
+                    anchors.centerIn: parent
+                    spacing: 8
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: panel.view3D === "orbit" ? "Custom View (Orbit)" : panel.view3D.charAt(0).toUpperCase() + panel.view3D.slice(1)
+                        color: Theme.accent
+                        font.pixelSize: 11
+                        font.bold: true
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "drag: orbit · Shift+drag: pan · wheel: dolly"
+                        color: Theme.dim
+                        font.pixelSize: 10
+                    }
+                    MogaButton {
+                        objectName: "view3dActiveButton"
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Active Cam"
+                        onClicked: panel.controller.setView3D("active")
+                    }
                 }
             }
 
@@ -385,6 +449,27 @@ PanelFrame {
                             width: 4
                             height: transport.wide ? 44 : 22
                         }
+                    }
+                }
+                // The 3D inspection view of the viewer (Mac PreviewView's 3D Viewport Camera View menu).
+                MogaButton {
+                    id: view3dButton
+                    objectName: "view3dButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "3D"
+                    checkable: true
+                    checked: panel.inspecting3D
+                    onClicked: view3dMenu.popup(0, -view3dMenu.implicitHeight - 4)
+                    MogaMenu {
+                        id: view3dMenu
+                        MogaMenuItem { text: "Active Cam"; checkable: true; checked: panel.view3D === "active"; onTriggered: panel.controller.setView3D("active") }
+                        MogaMenuItem { text: "3D Orbit"; checkable: true; checked: panel.view3D === "orbit"; onTriggered: panel.controller.setView3D("orbit") }
+                        MogaMenuItem { text: "Front"; checkable: true; checked: panel.view3D === "front"; onTriggered: panel.controller.setView3D("front") }
+                        MogaMenuItem { text: "Top"; checkable: true; checked: panel.view3D === "top"; onTriggered: panel.controller.setView3D("top") }
+                        MogaMenuItem { text: "Left"; checkable: true; checked: panel.view3D === "left"; onTriggered: panel.controller.setView3D("left") }
+                        MogaMenuItem { text: "Right"; checkable: true; checked: panel.view3D === "right"; onTriggered: panel.controller.setView3D("right") }
+                        MogaSeparator {}
+                        MogaMenuItem { text: "Reset Orbit"; onTriggered: panel.controller.resetOrbit3D() }
                     }
                 }
                 IconButton {

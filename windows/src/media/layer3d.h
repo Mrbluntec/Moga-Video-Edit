@@ -196,6 +196,43 @@ inline Camera cameraFrom(const QJsonObject &o, double height)
     return c;
 }
 
+// The viewer's 3D inspection camera (Mac Transform3D.swift: Viewport3DView + Viewport3DState): the
+// camera the preview is drawn through while the person looks at the scene from outside. Preview
+// only: the export never sees it. Angles in degrees, distance and pan in canvas pixels.
+enum class Inspect { Active, Orbit, Front, Top, Left, Right };
+
+struct InspectState {
+    Inspect view = Inspect::Active;
+    double yaw = -28, pitch = 18, distance = 1400, panX = 0, panY = 0;
+};
+
+inline Camera inspectionCamera(const InspectState &s, double canvasHeight)
+{
+    Camera c;
+    c.active = true;
+    c.fovY = 45;
+    const double d = std::max(120.0, s.distance);
+    const auto from = [canvasHeight](double px, double py, double pz, double tx, double ty, double tz) {
+        const QJsonObject o{{"posX", px}, {"posY", py}, {"posZ", pz}, {"poiX", tx}, {"poiY", ty}, {"poiZ", tz},
+                            {"fov", 45}, {"twoNode", true}};
+        return cameraFrom(o, canvasHeight);
+    };
+    switch (s.view) {
+    case Inspect::Active:
+        return c; // the caller draws through the composition's own camera
+    case Inspect::Orbit: {
+        const double yr = s.yaw * kDeg, pr = s.pitch * kDeg;
+        return from(s.panX + d * std::cos(pr) * std::sin(yr), s.panY + d * std::sin(pr),
+                    -d * std::cos(pr) * std::cos(yr), s.panX, s.panY, 0);
+    }
+    case Inspect::Front: return from(s.panX, s.panY, -d, s.panX, s.panY, 0);
+    case Inspect::Top: return from(s.panX, d, s.panY - 1, s.panX, 0, s.panY);
+    case Inspect::Left: return from(-d, s.panY, s.panX, 0, s.panY, s.panX);
+    case Inspect::Right: return from(d, s.panY, s.panX, 0, s.panY, s.panX);
+    }
+    return c;
+}
+
 // Distance of a world point along the camera's view direction (what orders layers: larger = farther).
 inline double depthOf(const Camera &cam, Vec3 p) { return dot(p - cam.position, cam.forward); }
 
