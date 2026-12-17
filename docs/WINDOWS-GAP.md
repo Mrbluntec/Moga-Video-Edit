@@ -42,7 +42,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 14. **3D restante**: modelos .usdz/.dae renderizados y sombras (DoF, orbita/vistas, keyframes 3D, **primitivas .moga3d**, **extrusion 3D de imagenes** y **loaders .obj/.stl/.glb/.gltf** HECHOS 2026-12-19). L, H en 3D.
 15. **Color**: ruedas Shadows/Midtones/Highlights y AI Color Match (MCP) **HECHO**; **sigue MISSING**: histograma de Levels, copy/paste/reset por seccion. M.
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
-17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
+17. **Carpetas de medios enlazadas** HECHAS (2026-12-19: link/relink/reload/remove, **arbol anidado** en el menu y **seguimiento automatico** con QFileSystemWatcher); quedan: analisis de medios con caras y busqueda por transcripcion. M-L, M.
 18. **Zoom move y axis move** (graficas ZoomGraph/AxisGraph; el render y MCP existen). M, M.
 19. ~~Atajos configurables~~ **HECHO (batch L)**.
 20. ~~Ajuste "Show time as"~~ **HECHO (batch A)**: Settings, visor, regla, Inspector, Info, Export.
@@ -298,7 +298,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Media | Open in Source Monitor, Add to Timeline, Locate, Reload, Show in Explorer | HAS | `ProjectPanel.qml` | - | - |
 | Media | Make Proxies / usar proxies | HAS | `media/proxy.cpp`, `makeProxies` | - | - |
 | Media | Match Sequence to Clip | HAS | `matchSequenceTo` | - | - |
-| Media | Carpetas enlazadas (link/sync/relink/reload/remove folder, arbol) | HAS (16-12-2026, 1bfa923): Archivo y Media vinculan carpetas (`linkFolder`/`linkedFolders`), filtro por vínculo, recarga/relocalización/unlink sin borrar medios; MCP `import_media`/`list_media`/`reload_media`/`relink_media`/`remove_media` aceptan carpetas; **falta** el seguimiento automatico y el arbol anidado | app/projectcontroller.*, mcp/mcpedit.cpp | M | M |
+| Media | Carpetas enlazadas (link/sync/relink/reload/remove folder, arbol) | HAS (16-12-2026, 1bfa923 + 2026-12-19): Archivo y Media vinculan carpetas (`linkFolder`/`linkedFolders`), filtro por vínculo, recarga/relocalización/unlink sin borrar medios; MCP acepta carpetas; **arbol anidado**: `mediaSubfolders(root)` ({rel,name,depth,count} desde la biblioteca, prefijos acumulados) en el menu de carpetas de ProjectPanel (indentado, filtro por subcarpeta y sus descendientes via `subfolder` en media); **seguimiento automatico**: `QFileSystemWatcher` sobre cada vínculo y sus subcarpetas (tope 512 dirs), debounce 300 ms, `reloadFolder` al cambiar en disco; re-escaneo tras recarga para pisar subcarpetas nuevas (Mac MediaTree/syncFolders) | app/projectcontroller.{h,cpp}, qml/ProjectPanel.qml | M | M |
 | Media | Analisis (beats, mejores momentos, caras), SceneTags, busqueda | PARTIAL (batch H): `analyze_media` mide momentos y beats; sin caras, estetica, SceneTags ni busqueda | `media/analyze.cpp` | L | M |
 | Media | Notas por medio | HAS (batch H): `note_media` + `notes` en `list_media`, guardadas en el proyecto (Mac: en disco por archivo; Mac descarta la clave al regrabar) | `mcp/mcpmedia.cpp` | - | - |
 | Media | Frame grid (`look_at_media`/ContactSheet) | HAS (batch H) | `media/analyze.cpp` | - | - |

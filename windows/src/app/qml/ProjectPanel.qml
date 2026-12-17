@@ -32,11 +32,29 @@ PanelFrame {
     property int anchorIndex: -1
     property var menuAsset: null
     property string folderFilter: ""
+    property string subFilter: "" // folder inside the linked one (relative, '/' separated); "" = the whole folder
     readonly property var activeFolder: controller.linkedFolders.find(folder => folder.path === folderFilter) || null
+
+    // The linked folders and the subfolders inside them (from the files in the library), flat and
+    // indented for the menu: the Mac's nested media tree.
+    function folderMenuItems() {
+        const media = controller.media // read so the list follows the library
+        void media
+        const items = []
+        for (const folder of controller.linkedFolders) {
+            items.push({ label: folder.name, root: folder.path, rel: "", depth: 0, missing: folder.missing })
+            for (const sub of controller.mediaSubfolders(folder.path))
+                items.push({ label: sub.name + "  (" + sub.count + ")", root: folder.path, rel: sub.rel,
+                             depth: sub.depth + 1, missing: false })
+        }
+        return items
+    }
 
     readonly property var shown: {
         const needle = search.text.trim().toLowerCase()
         const items = controller.media.filter(m => (!activeFolder || m.folder === activeFolder.path)
+                                                   && (!subFilter || m.subfolder === subFilter
+                                                       || (!!m.subfolder && m.subfolder.startsWith(subFilter + "/")))
                                                    && (!needle || m.name.toLowerCase().includes(needle)))
         if (!grid && sortKey !== "") {
             const value = m => sortKey === "name" ? m.name.toLowerCase()
@@ -242,7 +260,9 @@ PanelFrame {
             y: 42
             width: parent.width - 16
             visible: panel.controller.linkedFolders.length > 0
-            text: panel.activeFolder ? panel.activeFolder.name : "All Media"
+            text: panel.activeFolder
+                  ? panel.activeFolder.name + (panel.subFilter ? " / " + panel.subFilter.split("/").join(" / ") : "")
+                  : "All Media"
             contentItem: Text {
                 text: folderPicker.text
                 color: Theme.text
@@ -256,15 +276,19 @@ PanelFrame {
             onClicked: foldersMenu.popup(0, height + 2)
             MogaMenu {
                 id: foldersMenu
-                MogaMenuItem { text: "All Media"; onTriggered: panel.folderFilter = "" }
+                MogaMenuItem {
+                    text: "All Media"
+                    onTriggered: { panel.folderFilter = ""; panel.subFilter = "" }
+                }
                 Repeater {
-                    model: panel.controller.linkedFolders
+                    model: panel.folderMenuItems()
                     delegate: MogaMenuItem {
                         required property var modelData
-                        text: modelData.name.replace(/&/g, "&&") + (modelData.missing ? " (Offline)" : "")
+                        text: "    ".repeat(modelData.depth ?? 0) + modelData.label.replace(/&/g, "&&")
+                              + (modelData.missing ? " (Offline)" : "")
                         checkable: true
-                        checked: panel.folderFilter === modelData.path
-                        onTriggered: panel.folderFilter = modelData.path
+                        checked: panel.folderFilter === modelData.root && panel.subFilter === modelData.rel
+                        onTriggered: { panel.folderFilter = modelData.root; panel.subFilter = modelData.rel }
                     }
                 }
                 MogaSeparator {}

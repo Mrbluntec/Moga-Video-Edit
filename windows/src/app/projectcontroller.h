@@ -12,6 +12,7 @@
 #include "viewerxform.h"
 
 #include <QColor>
+#include <QFileSystemWatcher>
 #include <QHash>
 #include <QThread>
 #include <QThreadPool>
@@ -269,6 +270,9 @@ public:
     // --- Media and clips ---
     QVariantList linkedFolders() const;
     QString mediaFolderFor(const moga::MediaAsset &asset) const;
+    QString mediaSubfolderFor(const moga::MediaAsset &asset) const; // folder inside its linked root, "" at the root
+    // The subfolders of one linked folder as a flat, ordered tree: {rel, name, depth, count} (Mac MediaTree).
+    Q_INVOKABLE QVariantList mediaSubfolders(const QString &rootPath) const;
     Q_INVOKABLE bool linkFolder(const QUrl &folder);
     Q_INVOKABLE bool reloadFolder(const QString &path);
     Q_INVOKABLE bool relinkFolder(const QString &path, const QUrl &destination);
@@ -605,6 +609,7 @@ private:
     void documentReplaced(); // after new, open or recover
     void requestFrame();
     void applyInspect(); // hands the inspection camera to the Player and redraws the playhead
+    void updateFolderWatch(); // keeps the QFileSystemWatcher on every linked folder and its subfolders
     QSize previewSize() const;
     const moga::Clip *clip(const QString &id) const;
     void jumpTo(double seconds); // the playhead at an exact time, without frame rounding
@@ -682,6 +687,11 @@ private:
     double m_playhead = 0;
     double m_playStart = 0;
     moga::l3d::InspectState m_inspect{};
+    // Linked folders are followed on disk (Mac syncFolders): a change reloads the folder, debounced.
+    QFileSystemWatcher *m_folderWatcher = nullptr;
+    QTimer m_folderDebounce;
+    QSet<QString> m_folderDirty;
+    QString m_watchKey;
     QImage m_frame;
     double m_frameTime = -1;
     int m_divisor = 2;

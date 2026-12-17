@@ -75,6 +75,38 @@ ProjectController::ProjectController(QObject *parent) : QObject(parent)
     m_magicPool.setMaxThreadCount(1);
     m_agent = std::make_unique<MagicAgent>(*this);
     connect(m_agent.get(), &MagicAgent::stateChanged, this, &ProjectController::magicChanged);
+    // Linked folders are followed on disk: a change in one of them (a new file, a renamed
+    // subfolder) reloads it after a short pause (Mac syncFolders).
+    m_folderWatcher = new QFileSystemWatcher(this);
+    m_folderDebounce.setSingleShot(true);
+    m_folderDebounce.setInterval(300);
+    connect(m_folderWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &path) {
+        const QString changed = QDir::cleanPath(QDir::fromNativeSeparators(path));
+        for (const QVariant &entry : linkedFolders()) {
+            const QVariantMap folder = entry.toMap();
+            if (folder.value("missing").toBool())
+                continue;
+            const QString original = folder.value("path").toString();
+            const QString root = QDir::cleanPath(QDir::fromNativeSeparators(original));
+            if (root.isEmpty())
+                continue;
+            // The folder itself or any of its subfolders changed: the whole folder is reloaded.
+            if (changed.compare(root, Qt::CaseInsensitive) == 0
+                || changed.startsWith(root + QLatin1Char('/'), Qt::CaseInsensitive)) {
+                m_folderDirty.insert(original);
+                break;
+            }
+        }
+        if (!m_folderDirty.isEmpty())
+            m_folderDebounce.start();
+    });
+    connect(&m_folderDebounce, &QTimer::timeout, this, [this] {
+        const QList<QString> roots(m_folderDirty.cbegin(), m_folderDirty.cend());
+        m_folderDirty.clear();
+        m_watchKey.clear(); // a subfolder may be new: the watched list is built again
+        for (const QString &root : roots)
+            reloadFolder(root);
+    });
     connect(&m_player, &Player::previewCacheChanged, this, &ProjectController::cachedPreviewRangesChanged);
     connect(&m_player, &Player::frameReady, this, [this](const QImage &frame, double time) {
         m_frame = frame;
@@ -203,7 +235,8 @@ void ProjectController::refresh()
                              {"width", a.width},
                              {"height", a.height},
                              {"fps", a.kind == QLatin1String("video") ? a.fps : 0.0},
-                             {"offline", a.isOffline()}, {"folder", mediaFolderFor(a)}};
+                             {"offline", a.isOffline()}, {"folder", mediaFolderFor(a)},
+                             {"subfolder", mediaSubfolderFor(a)}};
     }
     QVariantList compositions{QVariantMap{{"id", QString()}, {"name", QStringLiteral("Main Comp")}}};
     if (project.compositions)
@@ -226,6 +259,7 @@ void ProjectController::refresh()
     emit selectionChanged();
     emit selectedChanged();
     emit playheadChanged();
+    updateFolderWatch();
     requestFrame();
 }
 
@@ -1493,6 +1527,75 @@ QString ProjectController::mediaFolderFor(const MediaAsset &asset) const
             result = path;
     }
     return result;
+}
+
+QString ProjectController::mediaSubfolderFor(const MediaAsset &asset) const
+{
+    const QString root = mediaFolderFor(asset);
+    if (root.isEmpty())
+        return QString();
+    QString prefix = folderPath(root);
+    if (!prefix.endsWith('/'))
+        prefix += '/';
+    const QString file = folderPath(!asset.resolvedPath.isEmpty() ? asset.resolvedPath : asset.path);
+    if (!file.startsWith(prefix, Qt::CaseInsensitive))
+        return QString();
+    const QString relative = file.mid(prefix.size());
+    const qsizetype slash = relative.lastIndexOf('/');
+    return slash < 0 ? QString() : relative.left(slash);
+}
+
+QVariantList ProjectController::mediaSubfolders(const QString &rootPath) const
+{
+    const QString root = folderPath(rootPath);
+    QHash<QString, int> counts; // relative directory -> files in it and in the folders inside it
+    for (const MediaAsset &asset : m_session.project().assets) {
+        if (!folderMatches(root, mediaFolderFor(asset)))
+            continue;
+        const QString rel = mediaSubfolderFor(asset);
+        if (rel.isEmpty())
+            continue;
+        const QStringList parts = rel.split('/');
+        for (int i = 1; i <= parts.size(); ++i)
+            counts[parts.mid(0, i).join('/')]++;
+    }
+    QStringList keys = counts.keys();
+    std::sort(keys.begin(), keys.end(), [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    QVariantList out;
+    for (const QString &rel : keys)
+        out.append(QVariantMap{{"rel", rel}, {"name", rel.section('/', -1)},
+                               {"depth", int(rel.count('/'))}, {"count", counts.value(rel)}});
+    return out;
+}
+
+void ProjectController::updateFolderWatch()
+{
+    if (!m_folderWatcher)
+        return;
+    QStringList roots;
+    for (const QVariant &entry : linkedFolders()) {
+        const QVariantMap folder = entry.toMap();
+        if (!folder.value("missing").toBool())
+            roots << folder.value("path").toString();
+    }
+    const QString key = roots.join(QLatin1Char('\n'));
+    if (key == m_watchKey)
+        return;
+    m_watchKey = key;
+    const QStringList watched = m_folderWatcher->directories();
+    if (!watched.isEmpty())
+        m_folderWatcher->removePaths(watched);
+    QStringList dirs;
+    for (const QString &root : roots) {
+        dirs << root;
+        QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        while (it.hasNext() && dirs.size() < 512)
+            dirs << it.next();
+    }
+    if (!dirs.isEmpty())
+        m_folderWatcher->addPaths(dirs);
 }
 
 bool ProjectController::linkFolder(const QUrl &folder)
