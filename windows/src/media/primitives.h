@@ -32,13 +32,15 @@ struct Mesh {
 std::optional<Mesh> parse(const QByteArray &json);
 
 // Model files for the 3D layers (Mac loads .moga3d, .glb/.gltf with its GLBLoader and .obj/.stl
-// with ModelIO): here .moga3d, .obj, .stl (binary or ASCII) and .glb (first primitive of each mesh,
-// no node transforms, no textures). Y-up model files become the port's Y-down world (y and z
-// flipped). Every model is centred and scaled so its longest side is 2.0.
-std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension);
+// with ModelIO): here .moga3d, .obj, .stl (binary or ASCII), .glb and .gltf (buffers as data: URIs
+// or .bin files next to it — `baseDir` is the model's folder). First primitive of each mesh, no
+// node transforms, no textures. Y-up model files become the port's Y-down world (y and z flipped).
+// Every model is centred and scaled so its longest side is 2.0.
+std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension, const QString &baseDir = {});
 std::optional<Mesh> parseObj(const QByteArray &data);
 std::optional<Mesh> parseStl(const QByteArray &data);
 std::optional<Mesh> parseGlb(const QByteArray &data);
+std::optional<Mesh> parseGltf(const QByteArray &data, const QString &baseDir = {});
 
 // Draws the solid into `layer` (premultiplied ARGB32, canvas size): `world` takes the unit solid to
 // world pixels (uniform scale included), seen through `camera`, lit by `lights` with the layer's

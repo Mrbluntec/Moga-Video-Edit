@@ -9,8 +9,10 @@
 #include "renderer.h"
 
 #include <QDataStream>
+#include <QFile>
 #include <QJsonObject>
 #include <QPainter>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <algorithm>
@@ -392,6 +394,53 @@ private slots:
         QCOMPARE(d.ambient, 1.0);
         QVERIFY(!d.isPBR());
         QVERIFY(d.acceptsLights);
+    }
+
+    void gltfFile()
+    {
+        // .gltf (glTF JSON): its buffers are .bin files next to it or data: URIs inside the JSON.
+        QByteArray bin;
+        {
+            QDataStream ds(&bin, QIODevice::WriteOnly);
+            ds.setByteOrder(QDataStream::LittleEndian);
+            ds.setFloatingPointPrecision(QDataStream::SinglePrecision);
+            for (const float f : {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f})
+                ds << f;
+            for (const quint16 i : {quint16(0), quint16(1), quint16(2)})
+                ds << i;
+        }
+        const QByteArray json("{\"asset\":{\"version\":\"2.0\"},"
+                              "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+                              "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+                              "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+                              "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+                              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
+                              "\"buffers\":[{\"byteLength\":42,\"uri\":\"mesh.bin\"}]}");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        {
+            QFile f(dir.filePath(QStringLiteral("mesh.bin")));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bin);
+        }
+        const auto fromFile = primitives::parseModel(json, QStringLiteral("gltf"), dir.path());
+        QVERIFY(fromFile.has_value());
+        QCOMPARE(fromFile->triangles.size(), size_t(1));
+        // The same bytes as a data: URI inside the JSON.
+        QByteArray inlineJson("{\"asset\":{\"version\":\"2.0\"},"
+                              "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+                              "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+                              "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+                              "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+                              "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
+                              "\"buffers\":[{\"byteLength\":42,\"uri\":\"data:application/octet-stream;base64,");
+        inlineJson += bin.toBase64();
+        inlineJson += "\"}]}";
+        const auto fromData = primitives::parseModel(inlineJson, QStringLiteral("gltf"));
+        QVERIFY(fromData.has_value());
+        QCOMPARE(fromData->triangles.size(), size_t(1));
+        // Without the .bin beside it the external buffer is not found: not a model.
+        QVERIFY(!primitives::parseModel(json, QStringLiteral("gltf"), QString()).has_value());
     }
 
     void keyframesUndoAndRoundTrip()

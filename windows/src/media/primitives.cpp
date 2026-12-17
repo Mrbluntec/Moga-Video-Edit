@@ -1,11 +1,13 @@
 #include "primitives.h"
 
+#include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
 #include <QPointF>
+#include <QUrl>
 
 #include <algorithm>
 #include <cmath>
@@ -349,29 +351,16 @@ std::optional<Mesh> parseStl(const QByteArray &data)
     return m;
 }
 
-std::optional<Mesh> parseGlb(const QByteArray &data)
+namespace {
+
+// A glTF document's meshes as one Mesh: buffers come from the GLB's binary chunk or from the .bin
+// files / data: URIs of a .gltf (bufferViews name their buffer). First primitive of each mesh,
+// POSITION + indices, the colour of the material's baseColorFactor, no node transforms or textures
+// (as the Mac's GLBLoader).
+std::optional<Mesh> buildGltf(const QJsonObject &root, const QList<QByteArray> &buffers)
 {
-    if (data.size() < 20 || u32le(data, 0) != 0x46546C67u) // "glTF"
+    if (buffers.isEmpty())
         return std::nullopt;
-    QByteArray json, bin;
-    qsizetype at = 12;
-    while (at + 8 <= data.size()) {
-        const quint32 len = u32le(data, at), type = u32le(data, at + 4);
-        at += 8;
-        if (at + qsizetype(len) > data.size())
-            return std::nullopt;
-        if (type == 0x4E4F534Au) // "JSON"
-            json = data.mid(at, int(len));
-        else if (type == 0x004E4942u) // "BIN\0"
-            bin = data.mid(at, int(len));
-        at += len;
-    }
-    if (json.isEmpty() || bin.isEmpty())
-        return std::nullopt;
-    const QJsonDocument doc = QJsonDocument::fromJson(json);
-    if (!doc.isObject())
-        return std::nullopt;
-    const QJsonObject root = doc.object();
     const QJsonArray meshes = root.value(QLatin1String("meshes")).toArray();
     const QJsonArray accessors = root.value(QLatin1String("accessors")).toArray();
     const QJsonArray views = root.value(QLatin1String("bufferViews")).toArray();
@@ -397,10 +386,13 @@ std::optional<Mesh> parseGlb(const QByteArray &data)
         const qsizetype posOff = qsizetype(posView.value(QLatin1String("byteOffset")).toDouble(0))
             + qsizetype(posAcc.value(QLatin1String("byteOffset")).toDouble(0));
         const int posStride = posView.value(QLatin1String("byteStride")).toInt(12);
+        const QByteArray &posBuf = buffers.at(std::clamp(posView.value(QLatin1String("buffer")).toInt(0), 0, int(buffers.size()) - 1));
+        if (posBuf.isEmpty())
+            continue;
         const int base = int(m.vertices.size());
         for (int i = 0; i < posCount; ++i) {
             const qsizetype o = posOff + qsizetype(i) * posStride;
-            const float x = f32le(bin, o), y = f32le(bin, o + 4), z = f32le(bin, o + 8);
+            const float x = f32le(posBuf, o), y = f32le(posBuf, o + 4), z = f32le(posBuf, o + 8);
             m.vertices.push_back({x, -y, -z}); // glTF is Y-up with +Z toward the viewer (Mac flips both)
         }
         std::vector<quint32> idx;
@@ -415,12 +407,13 @@ std::optional<Mesh> parseGlb(const QByteArray &data)
                 const int count = ia.value(QLatin1String("count")).toInt();
                 const qsizetype off = qsizetype(iv.value(QLatin1String("byteOffset")).toDouble(0))
                     + qsizetype(ia.value(QLatin1String("byteOffset")).toDouble(0));
+                const QByteArray &idxBuf = buffers.at(std::clamp(iv.value(QLatin1String("buffer")).toInt(0), 0, int(buffers.size()) - 1));
                 idx.reserve(size_t(count));
                 for (int i = 0; i < count; ++i) {
                     const qsizetype o = off + qsizetype(i) * size;
-                    if (o + size > bin.size())
+                    if (o + size > idxBuf.size())
                         break;
-                    idx.push_back(u32le(bin, o) & (size == 4 ? 0xFFFFFFFFu : size == 2 ? 0xFFFFu : 0xFFu));
+                    idx.push_back(u32le(idxBuf, o) & (size == 4 ? 0xFFFFFFFFu : size == 2 ? 0xFFFFu : 0xFFu));
                 }
             }
         }
@@ -446,7 +439,60 @@ std::optional<Mesh> parseGlb(const QByteArray &data)
     return m;
 }
 
-std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension)
+} // namespace
+
+std::optional<Mesh> parseGlb(const QByteArray &data)
+{
+    if (data.size() < 20 || u32le(data, 0) != 0x46546C67u) // "glTF"
+        return std::nullopt;
+    QByteArray json, bin;
+    qsizetype at = 12;
+    while (at + 8 <= data.size()) {
+        const quint32 len = u32le(data, at), type = u32le(data, at + 4);
+        at += 8;
+        if (at + qsizetype(len) > data.size())
+            return std::nullopt;
+        if (type == 0x4E4F534Au) // "JSON"
+            json = data.mid(at, int(len));
+        else if (type == 0x004E4942u) // "BIN\0"
+            bin = data.mid(at, int(len));
+        at += len;
+    }
+    if (json.isEmpty() || bin.isEmpty())
+        return std::nullopt;
+    const QJsonDocument doc = QJsonDocument::fromJson(json);
+    if (!doc.isObject())
+        return std::nullopt;
+    return buildGltf(doc.object(), QList<QByteArray>{bin});
+}
+
+std::optional<Mesh> parseGltf(const QByteArray &data, const QString &baseDir)
+{
+    const QJsonDocument doc = QJsonDocument::fromJson(data);
+    if (!doc.isObject())
+        return std::nullopt;
+    const QJsonObject root = doc.object();
+    QList<QByteArray> buffers;
+    for (const QJsonValue &value : root.value(QLatin1String("buffers")).toArray()) {
+        const QString uri = value.toObject().value(QLatin1String("uri")).toString();
+        QByteArray bytes;
+        if (uri.startsWith(QLatin1String("data:"))) {
+            const qsizetype comma = uri.indexOf(QLatin1Char(','));
+            if (comma >= 0)
+                bytes = QByteArray::fromBase64(uri.mid(comma + 1).toLatin1());
+        } else if (!uri.isEmpty() && !baseDir.isEmpty()) {
+            QFile file(baseDir + QLatin1Char('/') + QUrl::fromPercentEncoding(uri.toUtf8()));
+            if (file.open(QIODevice::ReadOnly))
+                bytes = file.readAll();
+        }
+        buffers.append(bytes);
+    }
+    if (buffers.isEmpty())
+        return std::nullopt;
+    return buildGltf(root, buffers);
+}
+
+std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension, const QString &baseDir)
 {
     const QString ext = extension.trimmed().toLower();
     if (ext == QLatin1String("moga3d"))
@@ -457,6 +503,8 @@ std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension)
         return parseStl(data);
     if (ext == QLatin1String("glb"))
         return parseGlb(data);
+    if (ext == QLatin1String("gltf"))
+        return parseGltf(data, baseDir);
     return std::nullopt;
 }
 
