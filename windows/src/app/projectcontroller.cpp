@@ -591,7 +591,7 @@ namespace {
 QStringList animatableTracks(const Clip &clip)
 {
     if (clip.kind == QLatin1String("camera"))
-        return {"cam.posX", "cam.posY", "cam.posZ", "cam.poiX", "cam.poiY", "cam.poiZ", "cam.rotX", "cam.rotY", "cam.rotZ", "cam.fov"};
+        return {"cam.posX", "cam.posY", "cam.posZ", "cam.poiX", "cam.poiY", "cam.poiZ", "cam.rotX", "cam.rotY", "cam.rotZ", "cam.fov", "cam.dofFocus", "cam.dofAperture"};
     if (clip.kind == QLatin1String("light"))
         return {"light.posX", "light.posY", "light.posZ", "light.intensity"};
     static const QStringList tracks{"posZ", "rotX", "rotY", "x", "y", "scale", "rotation", "opacity", "exposure", "contrast", "saturation", "color.temp", "color.tint", "stylize.vignette", "stylize.grain", "stylize.aberration", "stylize.pixelate", "stylize.glitch"};

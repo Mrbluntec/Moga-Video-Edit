@@ -3,6 +3,7 @@
 // worked out here by hand, not against the renderer's own maths.
 
 #include "editsession.h"
+#include "layer3d.h"
 #include "projectio.h"
 #include "renderer.h"
 
@@ -177,6 +178,33 @@ private slots:
         QVERIFY2(dark < 200, qPrintable(QString::number(dark)));
         QVERIFY(s->setLayer3D(id, "acceptsLights", false));
         QCOMPARE(qRed(render(*s).pixel(96, 54)), 255);
+    }
+
+    void circleOfConfusion()
+    {
+        // The Mac's Camera3D.circleOfConfusion: aperture * |z - focus| / z * blur / 100.
+        l3d::Camera cam;
+        cam.dofEnabled = true;
+        cam.dofFocus = 1000;
+        cam.dofAperture = 25;
+        cam.dofBlur = 100;
+        QCOMPARE(cam.circleOfConfusion(1000), 0.0);  // on the focus plane: sharp
+        QCOMPARE(cam.circleOfConfusion(2000), 12.5); // 25 * 1000 / 2000
+        QCOMPARE(cam.circleOfConfusion(500), 25.0);  // 25 * 500 / 500
+        cam.autoFocusPOI = true;
+        cam.focusDistance = 500; // focus follows the point of interest
+        QCOMPARE(cam.circleOfConfusion(1000), 12.5); // 25 * 500 / 1000
+        cam.dofEnabled = false;
+        QCOMPARE(cam.circleOfConfusion(2000), 0.0);
+        // cameraFrom reads the DoF fields of the camera object, as the project stores them.
+        const QJsonObject o{{"posX", 0}, {"posY", 0}, {"posZ", -1000}, {"poiX", 0}, {"poiY", 0}, {"poiZ", 0},
+                            {"dofEnabled", true}, {"dofFocus", 800}, {"dofAperture", 10}, {"dofBlur", 50}};
+        const l3d::Camera from = l3d::cameraFrom(o, 1080);
+        QVERIFY(from.dofEnabled);
+        QCOMPARE(from.dofFocus, 800.0);
+        QCOMPARE(from.dofAperture, 10.0);
+        QCOMPARE(from.dofBlur, 50.0);
+        QVERIFY(!from.autoFocusPOI); // Auto-Focus POI stays off unless asked
     }
 
     void keyframesUndoAndRoundTrip()

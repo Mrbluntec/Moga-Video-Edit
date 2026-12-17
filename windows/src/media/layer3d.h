@@ -127,6 +127,22 @@ struct Camera {
     Vec3 right{1, 0, 0}, down{0, 1, 0}, forward{0, 0, 1};
     double fovY = 50; // degrees
     bool active = false;
+    // Depth of field (the Mac's Camera3D: dofEnabled, dofFocus, dofAperture, dofBlur, autoFocusPOI).
+    bool dofEnabled = false;
+    double dofFocus = 1000, dofAperture = 25, dofBlur = 100;
+    bool autoFocusPOI = false;
+    double focusDistance = 0; // camera to its point of interest (cameraFrom fills it)
+    // Camera3D.circleOfConfusion: the blur diameter (canvas pixels) of a layer `z` away, on the focus
+    // plane. 0 when DoF is off or the focus is not in front of the camera.
+    double circleOfConfusion(double z) const
+    {
+        if (!dofEnabled || z <= 1e-3)
+            return 0;
+        const double focus = autoFocusPOI ? std::max(1.0, focusDistance) : dofFocus;
+        if (focus <= 0)
+            return 0;
+        return std::max(0.0, dofAperture) * std::abs(z - focus) / z * std::max(0.0, dofBlur) / 100.0;
+    }
 };
 
 // The camera every 3D layer sees when no camera layer exists: 1 world pixel is 1 canvas pixel at z = 0.
@@ -168,6 +184,14 @@ inline Camera cameraFrom(const QJsonObject &o, double height)
     c.right = normalized(turn(0));
     c.down = normalized(turn(1));
     c.forward = normalized(turn(2));
+    c.dofEnabled = o.value("dofEnabled").toBool();
+    c.dofFocus = o.value("dofFocus").toDouble(1000);
+    c.dofAperture = o.value("dofAperture").toDouble(25);
+    c.dofBlur = o.value("dofBlur").toDouble(100);
+    // Mac: the focus follows the point of interest only on a Two-Node camera with Auto-Focus POI on.
+    c.autoFocusPOI = twoNode && o.value("autoFocusPOI").toBool();
+    const Vec3 poi{o.value("poiX").toDouble(), o.value("poiY").toDouble(), o.value("poiZ").toDouble()};
+    c.focusDistance = length(poi - c.position);
     (void)height;
     return c;
 }

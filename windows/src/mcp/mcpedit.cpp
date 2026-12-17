@@ -119,9 +119,11 @@ QJsonObject applyKeyframe(Context &x, const QString &clipId, const QJsonObject &
         const QString track = resolveTrackName(*clip, property);
         if (track.isEmpty())
             throw ToolError{QStringLiteral("%1 is not an effect added to this clip.").arg(property)};
-        static const QStringList unsupported3d{"posZ", "rotX", "rotY", "anchorZ"};
-        if (unsupported3d.contains(property) || property.startsWith(QLatin1String("3d.")) || property.startsWith(QLatin1String("camera"))
-            || property.startsWith(QLatin1String("light")))
+        // posZ / rotX / rotY and the camera and light tracks (cam.*, light.*) are keyframed and
+        // rendered: only anchorZ and the 3D material tracks (3d.*) stay out.
+        static const QStringList unsupported3d{"anchorZ"};
+        if (unsupported3d.contains(property) || property.startsWith(QLatin1String("3d."))
+            || property.startsWith(QLatin1String("camera")))
             throw ToolError{QStringLiteral("not supported on Windows yet: 3D properties")};
         if (!EditSession::isAnimatable(track) && !track.startsWith(QLatin1String("fx.")) && !track.startsWith(QLatin1String("stylize."))
             && !moga::adjust::tracks().contains(track))

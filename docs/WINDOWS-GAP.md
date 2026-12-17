@@ -29,7 +29,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 1. ~~Copiar / Cortar / Pegar clips~~ **HECHO (batch A)**: Ctrl+C/X/V + menu Edit, como Mac (`EditSession::copyClips/pasteClips`, tests `tst_batcha`, `tst_mcp`, selftest).
 2. ~~Transcripcion + captions~~ **HECHO (batch G)**: whisper.cpp local en hilo propio (progreso, cancelar, auto/es/en), pista de captions, texto y estilo editables, quemado en preview y export, en el `.srt`. Falta: transcribir al importar.
 3. **Interaccion directa en el visor**: titulos, gizmo X/Y/Z y target de tracking **HECHO (batch D)**; **sigue MISSING**: HUD de camara y vistas/orbita 3D. M, M.
-4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi, sin RAM-preview/Disk cache). L, H.
+4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi; **RAM preview y Disk cache HECHOS** el 16-12; el compositor GPU requiere Deathcore, F: desconectado). L, H.
 5. **Panel Effects**: arrastrar sobre clip e Inspector, miniaturas (FX y Looks) y grupo Adjust **HECHO (batch E)**; **falta**: vista galeria, presets Stylize, miniaturas de transiciones. S, L.
 6. **Gestos del timeline**: marquee, asas de fundido, rubber band de ganancia y borde de transicion **HECHO (batch B)**; **sigue MISSING**: hover-scrub de clip. S, L.
 7. ~~Audio metering y scrub~~ **HECHO (batch F)**: medidores por pista y de salida, Audio Scrubbing (Shift+S), track level en cabecera.
@@ -97,7 +97,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Transform: Zoom move (graph In/Out/InOut) y X/Y axis move (graphs) | PARTIAL: render + MCP (`zoom`, `zoom_from`...), sin graficas ni controles | `media/timeline.cpp:127,256`, `mcp/mcpedit.cpp:914` | M | M |
 | Inspector | 3D Layer (Position Z, Rot X/Y, Anchor Z), enable | HAS | `InspectorPanel.qml:842-893` | - | - |
 | Inspector | Camera 3D (One/Two-Node, FOV, posicion, target, rotacion) | HAS | `InspectorPanel.qml:894-937` | - | - |
-| Inspector | Camera: Depth of Field (focus, aperture) y Point of Interest animable | PARTIAL: target X/Y/Z si; DoF sin UI ni render | `renderer.cpp` "3D depth of field" aviso | L | M |
+| Inspector | Camera: Depth of Field (focus, aperture) y Point of Interest animable | HAS (2026-12-19): DoF RENDERIZA en el compositor CPU (campo `circleOfConfusion` de Mac) y la seccion Camera tiene Depth of Field On/Off, Focus on POI, Focus Distance, Aperture y Blur; `cam.dofFocus`/`cam.dofAperture` animables (MCP y timeline) | `media/layer3d.h`, `media/renderer.cpp`, `InspectorPanel.qml` | L | M |
 | Inspector | Light 3D (type, intensity, posicion) | PARTIAL: sin Ambient/Specular/Shininess/Falloff/Casts shadows en UI; sombras no se renderizan | `InspectorPanel.qml:938-975`, `renderer.cpp` "3D shadows" aviso | M | M |
 | Inspector | Matte (None / capa + modo alpha/luma/invertidos) | HAS | `InspectorPanel.qml:976-1017` | - | - |
 | Inspector | Parent (pick-whip como combo) | HAS (combo; sin pick-whip arrastrable) | `InspectorPanel.qml:1018-1050` | - | - |
@@ -245,7 +245,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Viewer | Source Monitor (Mark In/Out, insertar rango) | HAS | `SourceMonitor.qml`, `insertAssetRange` | - | - |
 | Viewer | Dual monitor (Program + Source) | HAS | `DockArea.qml` "Dual" | - | - |
 | Viewer | Fullscreen viewer (F) | HAS | `Main.qml` | - | - |
-| Viewer | RAM preview / Disk cache de fotogramas compuestos | MISSING | sin hits | L | M |
+| Viewer | RAM preview / Disk cache de fotogramas compuestos | HAS (16-12-2026, 1bfa923): cache LRU en RAM del visor + desbordamiento a disco por generacion (1 GiB / 4096 cuadros / reserva 10 GiB), precarga hasta 2 s por delante en reposo; `previewCache` en `get_ui` | `app/player.h`, `app/player.cpp` | L | M |
 
 ### 9. Audio
 
@@ -336,7 +336,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | 3D | Camara/luz como capas animables, Null 3D | HAS | `Main.qml` | - | - |
 | 3D | Parent de camara/luz en cadena | MISSING | doc reserva 20 | M | L |
 | 3D | Recorte en el plano de camara | MISSING (omite la capa) | doc reserva 19 | M | L |
-| 3D | Sombras, DoF, bloom/AO, PBR | MISSING | `renderer.cpp` avisos | L | M |
+| 3D | Sombras, DoF, bloom/AO, PBR | PARTIAL (2026-12-19): **DoF HECHO** en el compositor CPU (formula Camera3D.circleOfConfusion, blur por capa en `renderer.cpp`, `tst_layer3d circleOfConfusion`); **sombras** solo existen en el renderer Metal de modelos 3D (sin portar; siguen en `unsupportedFeatures`); bloom/AO y materiales PBR pendientes | `media/renderer.cpp`, `media/layer3d.h` | L | M |
 | 3D | Modelos 3D (Metal/SceneKit/ModelIO) | MISSING | ver Media | L | H |
 | 3D | Vista 3D del visor (orbit/Top/Front/Left/Right) | MISSING | ver Viewer | L | M |
 
@@ -417,7 +417,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
 | MCP | 104 tools listadas: 103 reales, 1 "not supported on Windows yet" | HAS (2026-12-18/19): `unsupported()` solo contiene add_primitive | `mcp/mcptools.cpp` | - | - |
 | MCP | Unsupported (1): add_primitive | MISSING | `mcptools.cpp:17-23` | M-L | M |
-| MCP | Partial: 3D props en `set_keyframes`, empty composition, HDR (`particles.remove`, marker edit y folders HECHOS) | PARTIAL (2026-12-19: `particles.remove` hecho, `EditSession::setParticles` + `tst_edit`) | `mcpedit.cpp` | - | - |
+| MCP | Partial: empty composition, HDR (3D props en `set_keyframes` HECHOS 2026-12-19: posZ/rotX/rotY/cam.*/light.* + cam.dofFocus/dofAperture; `particles.remove`, marker edit y folders HECHOS) | PARTIAL | `mcpedit.cpp` | - | - |
 | MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
 | MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |
 

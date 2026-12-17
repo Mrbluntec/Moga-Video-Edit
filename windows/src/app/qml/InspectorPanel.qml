@@ -1480,6 +1480,53 @@ PanelFrame {
                             decimals: modelData.deg ? 1 : 0; suffix: modelData.deg ? "°" : " px"
                         }
                     }
+                    // Depth of field (Mac Camera3D: dofEnabled, dofFocus, dofAperture, dofBlur; the
+                    // compositor blurs each 3D layer by the circle of confusion of its depth).
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Depth of Field" }
+                        MogaButton {
+                            objectName: "toggle_dof"
+                            x: 84
+                            readonly property bool on: cameraSection.data.dofEnabled ?? false
+                            text: on ? "On" : "Off"
+                            accented: on
+                            onClicked: panel.controller.setClipValue("cam.dofEnabled", !on)
+                        }
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        visible: cameraSection.data.dofEnabled === true
+                        Label { text: "Focus on POI" }
+                        MogaButton {
+                            objectName: "toggle_dofPOI"
+                            x: 84
+                            readonly property bool on: cameraSection.data.autoFocusPOI ?? false
+                            text: on ? "On" : "Off"
+                            accented: on
+                            onClicked: panel.controller.setClipValue("cam.autoFocusPOI", !on)
+                        }
+                    }
+                    Property {
+                        visible: cameraSection.data.dofEnabled === true
+                        label: "Focus Distance"; key: "cam.dofFocus"; animatable: true
+                        value: panel.clip["cam.dofFocus"] ?? 1000
+                        step: 5; from: 0; to: 100000; decimals: 0; suffix: " px"
+                    }
+                    Property {
+                        visible: cameraSection.data.dofEnabled === true
+                        label: "Aperture"; key: "cam.dofAperture"; animatable: true
+                        value: panel.clip["cam.dofAperture"] ?? 25
+                        step: 1; from: 0; to: 200; decimals: 1
+                    }
+                    Property {
+                        visible: cameraSection.data.dofEnabled === true
+                        label: "Blur"; key: "cam.dofBlur"
+                        value: cameraSection.data.dofBlur ?? 100
+                        step: 1; from: 0; to: 300; decimals: 0; suffix: " %"
+                    }
                 }
                 Section {
                     id: lightSection

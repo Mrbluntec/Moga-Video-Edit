@@ -300,6 +300,47 @@ void blurAlpha(std::vector<uint8_t> &alpha, int w, int h, int radius)
     }
 }
 
+// Three box blurs of the four premultiplied channels, close to a Gaussian: the 3D depth of field
+// (the Mac composites it with CIGaussianBlur; Qt has no such filter here, so the pixels are blurred
+// in place). `radius` is the Gaussian sigma in pixels of this image.
+QImage blurRGBA(const QImage &input, double radius)
+{
+    if (radius < 0.35 || input.isNull())
+        return input;
+    QImage work = input.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QImage out(work.size(), QImage::Format_ARGB32_Premultiplied);
+    const int w = work.width(), h = work.height();
+    const int r = std::clamp(int(std::round(radius)), 1, 160);
+    const int size = 2 * r + 1;
+    const auto pass = [&](bool horizontal) {
+        const int lines = horizontal ? h : w, count = horizontal ? w : h;
+        for (int line = 0; line < lines; ++line) {
+            const auto pixelAt = [&](int i) {
+                i = std::clamp(i, 0, count - 1);
+                return horizontal ? work.pixel(i, line) : work.pixel(line, i);
+            };
+            int sr = 0, sg = 0, sb = 0, sa = 0;
+            for (int i = -r; i <= r; ++i) {
+                const QRgb p = pixelAt(i);
+                sr += qRed(p); sg += qGreen(p); sb += qBlue(p); sa += qAlpha(p);
+            }
+            for (int i = 0; i < count; ++i) {
+                const QRgb o = qRgba(sr / size, sg / size, sb / size, sa / size);
+                if (horizontal) out.setPixel(i, line, o); else out.setPixel(line, i, o);
+                const QRgb add = pixelAt(std::min(i + r + 1, count - 1)), sub = pixelAt(i - r);
+                sr += qRed(add) - qRed(sub); sg += qGreen(add) - qGreen(sub);
+                sb += qBlue(add) - qBlue(sub); sa += qAlpha(add) - qAlpha(sub);
+            }
+        }
+        work = out.copy();
+    };
+    for (int n = 0; n < 3; ++n) {
+        pass(true);
+        pass(false);
+    }
+    return work;
+}
+
 void finishLayer(QImage &layer, const QJsonObject &raw)
 {
     const int w=layer.width(), h=layer.height();
@@ -772,7 +813,8 @@ struct FrameRenderer::Impl {
         if (best) {
             QJsonObject o = best->raw.value(QLatin1String("camera3D")).toObject();
             const double u = tt - best->start;
-            for (const char *key : {"posX", "posY", "posZ", "poiX", "poiY", "poiZ", "rotX", "rotY", "rotZ", "fov"})
+            for (const char *key : {"posX", "posY", "posZ", "poiX", "poiY", "poiZ", "rotX", "rotY", "rotZ", "fov",
+                                    "dofFocus", "dofAperture"})
                 if (const auto v = timeline::animValue(*best, QStringLiteral("cam.") + QLatin1String(key), u))
                     o.insert(QLatin1String(key), *v);
             return l3d::cameraFrom(o, canvas.height());
@@ -1065,6 +1107,22 @@ struct FrameRenderer::Impl {
         const QTransform transform = placeAt(held);
         if (behindCamera)
             return;
+        // Depth of field (the Mac's TimelineCompositor after the projection): with the camera's DoF
+        // on, the layer is blurred by half the circle of confusion of its depth, measured on the
+        // canvas and scaled into the layer's own pixels (its picture is blurred before it is placed).
+        if (threeD && comp && !solid.isValid() && !source.isNull()) {
+            const l3d::Camera dofCam = cameraAt(*comp, held, canvas);
+            if (dofCam.active && dofCam.dofEnabled) {
+                const double z = l3d::depthOf(dofCam, l3d::point(worldModel(clip, parents, held, canvas), {0, 0, 0}));
+                const double radius = dofCam.circleOfConfusion(z) / 2;
+                if (radius > 0.2) {
+                    const double sx = std::hypot(transform.m11(), transform.m12());
+                    const double sourceScale = sx * rect.width() / std::max(1.0, double(source.width()));
+                    if (sourceScale > 1e-4)
+                        source = blurRGBA(source, radius / sourceScale);
+                }
+            }
+        }
         const bool rotated = f.rotation != 0 || !parents.isEmpty() || (threeD && transform.type() > QTransform::TxScale);
 
         // Motion blur: the shutter's samples of the layer's movement.
@@ -1296,8 +1354,6 @@ QStringList unsupportedFeatures(const Project &project)
             const auto has = [&o](const char *key) { return o.value(QLatin1String(key)).isObject(); };
             if (c.kind == QLatin1String("model3D"))
                 add(QStringLiteral("3D models"));
-            if (o.value(QLatin1String("camera3D")).toObject().value("dofEnabled").toBool())
-                add(QStringLiteral("3D depth of field"));
             if (o.value(QLatin1String("light3D")).toObject().value("castsShadows").toBool())
                 add(QStringLiteral("3D shadows"));
             if (isOn(o.value(QLatin1String("voiceIsolation"))))
@@ -1327,7 +1383,14 @@ QStringList unsupportedFeatures(const Project &project)
             static const QStringList animated{QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("scale"),
                                               QStringLiteral("rotation"), QStringLiteral("opacity"),
                                               QStringLiteral("exposure"), QStringLiteral("contrast"),
-                                              QStringLiteral("saturation"), QStringLiteral("color.temp"), QStringLiteral("color.tint")};
+                                              QStringLiteral("saturation"), QStringLiteral("color.temp"), QStringLiteral("color.tint"),
+                                              QStringLiteral("posZ"), QStringLiteral("rotX"), QStringLiteral("rotY"),
+                                              QStringLiteral("cam.posX"), QStringLiteral("cam.posY"), QStringLiteral("cam.posZ"),
+                                              QStringLiteral("cam.poiX"), QStringLiteral("cam.poiY"), QStringLiteral("cam.poiZ"),
+                                              QStringLiteral("cam.rotX"), QStringLiteral("cam.rotY"), QStringLiteral("cam.rotZ"),
+                                              QStringLiteral("cam.fov"), QStringLiteral("cam.dofFocus"), QStringLiteral("cam.dofAperture"),
+                                              QStringLiteral("light.posX"), QStringLiteral("light.posY"),
+                                              QStringLiteral("light.posZ"), QStringLiteral("light.intensity")};
             const auto fxTracks=fx::tracks(o);
             for (const QString &key : tracks.keys())
                 if (!animated.contains(key) && !fxTracks.contains(key) && !key.startsWith("stylize.") && !key.startsWith("vmask."))

@@ -963,8 +963,15 @@ double shownValue(const Clip &c, const QString &track, double atTime)
         return 0;
     if (track == QLatin1String("posZ") || track == QLatin1String("rotX") || track == QLatin1String("rotY"))
         return c.raw.value("layer3D").toObject().value(track).toDouble();
-    if (track.startsWith("cam."))
-        return c.raw.value("camera3D").toObject().value(track.mid(4)).toDouble(track == "cam.fov" ? 50 : 0);
+    if (track.startsWith("cam.")) {
+        const QJsonObject cam = c.raw.value("camera3D").toObject();
+        const QString field = track.mid(4);
+        const double fallback = field == QLatin1String("fov") ? 50
+                              : field == QLatin1String("dofFocus") ? 1000
+                              : field == QLatin1String("dofAperture") ? 25
+                              : field == QLatin1String("dofBlur") ? 100 : 0;
+        return cam.value(field).toDouble(fallback);
+    }
     if (track.startsWith("light."))
         return c.raw.value("light3D").toObject().value(track.mid(6)).toDouble(track == "light.intensity" ? 1 : 0);
     for (ClipProperty property : {ClipProperty::X, ClipProperty::Y, ClipProperty::Scale, ClipProperty::Rotation,
@@ -4016,8 +4023,8 @@ bool EditSession::isAnimatable(const QString &track)
                                     QStringLiteral("rotation"), QStringLiteral("opacity"), QStringLiteral("posZ"),
                                     QStringLiteral("rotX"), QStringLiteral("rotY")};
     static const QStringList cameraTracks{"cam.posX", "cam.posY", "cam.posZ", "cam.poiX", "cam.poiY", "cam.poiZ",
-                                          "cam.rotX", "cam.rotY", "cam.rotZ", "cam.fov", "light.posX", "light.posY",
-                                          "light.posZ", "light.intensity"};
+                                          "cam.rotX", "cam.rotY", "cam.rotZ", "cam.fov", "cam.dofFocus", "cam.dofAperture",
+                                          "light.posX", "light.posY", "light.posZ", "light.intensity"};
     return tracks.contains(track) || cameraTracks.contains(track);
 }
 
