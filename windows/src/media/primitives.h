@@ -27,8 +27,18 @@ struct Mesh {
 };
 
 // A .moga3d file: shape one of cube, sphere, cylinder, cone, torus, capsule, pyramid. nullopt when
-// the file is not a .moga3d primitive.
+// the file is not a .moga3d primitive. The mesh is normalised: centred on the origin, longest side
+// 2.0 (Mac Model3DRenderer.normalize) — the compositor draws a model unit at a quarter of the frame.
 std::optional<Mesh> parse(const QByteArray &json);
+
+// Model files for the 3D layers (Mac loads .moga3d, .glb/.gltf with its GLBLoader and .obj/.stl
+// with ModelIO): here .moga3d, .obj, .stl (binary or ASCII) and .glb (first primitive of each mesh,
+// no node transforms, no textures). Y-up model files become the port's Y-down world (y and z
+// flipped). Every model is centred and scaled so its longest side is 2.0.
+std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension);
+std::optional<Mesh> parseObj(const QByteArray &data);
+std::optional<Mesh> parseStl(const QByteArray &data);
+std::optional<Mesh> parseGlb(const QByteArray &data);
 
 // Draws the solid into `layer` (premultiplied ARGB32, canvas size): `world` takes the unit solid to
 // world pixels (uniform scale included), seen through `camera`, lit by `lights` (two-sided flat

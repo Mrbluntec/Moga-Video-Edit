@@ -1,12 +1,15 @@
 #include "primitives.h"
 
 #include <QHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QList>
 #include <QPointF>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace moga::primitives {
@@ -204,6 +207,47 @@ Mesh pyramid()
     return m;
 }
 
+// Centres the mesh on the origin and scales it so its longest side is 2.0 (Mac
+// Model3DRenderer.normalize): the compositor draws a model unit at a quarter of the frame.
+void normalizeMesh(Mesh &m)
+{
+    if (m.vertices.empty())
+        return;
+    l3d::Vec3 lo = m.vertices[0], hi = lo;
+    for (const l3d::Vec3 &v : m.vertices) {
+        lo.x = std::min(lo.x, v.x);
+        lo.y = std::min(lo.y, v.y);
+        lo.z = std::min(lo.z, v.z);
+        hi.x = std::max(hi.x, v.x);
+        hi.y = std::max(hi.y, v.y);
+        hi.z = std::max(hi.z, v.z);
+    }
+    const l3d::Vec3 c{(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2};
+    const double extent = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z});
+    const double k = extent > 1e-5 ? 2.0 / extent : 1.0;
+    for (l3d::Vec3 &v : m.vertices)
+        v = (v - c) * k;
+}
+
+// The default colour the Mac gives a model without a material (ensureMaterials).
+QColor modelGrey() { return QColor::fromRgbF(0.78, 0.80, 0.84); }
+
+quint32 u32le(const QByteArray &d, qsizetype at)
+{
+    if (at < 0 || at + 4 > d.size())
+        return 0;
+    const auto *b = reinterpret_cast<const uchar *>(d.constData() + at);
+    return quint32(b[0]) | quint32(b[1]) << 8 | quint32(b[2]) << 16 | quint32(b[3]) << 24;
+}
+
+float f32le(const QByteArray &d, qsizetype at)
+{
+    const quint32 u = u32le(d, at);
+    float f = 0;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
 } // namespace
 
 std::optional<Mesh> parse(const QByteArray &json)
@@ -231,7 +275,189 @@ std::optional<Mesh> parse(const QByteArray &json)
     ok = ok && hex.size() == 6;
     if (ok)
         m.color = QColor(int((v >> 16) & 255), int((v >> 8) & 255), int(v & 255));
+    normalizeMesh(m);
     return m;
+}
+
+std::optional<Mesh> parseObj(const QByteArray &data)
+{
+    Mesh m;
+    m.color = modelGrey();
+    for (QByteArray line : data.split('\n')) {
+        if (line.endsWith('\r'))
+            line.chop(1);
+        if (line.startsWith("v ")) {
+            const QList<QByteArray> p = line.mid(2).simplified().split(' ');
+            if (p.size() >= 3)
+                m.vertices.push_back({p[0].toFloat(), -p[1].toFloat(), -p[2].toFloat()}); // Y-up file, Y-down world
+        } else if (line.startsWith("f ")) {
+            const QList<QByteArray> p = line.mid(2).simplified().split(' ');
+            QList<int> face;
+            for (const QByteArray &token : p) {
+                const int rawIndex = token.section('/', 0, 0).toInt();
+                const int n = int(m.vertices.size());
+                const int index = rawIndex < 0 ? n + rawIndex : rawIndex - 1;
+                if (rawIndex != 0 && index >= 0 && index < n)
+                    face.append(index);
+            }
+            for (int i = 1; i + 1 < face.size(); ++i) // a polygon is fanned into triangles
+                m.triangles.push_back({face[0], face[i], face[i + 1]});
+        }
+    }
+    if (m.triangles.empty())
+        return std::nullopt;
+    normalizeMesh(m);
+    return m;
+}
+
+std::optional<Mesh> parseStl(const QByteArray &data)
+{
+    Mesh m;
+    m.color = modelGrey();
+    const quint32 count = data.size() >= 84 ? u32le(data, 80) : 0;
+    if (count > 0 && qsizetype(data.size()) == 84 + qsizetype(count) * 50) {
+        // Binary STL: 80-byte header, count, then 50 bytes a facet (normal + 3 vertices + attribute).
+        for (quint32 i = 0; i < count; ++i) {
+            const qsizetype o = 84 + qsizetype(i) * 50 + 12; // after the normal
+            const int base = int(m.vertices.size());
+            for (int k = 0; k < 3; ++k) {
+                const float x = f32le(data, o + k * 12), y = f32le(data, o + k * 12 + 4), z = f32le(data, o + k * 12 + 8);
+                m.vertices.push_back({x, -y, -z});
+            }
+            m.triangles.push_back({base, base + 1, base + 2});
+        }
+    } else {
+        // ASCII STL: three "vertex x y z" lines per facet.
+        int seen = 0;
+        for (QByteArray line : data.split('\n')) {
+            line = line.trimmed();
+            if (!line.startsWith("vertex "))
+                continue;
+            const QList<QByteArray> p = line.mid(7).simplified().split(' ');
+            if (p.size() < 3)
+                continue;
+            m.vertices.push_back({p[0].toFloat(), -p[1].toFloat(), -p[2].toFloat()});
+            if (++seen % 3 == 0) {
+                const int base = int(m.vertices.size()) - 3;
+                m.triangles.push_back({base, base + 1, base + 2});
+            }
+        }
+    }
+    if (m.triangles.empty())
+        return std::nullopt;
+    normalizeMesh(m);
+    return m;
+}
+
+std::optional<Mesh> parseGlb(const QByteArray &data)
+{
+    if (data.size() < 20 || u32le(data, 0) != 0x46546C67u) // "glTF"
+        return std::nullopt;
+    QByteArray json, bin;
+    qsizetype at = 12;
+    while (at + 8 <= data.size()) {
+        const quint32 len = u32le(data, at), type = u32le(data, at + 4);
+        at += 8;
+        if (at + qsizetype(len) > data.size())
+            return std::nullopt;
+        if (type == 0x4E4F534Au) // "JSON"
+            json = data.mid(at, int(len));
+        else if (type == 0x004E4942u) // "BIN\0"
+            bin = data.mid(at, int(len));
+        at += len;
+    }
+    if (json.isEmpty() || bin.isEmpty())
+        return std::nullopt;
+    const QJsonDocument doc = QJsonDocument::fromJson(json);
+    if (!doc.isObject())
+        return std::nullopt;
+    const QJsonObject root = doc.object();
+    const QJsonArray meshes = root.value(QLatin1String("meshes")).toArray();
+    const QJsonArray accessors = root.value(QLatin1String("accessors")).toArray();
+    const QJsonArray views = root.value(QLatin1String("bufferViews")).toArray();
+    const QJsonArray materials = root.value(QLatin1String("materials")).toArray();
+    Mesh m;
+    m.color = modelGrey();
+    for (const QJsonValue &meshValue : meshes) {
+        const QJsonArray prims = meshValue.toObject().value(QLatin1String("primitives")).toArray();
+        if (prims.isEmpty())
+            continue;
+        const QJsonObject prim = prims.first().toObject(); // the Mac's GLBLoader also takes the first
+        const int posIndex = prim.value(QLatin1String("attributes")).toObject().value(QLatin1String("POSITION")).toInt(-1);
+        if (posIndex < 0 || posIndex >= accessors.size())
+            continue;
+        const QJsonObject posAcc = accessors.at(posIndex).toObject();
+        if (posAcc.value(QLatin1String("componentType")).toInt() != 5126) // FLOAT
+            continue;
+        const int posViewIndex = posAcc.value(QLatin1String("bufferView")).toInt(-1);
+        if (posViewIndex < 0 || posViewIndex >= views.size())
+            continue;
+        const QJsonObject posView = views.at(posViewIndex).toObject();
+        const int posCount = posAcc.value(QLatin1String("count")).toInt();
+        const qsizetype posOff = qsizetype(posView.value(QLatin1String("byteOffset")).toDouble(0))
+            + qsizetype(posAcc.value(QLatin1String("byteOffset")).toDouble(0));
+        const int posStride = posView.value(QLatin1String("byteStride")).toInt(12);
+        const int base = int(m.vertices.size());
+        for (int i = 0; i < posCount; ++i) {
+            const qsizetype o = posOff + qsizetype(i) * posStride;
+            const float x = f32le(bin, o), y = f32le(bin, o + 4), z = f32le(bin, o + 8);
+            m.vertices.push_back({x, -y, -z}); // glTF is Y-up with +Z toward the viewer (Mac flips both)
+        }
+        std::vector<quint32> idx;
+        const int idxIndex = prim.value(QLatin1String("indices")).toInt(-1);
+        if (idxIndex >= 0 && idxIndex < accessors.size()) {
+            const QJsonObject ia = accessors.at(idxIndex).toObject();
+            const int ivIndex = ia.value(QLatin1String("bufferView")).toInt(-1);
+            if (ivIndex >= 0 && ivIndex < views.size()) {
+                const QJsonObject iv = views.at(ivIndex).toObject();
+                const int comp = ia.value(QLatin1String("componentType")).toInt();
+                const int size = comp == 5125 ? 4 : comp == 5123 ? 2 : 1;
+                const int count = ia.value(QLatin1String("count")).toInt();
+                const qsizetype off = qsizetype(iv.value(QLatin1String("byteOffset")).toDouble(0))
+                    + qsizetype(ia.value(QLatin1String("byteOffset")).toDouble(0));
+                idx.reserve(size_t(count));
+                for (int i = 0; i < count; ++i) {
+                    const qsizetype o = off + qsizetype(i) * size;
+                    if (o + size > bin.size())
+                        break;
+                    idx.push_back(u32le(bin, o) & (size == 4 ? 0xFFFFFFFFu : size == 2 ? 0xFFFFu : 0xFFu));
+                }
+            }
+        }
+        if (idx.empty())
+            for (int i = 0; i < posCount; ++i)
+                idx.push_back(quint32(i));
+        for (size_t i = 0; i + 2 < idx.size(); i += 3)
+            if (idx[i] < quint32(posCount) && idx[i + 1] < quint32(posCount) && idx[i + 2] < quint32(posCount))
+                m.triangles.push_back({base + int(idx[i]), base + int(idx[i + 1]), base + int(idx[i + 2])});
+        // The colour of a named material: its baseColorFactor (Mac GLBLoader).
+        const int materialIndex = prim.value(QLatin1String("material")).toInt(-1);
+        if (materialIndex >= 0 && materialIndex < materials.size()) {
+            const QJsonArray c = materials.at(materialIndex).toObject()
+                .value(QLatin1String("pbrMetallicRoughness")).toObject()
+                .value(QLatin1String("baseColorFactor")).toArray();
+            if (c.size() >= 3)
+                m.color = QColor::fromRgbF(float(c.at(0).toDouble()), float(c.at(1).toDouble()), float(c.at(2).toDouble()));
+        }
+    }
+    if (m.triangles.empty())
+        return std::nullopt;
+    normalizeMesh(m);
+    return m;
+}
+
+std::optional<Mesh> parseModel(const QByteArray &data, const QString &extension)
+{
+    const QString ext = extension.trimmed().toLower();
+    if (ext == QLatin1String("moga3d"))
+        return parse(data);
+    if (ext == QLatin1String("obj"))
+        return parseObj(data);
+    if (ext == QLatin1String("stl"))
+        return parseStl(data);
+    if (ext == QLatin1String("glb"))
+        return parseGlb(data);
+    return std::nullopt;
 }
 
 void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3d::Camera &camera,

@@ -18,6 +18,7 @@
 #include "videosource.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -673,7 +674,7 @@ struct FrameRenderer::Impl {
             badModels.insert(path);
             return nullptr;
         }
-        const auto parsed = primitives::parse(file.readAll());
+        const auto parsed = primitives::parseModel(file.readAll(), QFileInfo(path).suffix().toLower());
         if (!parsed) {
             badModels.insert(path);
             return nullptr;
@@ -1527,10 +1528,13 @@ QStringList unsupportedFeatures(const Project &project)
             const QJsonObject &o = c.raw;
             const auto has = [&o](const char *key) { return o.value(QLatin1String(key)).isObject(); };
             if (c.kind == QLatin1String("model3D")) {
-                // .moga3d primitives are drawn; real model files (.obj, .glb, .usdz) are not yet.
+                // .moga3d primitives and .obj/.stl/.glb models are drawn; .gltf, .usdz and .dae are not yet.
                 const MediaAsset *a = c.assetId ? project.asset(*c.assetId) : nullptr;
-                if (!a || !a->resolvedPath.endsWith(QLatin1String(".moga3d"), Qt::CaseInsensitive))
-                    add(QStringLiteral("3D models (.obj, .glb, .usdz)"));
+                const QString suffix = a ? QFileInfo(a->resolvedPath).suffix().toLower() : QString();
+                static const QStringList drawn{QStringLiteral("moga3d"), QStringLiteral("obj"),
+                                               QStringLiteral("stl"), QStringLiteral("glb")};
+                if (!drawn.contains(suffix))
+                    add(QStringLiteral("3D models (.gltf, .usdz, .dae)"));
             }
             if (o.value(QLatin1String("light3D")).toObject().value("castsShadows").toBool())
                 add(QStringLiteral("3D shadows"));

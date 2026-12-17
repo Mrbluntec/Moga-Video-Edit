@@ -8,9 +8,11 @@
 #include "projectio.h"
 #include "renderer.h"
 
+#include <QDataStream>
 #include <QPainter>
 #include <QTest>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 
@@ -283,6 +285,79 @@ private slots:
         QImage empty(32, 32, QImage::Format_ARGB32_Premultiplied);
         empty.fill(Qt::transparent);
         QVERIFY(primitives::outline(empty).empty());
+    }
+
+    void modelFiles()
+    {
+        // .obj: vertices and faces (a polygon is fanned into triangles); every model is centred and
+        // scaled to a longest side of 2.0 (Mac Model3DRenderer.normalize).
+        const QByteArray obj("v 0 1 0\nv -1 0 1\nv 1 0 1\nv 1 0 -1\nv -1 0 -1\n"
+                             "f 1 2 3\nf 1 3 4\nf 1 4 5\nf 1 5 2\nf 2 3 4 5\n");
+        const auto fromObj = primitives::parseModel(obj, QStringLiteral("obj"));
+        QVERIFY(fromObj.has_value());
+        QCOMPARE(fromObj->triangles.size(), size_t(6)); // 4 side triangles + the base's two
+        double lo[3] = {1e9, 1e9, 1e9}, hi[3] = {-1e9, -1e9, -1e9};
+        for (const l3d::Vec3 &v : fromObj->vertices) {
+            lo[0] = std::min(lo[0], v.x); hi[0] = std::max(hi[0], v.x);
+            lo[1] = std::min(lo[1], v.y); hi[1] = std::max(hi[1], v.y);
+            lo[2] = std::min(lo[2], v.z); hi[2] = std::max(hi[2], v.z);
+        }
+        QVERIFY(std::abs(std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) - 2.0) < 1e-6);
+        // .stl (binary): one triangle.
+        QByteArray stl;
+        {
+            QDataStream ds(&stl, QIODevice::WriteOnly);
+            ds.setByteOrder(QDataStream::LittleEndian);
+            ds.setFloatingPointPrecision(QDataStream::SinglePrecision);
+            ds.writeRawData(QByteArray(80, '\0').constData(), 80);
+            ds << quint32(1);
+            for (const float f : {0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f})
+                ds << f;
+            ds << quint16(0);
+        }
+        const auto fromStl = primitives::parseModel(stl, QStringLiteral("stl"));
+        QVERIFY(fromStl.has_value());
+        QCOMPARE(fromStl->triangles.size(), size_t(1));
+        // .glb: the JSON chunk and the binary chunk, one red triangle (its material's baseColorFactor).
+        QByteArray json("{\"asset\":{\"version\":\"2.0\"},"
+                        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],"
+                        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+                        "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+                        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+                        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],"
+                        "\"buffers\":[{\"byteLength\":42}],"
+                        "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0,0,1]}}]}");
+        while (json.size() % 4)
+            json.append(' ');
+        QByteArray bin;
+        {
+            QDataStream ds(&bin, QIODevice::WriteOnly);
+            ds.setByteOrder(QDataStream::LittleEndian);
+            ds.setFloatingPointPrecision(QDataStream::SinglePrecision);
+            for (const float f : {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f})
+                ds << f;
+            for (const quint16 i : {quint16(0), quint16(1), quint16(2)})
+                ds << i;
+        }
+        QByteArray glb;
+        {
+            QDataStream ds(&glb, QIODevice::WriteOnly);
+            ds.setByteOrder(QDataStream::LittleEndian);
+            ds << quint32(0x46546C67u) << quint32(2)
+               << quint32(12 + 8 + json.size() + 8 + bin.size());
+            ds << quint32(json.size()) << quint32(0x4E4F534Au);
+            ds.writeRawData(json.constData(), json.size());
+            ds << quint32(bin.size()) << quint32(0x004E4942u);
+            ds.writeRawData(bin.constData(), bin.size());
+        }
+        const auto fromGlb = primitives::parseModel(glb, QStringLiteral("glb"));
+        QVERIFY(fromGlb.has_value());
+        QCOMPARE(fromGlb->triangles.size(), size_t(1));
+        QCOMPARE(fromGlb->color.red(), 255);
+        QCOMPARE(fromGlb->color.green(), 0);
+        // Garbage or an unknown extension is not a model.
+        QVERIFY(!primitives::parseModel(QByteArray("hello"), QStringLiteral("glb")).has_value());
+        QVERIFY(!primitives::parseModel(obj, QStringLiteral("xyz")).has_value());
     }
 
     void keyframesUndoAndRoundTrip()
