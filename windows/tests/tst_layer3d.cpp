@@ -8,6 +8,7 @@
 #include "projectio.h"
 #include "renderer.h"
 
+#include <QPainter>
 #include <QTest>
 
 #include <cmath>
@@ -257,6 +258,31 @@ private slots:
         primitives::rasterize(layer, *cube, l3d::scaling(27, 27, 27), l3d::defaultCamera(108), {});
         QCOMPARE(qAlpha(layer.pixel(96, 54)), 255); // the middle of the solid
         QCOMPARE(qAlpha(layer.pixel(2, 2)), 0);     // outside it
+    }
+
+    void extrusionOutline()
+    {
+        // The outline of a picture's opaque part: clockwise around the fill, straight runs compressed.
+        QImage picture(64, 64, QImage::Format_ARGB32_Premultiplied);
+        picture.fill(Qt::transparent);
+        {
+            QPainter p(&picture);
+            p.fillRect(16, 16, 32, 32, QColor(255, 255, 255));
+        }
+        const auto loops = primitives::outline(picture);
+        QCOMPARE(loops.size(), size_t(1));
+        QCOMPARE(loops[0].size(), size_t(4)); // a square: only its four corners
+        // A ring: the fill around and the hole inside make two loops.
+        {
+            QPainter p(&picture);
+            p.setCompositionMode(QPainter::CompositionMode_Clear);
+            p.fillRect(28, 28, 8, 8, Qt::transparent);
+        }
+        QCOMPARE(primitives::outline(picture).size(), size_t(2));
+        // Nothing opaque: no loops.
+        QImage empty(32, 32, QImage::Format_ARGB32_Premultiplied);
+        empty.fill(Qt::transparent);
+        QVERIFY(primitives::outline(empty).empty());
     }
 
     void keyframesUndoAndRoundTrip()

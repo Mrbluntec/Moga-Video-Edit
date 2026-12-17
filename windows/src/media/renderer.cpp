@@ -960,6 +960,69 @@ struct FrameRenderer::Impl {
         return masks;
     }
 
+    // The sides of an extruded image layer (Mac Silhouette + Model3DRenderer.extrudedImage): the
+    // outline of the picture's opaque part pushed back by `depth` canvas pixels along the layer's own
+    // Z, in the picture's average colour a little darker (the Mac's 0.72). The front face is the
+    // layer's own picture, which the normal path draws over this.
+    QImage extrudeWalls(const QImage &source, const QRectF &rect, QSize canvas, double depth, const l3d::Mat4 &model,
+                        const l3d::Camera &cam, const std::vector<l3d::Light> &lights)
+    {
+        QImage walls(canvas, QImage::Format_ARGB32_Premultiplied);
+        walls.fill(Qt::transparent);
+        if (source.isNull() || rect.isEmpty() || depth <= 0.0)
+            return walls;
+        // The picture as the layer shows it on the canvas plane: its opaque part is the outline.
+        QImage placed(canvas, QImage::Format_ARGB32_Premultiplied);
+        placed.fill(Qt::transparent);
+        {
+            QPainter painter(&placed);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawImage(rect, source);
+        }
+        const auto loops = primitives::outline(placed, 320);
+        if (loops.empty())
+            return walls;
+        // The sides' colour: the average of what is opaque, a little darker (Mac Silhouette: 0.72).
+        qint64 sr = 0, sg = 0, sb = 0, sa = 0;
+        for (int y = 0; y < placed.height(); ++y) {
+            const QRgb *line = reinterpret_cast<const QRgb *>(placed.constScanLine(y));
+            for (int x = 0; x < placed.width(); ++x) {
+                const int a = qAlpha(line[x]);
+                if (!a)
+                    continue;
+                sr += qRed(line[x]);
+                sg += qGreen(line[x]);
+                sb += qBlue(line[x]);
+                sa += a;
+            }
+        }
+        primitives::Mesh mesh;
+        mesh.color = sa > 0
+            ? QColor(int(std::min(255.0, double(sr) * 255.0 / double(sa) * 0.72)),
+                     int(std::min(255.0, double(sg) * 255.0 / double(sa) * 0.72)),
+                     int(std::min(255.0, double(sb) * 255.0 / double(sa) * 0.72)))
+            : QColor(128, 128, 128);
+        // Walls: every outline pushed back along the layer's Z (front at z = 0, back at z = depth),
+        // in the layer's local plane pixels around the frame's centre (as l3d::projection does).
+        const double hw = canvas.width() / 2.0, hh = canvas.height() / 2.0;
+        for (const auto &loop : loops) {
+            const int base = int(mesh.vertices.size());
+            for (const QPointF &pt : loop) // front ring
+                mesh.vertices.push_back({pt.x() - hw, pt.y() - hh, 0});
+            for (const QPointF &pt : loop) // back ring
+                mesh.vertices.push_back({pt.x() - hw, pt.y() - hh, depth});
+            const int n = int(loop.size());
+            for (int i = 0; i < n; ++i) {
+                const int j = (i + 1) % n;
+                const int a = base + i, b = base + j, c = base + n + j, d = base + n + i;
+                mesh.triangles.push_back({a, b, c});
+                mesh.triangles.push_back({a, c, d});
+            }
+        }
+        primitives::rasterize(walls, mesh, model, cam, lights);
+        return walls;
+    }
+
     // A .moga3d primitive (cube, sphere, cylinder, cone, torus, capsule, pyramid): a real 3D solid
     // rasterized on the CPU with a z-buffer and lit by the scene's lights (Mac
     // Model3DRenderer.primitiveNode). Model files (.obj, .glb, .usdz) are not drawn yet.
@@ -1211,6 +1274,16 @@ struct FrameRenderer::Impl {
                 }
             }
         }
+        // 3D Extrude of an image layer (Mac Silhouette + extrudedImage): with extrusionDepth on, the
+        // picture's outline is pushed back as the solid's sides; the picture stays on the front face.
+        QImage walls;
+        if (clip.kind == QLatin1String("image") && threeD && comp && !solid.isValid() && !source.isNull()) {
+            const double depth = clip.raw.value(QLatin1String("layer3D")).toObject()
+                .value(QLatin1String("extrusionDepth")).toDouble(0);
+            if (depth > 0.5)
+                walls = extrudeWalls(source, rect, canvas, depth, worldModel(clip, parents, held, canvas),
+                                     cameraFor(*comp, held, canvas), lightsAt(*comp, held));
+        }
         const bool rotated = f.rotation != 0 || !parents.isEmpty() || (threeD && transform.type() > QTransform::TxScale);
 
         // Motion blur: the shutter's samples of the layer's movement.
@@ -1268,6 +1341,8 @@ struct FrameRenderer::Impl {
             QPainter painter(&target);
             painter.setOpacity(opacity);
             painter.setCompositionMode(mode);
+            if (!walls.isNull())
+                painter.drawImage(0, 0, walls);
             paint(painter);
             return;
         }
@@ -1275,6 +1350,8 @@ struct FrameRenderer::Impl {
         layer.fill(Qt::transparent);
         if (shutter.empty()) {
             QPainter painter(&layer);
+            if (!walls.isNull())
+                painter.drawImage(0, 0, walls);
             paint(painter);
         } else {
             // The mean of the samples, summed in integers so dim edges do not round away.

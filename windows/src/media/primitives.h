@@ -10,6 +10,7 @@
 #include <QByteArray>
 #include <QColor>
 #include <QImage>
+#include <QPointF>
 
 #include <optional>
 #include <vector>
@@ -34,5 +35,11 @@ std::optional<Mesh> parse(const QByteArray &json);
 // shading; without lights, the flat colour). Every pixel keeps the nearest surface (z-buffer).
 void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3d::Camera &camera,
                const std::vector<l3d::Light> &lights);
+
+// Closed boundary loops of the opaque part of a picture (alpha >= 128), in the picture's own pixels
+// (y down): clockwise around the filled part, counter-clockwise around its holes, with the straight
+// runs compressed (a point only where the boundary turns). `maxSide` caps the resolution it is traced
+// at. For the 3D extrusion of image layers (Mac Silhouette.swift, without Vision).
+std::vector<std::vector<QPointF>> outline(const QImage &image, int maxSide = 320);
 
 } // namespace moga::primitives

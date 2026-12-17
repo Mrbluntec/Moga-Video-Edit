@@ -998,11 +998,22 @@ void registerEdit(Registry &r, Context &ctx)
         for (const auto &[key, field] : {std::pair{"accepts_lights", "acceptsLights"}, {"casts_shadows", "castsShadows"}})
             if (const auto v = optBool(a, key))
                 m.setLayer3D(id, QLatin1String(field), *v);
+        // 3D Extrude of image layers and the material numbers (Mac Layer3D.extrusionDepth, mat*): kept
+        // in layer3D. Extrusion renders its sides; the mat numbers are stored for round-trip (PBR
+        // shading of them is still pending on the CPU renderer).
+        for (const auto &[key, field, lo, hi] : {std::tuple{"extrusion_depth", "extrusionDepth", 0.0, 5000.0},
+                                                  {"mat_ambient", "matAmbient", 0.0, 10.0},
+                                                  {"mat_diffuse", "matDiffuse", 0.0, 10.0},
+                                                  {"mat_specular", "matSpecular", 0.0, 10.0},
+                                                  {"mat_shininess", "matShininess", 1.0, 256.0},
+                                                  {"mat_metal", "matMetal", 0.0, 1.0},
+                                                  {"mat_rough", "matRough", 0.0, 1.0}})
+            if (const auto v = optNumber(a, key, lo, hi))
+                if (!m.setLayer3D(id, QLatin1String(field), *v))
+                    notApplied.append(QStringLiteral("%1: not changed").arg(QLatin1String(key)));
         static const QStringList other{"focus_x", "focus_y", "zoom", "zoom_from", "zoom_seconds", "zoom_start",
                                        "zoom_smooth", "x_move", "x_from", "from_focus_x", "x_seconds", "x_start", "x_smooth", "y_move",
-                                       "y_from", "from_focus_y", "y_seconds", "y_start", "y_smooth", "motion_blur",
-                                       "extrusion_depth", "mat_ambient",
-                                       "mat_diffuse", "mat_specular", "mat_shininess", "mat_metal", "mat_rough"};
+                                       "y_from", "from_focus_y", "y_seconds", "y_start", "y_smooth", "motion_blur"};
         for (const QString &k : other)
             if (a.contains(k))
                 notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(k));

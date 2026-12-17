@@ -1223,7 +1223,7 @@ QVariantMap ProjectController::selected() const
         map.insert("boxCx", mid.x() / canvas.width());
         map.insert("boxCy", mid.y() / canvas.height());
         map.insert("is3D", m_session.is3D(c->id));
-        for (const char *field : {"posZ", "rotX", "rotY", "anchorZ"})
+        for (const char *field : {"posZ", "rotX", "rotY", "anchorZ", "extrusionDepth"})
             map.insert(QLatin1String(field), m_session.layer3DValue(c->id, QLatin1String(field), m_playhead));
         map.insert("acceptsLights", c->raw.value("layer3D").toObject().value("acceptsLights").toBool(true));
     }

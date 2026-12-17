@@ -1,7 +1,9 @@
 #include "primitives.h"
 
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointF>
 
 #include <algorithm>
 #include <cmath>
@@ -302,6 +304,91 @@ void rasterize(QImage &layer, const Mesh &mesh, const l3d::Mat4 &world, const l3
             }
         }
     }
+}
+
+std::vector<std::vector<QPointF>> outline(const QImage &image, int maxSide)
+{
+    std::vector<std::vector<QPointF>> loops;
+    if (image.isNull() || image.width() < 3 || image.height() < 3)
+        return loops;
+    QImage src = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    const int longest = std::max(src.width(), src.height());
+    if (maxSide > 0 && longest > maxSide) {
+        const double k = double(maxSide) / longest;
+        src = src.scaled(std::max(3, int(std::lround(src.width() * k))), std::max(3, int(std::lround(src.height() * k))),
+                         Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                  .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+    const int w = src.width(), h = src.height();
+    const auto filled = [&](int x, int y) {
+        return x >= 0 && y >= 0 && x < w && y < h && qAlpha(src.pixel(x, y)) >= 128;
+    };
+    // Boundary edges of the filled pixels, directed clockwise around the fill (screen coords, y down):
+    // the edges of a filled region chain into its outline, and an empty hole inside chains the other way.
+    struct Edge {
+        int x0, y0, x1, y1;
+        bool used = false;
+    };
+    std::vector<Edge> edges;
+    const auto key = [w](int x, int y) { return qint64(y) * (w + 1) + x; };
+    QHash<qint64, std::vector<int>> from;
+    const auto addEdge = [&](int x0, int y0, int x1, int y1) {
+        from[key(x0, y0)].push_back(int(edges.size()));
+        edges.push_back({x0, y0, x1, y1, false});
+    };
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            if (!filled(x, y))
+                continue;
+            if (!filled(x, y - 1)) addEdge(x, y, x + 1, y);         // top, to the right
+            if (!filled(x + 1, y)) addEdge(x + 1, y, x + 1, y + 1); // right, down
+            if (!filled(x, y + 1)) addEdge(x + 1, y + 1, x, y + 1); // bottom, to the left
+            if (!filled(x - 1, y)) addEdge(x, y + 1, x, y);         // left, up
+        }
+    for (int start = 0; start < int(edges.size()); ++start) {
+        if (edges[size_t(start)].used)
+            continue;
+        std::vector<QPointF> loop;
+        int current = start;
+        while (true) {
+            Edge &e = edges[size_t(current)];
+            if (e.used)
+                break;
+            e.used = true;
+            loop.push_back(QPointF(e.x0, e.y0));
+            int next = -1;
+            if (const auto it = from.constFind(key(e.x1, e.y1)); it != from.constEnd())
+                for (const int candidate : it.value())
+                    if (!edges[size_t(candidate)].used) {
+                        next = candidate;
+                        break;
+                    }
+            if (next < 0)
+                break;
+            current = next;
+            if (current == start)
+                break;
+        }
+        if (loop.size() < 4)
+            continue;
+        // Straight runs compressed: a point is kept only where the boundary turns.
+        std::vector<QPointF> kept;
+        for (size_t i = 0; i < loop.size(); ++i) {
+            const QPointF &prev = loop[(i + loop.size() - 1) % loop.size()];
+            const QPointF &pt = loop[i];
+            const QPointF &nextP = loop[(i + 1) % loop.size()];
+            const double cross = (pt.x() - prev.x()) * (nextP.y() - pt.y()) - (pt.y() - prev.y()) * (nextP.x() - pt.x());
+            if (std::abs(cross) > 1e-9)
+                kept.push_back(pt);
+        }
+        if (kept.size() < 3)
+            continue;
+        const double sx = double(image.width()) / w, sy = double(image.height()) / h;
+        for (QPointF &pt : kept)
+            pt = QPointF(pt.x() * sx, pt.y() * sy);
+        loops.push_back(std::move(kept));
+    }
+    return loops;
 }
 
 } // namespace moga::primitives

@@ -1421,6 +1421,12 @@ PanelFrame {
                         label: "Anchor Z"; key: "l3d.anchorZ"; value: panel.clip.anchorZ ?? 0
                         step: 2; from: -100000; to: 100000; decimals: 0; suffix: " px"
                     }
+                    // 3D Extrude (Mac Layer3D.extrusionDepth): the image's outline becomes the solid's sides.
+                    Property {
+                        visible: panel.clip.is3D === true && panel.clip.kind === "image"
+                        label: "Extrusion"; key: "l3d.extrusionDepth"; value: panel.clip.extrusionDepth ?? 0
+                        step: 1; from: 0; to: 500; decimals: 0; suffix: " px"
+                    }
                     Item {
                         visible: panel.clip.is3D === true
                         width: parent.width

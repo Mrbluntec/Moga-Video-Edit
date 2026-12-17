@@ -39,7 +39,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 11. **Tracking UI**: seccion Track (batch C) y target en el visor (batch D) **HECHO**; **sigue MISSING**: progreso/cancelar. S, L.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
-14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion y sombras (DoF, orbita/vistas, keyframes 3D y **primitivas .moga3d** HECHOS 2026-12-19). L, H en 3D.
+14. **3D restante**: modelos .obj/.glb/.usdz renderizados y sombras (DoF, orbita/vistas, keyframes 3D, **primitivas .moga3d** y **extrusion 3D de imagenes** HECHOS 2026-12-19). L, H en 3D.
 15. **Color**: ruedas Shadows/Midtones/Highlights y AI Color Match (MCP) **HECHO**; **sigue MISSING**: histograma de Levels, copy/paste/reset por seccion. M.
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
 17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
@@ -305,7 +305,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Media | Descarga de medios (`download_media`) | HAS (batch H): solo https, 200 MB, solo audio, Sources.txt; rechaza hosts locales literales (no resuelve DNS) | `mcp/mcpdownload.cpp` | - | - |
 | Media | Medios prometidos (Photos, Mail) -> copia en "From Photos" | n/a Windows | - | - | - |
 | Media | 3D models (.obj .glb .gltf .usdz .dae .stl): importar | PARTIAL (2026-12-19): los `.moga3d` (primitivas) SE DIBUJAN (rasterizador CPU con z-buffer, `media/primitives.cpp`); los ficheros de modelo reales (.obj/.glb/.usdz) siguen sin parsearse | `media/primitives.{h,cpp}`, `renderer.cpp` | L | M |
-| Media | Extrusion 3D de shapes/logos (Silhouette) | MISSING | sin hits | L | M |
+| Media | Extrusion 3D de shapes/logos (Silhouette) | HAS (2026-12-19, capas de imagen como en Mac `case .image`): `primitives::outline()` traza el contorno del alfa (loops cerrados, huecos incluidos, tramos rectos comprimidos, sin Vision) y `renderer.cpp extrudeWalls()` empuja el contorno `extrusionDepth` px hacia atras con color medio x0.72 y luces de la escena (`shadeAt`); la imagen queda en la cara frontal. `extrusion_depth` y `mat_*` ya se aceptan y guardan en `layer3D` (Inspector > 3D Layer > Extrusion y `set_transform`); los `mat_*` se guardan para round-trip pero no alteran el sombreado aun | `media/primitives.{h,cpp}`, `media/renderer.cpp`, `core/editsession.cpp`, `mcp/mcpedit.cpp`, `InspectorPanel.qml` | L | M |
 | Media | Primitivas 3D (`add_primitive`) | HAS (2026-12-19): MCP `add_primitive` (cube/sphere/cylinder/cone/torus/capsule/pyramid, color hex, start/duration/track/add_to_timeline) escribe `%APPDATA%/MogaVideoEdit/Primitives/<shape>-<HEX>.moga3d`, lo importa como `model3D` y lo pone en el timeline con `is_3d`; se dibuja en el compositor CPU (`primitives::rasterize`: z-buffer, sombreado plano por cara con las luces de la escena, unidad h/4 como Mac); `tst_layer3d primitiveMesh`; `tst_mcp unsupportedAnswersClearly` exige la lista de no soportadas VACIA | `media/primitives.{h,cpp}`, `mcp/mcpedit.cpp`, `app/projectcontroller.cpp` | L | L |
 | Media | Reconectar medios faltantes (relink) | HAS | `relinkAsset` | - | - |
 
@@ -336,7 +336,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | 3D | Camara/luz como capas animables, Null 3D | HAS | `Main.qml` | - | - |
 | 3D | Parent de camara/luz en cadena | MISSING | doc reserva 20 | M | L |
 | 3D | Recorte en el plano de camara | MISSING (omite la capa) | doc reserva 19 | M | L |
-| 3D | Sombras, DoF, bloom/AO, PBR | PARTIAL (2026-12-19): **DoF HECHO** en el compositor CPU (formula Camera3D.circleOfConfusion, blur por capa en `renderer.cpp`, `tst_layer3d circleOfConfusion`); **sombras** solo existen en el renderer Metal de modelos 3D (sin portar; siguen en `unsupportedFeatures`); bloom/AO y materiales PBR pendientes | `media/renderer.cpp`, `media/layer3d.h` | L | M |
+| 3D | Sombras, DoF, bloom/AO, PBR | PARTIAL (2026-12-19): **DoF HECHO** en el compositor CPU (formula Camera3D.circleOfConfusion, blur por capa en `renderer.cpp`, `tst_layer3d circleOfConfusion`); **sombras** solo existen en el renderer Metal de modelos 3D (sin portar; siguen en `unsupportedFeatures`); bloom/AO y materiales PBR pendientes (los valores `mat_*` ya se guardan en `layer3D` pero no sombrean) | `media/renderer.cpp`, `media/layer3d.h` | L | M |
 | 3D | Modelos 3D (Metal/SceneKit/ModelIO) | PARTIAL (2026-12-19): primitivas `.moga3d` dibujadas en CPU (z-buffer, sombreado por cara); modelos .obj/.glb/.usdz pendientes | `media/primitives.{h,cpp}`, `media/renderer.cpp` | L | H |
 | 3D | Vista 3D del visor (orbit/Top/Front/Left/Right) | HAS (2026-12-19): ver fila Viewer 3D viewport (preview only) | `media/layer3d.h`, `app/projectcontroller.cpp`, `qml/CompositionPanel.qml` | L | M |
 

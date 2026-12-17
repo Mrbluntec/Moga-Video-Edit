@@ -2820,7 +2820,8 @@ bool EditSession::set3D(const QString &clipId, bool on)
 
 namespace {
 
-const QStringList kLayer3DNumbers{"posZ", "rotX", "rotY", "rotZ", "anchorZ"};
+const QStringList kLayer3DNumbers{"posZ", "rotX", "rotY", "rotZ", "anchorZ", "extrusionDepth",
+                                  "matAmbient", "matDiffuse", "matSpecular", "matShininess", "matMetal", "matRough"};
 const QStringList kAnimated3D{"posZ", "rotX", "rotY"};
 
 // Stores `value` in `object[field]`, or as a key of `track` when that track is animated. False: nothing changed.
