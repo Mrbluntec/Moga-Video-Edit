@@ -39,7 +39,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 11. **Tracking UI**: seccion Track (batch C) y target en el visor (batch D) **HECHO**; **sigue MISSING**: progreso/cancelar. S, L.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
-14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion, primitivas, sombras (DoF, orbita/vistas y keyframes 3D HECHOS 2026-12-19). L, H en 3D.
+14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion y sombras (DoF, orbita/vistas, keyframes 3D y **primitivas .moga3d** HECHOS 2026-12-19). L, H en 3D.
 15. **Color**: ruedas Shadows/Midtones/Highlights y AI Color Match (MCP) **HECHO**; **sigue MISSING**: histograma de Levels, copy/paste/reset por seccion. M.
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
 17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
@@ -304,9 +304,9 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Media | Frame grid (`look_at_media`/ContactSheet) | HAS (batch H) | `media/analyze.cpp` | - | - |
 | Media | Descarga de medios (`download_media`) | HAS (batch H): solo https, 200 MB, solo audio, Sources.txt; rechaza hosts locales literales (no resuelve DNS) | `mcp/mcpdownload.cpp` | - | - |
 | Media | Medios prometidos (Photos, Mail) -> copia en "From Photos" | n/a Windows | - | - | - |
-| Media | 3D models (.obj .glb .gltf .usdz .dae .stl): importar | PARTIAL: aceptados como asset, no se dibujan | `core/editsession.cpp:1587,1674`, `renderer.cpp:1238` | L | M |
+| Media | 3D models (.obj .glb .gltf .usdz .dae .stl): importar | PARTIAL (2026-12-19): los `.moga3d` (primitivas) SE DIBUJAN (rasterizador CPU con z-buffer, `media/primitives.cpp`); los ficheros de modelo reales (.obj/.glb/.usdz) siguen sin parsearse | `media/primitives.{h,cpp}`, `renderer.cpp` | L | M |
 | Media | Extrusion 3D de shapes/logos (Silhouette) | MISSING | sin hits | L | M |
-| Media | Primitivas 3D (`add_primitive`) | MISSING | `mcptools.cpp:28` | L | L |
+| Media | Primitivas 3D (`add_primitive`) | HAS (2026-12-19): MCP `add_primitive` (cube/sphere/cylinder/cone/torus/capsule/pyramid, color hex, start/duration/track/add_to_timeline) escribe `%APPDATA%/MogaVideoEdit/Primitives/<shape>-<HEX>.moga3d`, lo importa como `model3D` y lo pone en el timeline con `is_3d`; se dibuja en el compositor CPU (`primitives::rasterize`: z-buffer, sombreado plano por cara con las luces de la escena, unidad h/4 como Mac); `tst_layer3d primitiveMesh`; `tst_mcp unsupportedAnswersClearly` exige la lista de no soportadas VACIA | `media/primitives.{h,cpp}`, `mcp/mcpedit.cpp`, `app/projectcontroller.cpp` | L | L |
 | Media | Reconectar medios faltantes (relink) | HAS | `relinkAsset` | - | - |
 
 ### 12. Captions / transcribe
@@ -337,7 +337,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | 3D | Parent de camara/luz en cadena | MISSING | doc reserva 20 | M | L |
 | 3D | Recorte en el plano de camara | MISSING (omite la capa) | doc reserva 19 | M | L |
 | 3D | Sombras, DoF, bloom/AO, PBR | PARTIAL (2026-12-19): **DoF HECHO** en el compositor CPU (formula Camera3D.circleOfConfusion, blur por capa en `renderer.cpp`, `tst_layer3d circleOfConfusion`); **sombras** solo existen en el renderer Metal de modelos 3D (sin portar; siguen en `unsupportedFeatures`); bloom/AO y materiales PBR pendientes | `media/renderer.cpp`, `media/layer3d.h` | L | M |
-| 3D | Modelos 3D (Metal/SceneKit/ModelIO) | MISSING | ver Media | L | H |
+| 3D | Modelos 3D (Metal/SceneKit/ModelIO) | PARTIAL (2026-12-19): primitivas `.moga3d` dibujadas en CPU (z-buffer, sombreado por cara); modelos .obj/.glb/.usdz pendientes | `media/primitives.{h,cpp}`, `media/renderer.cpp` | L | H |
 | 3D | Vista 3D del visor (orbit/Top/Front/Left/Right) | HAS (2026-12-19): ver fila Viewer 3D viewport (preview only) | `media/layer3d.h`, `app/projectcontroller.cpp`, `qml/CompositionPanel.qml` | L | M |
 
 ### 15. Masks
@@ -415,8 +415,8 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
 | MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
-| MCP | 104 tools listadas: 103 reales, 1 "not supported on Windows yet" | HAS (2026-12-18/19): `unsupported()` solo contiene add_primitive | `mcp/mcptools.cpp` | - | - |
-| MCP | Unsupported (1): add_primitive | MISSING | `mcptools.cpp:17-23` | M-L | M |
+| MCP | 104 tools listadas: 104 reales, 0 "not supported on Windows yet" | HAS (2026-12-19): `unsupported()` vacío | `mcp/mcptools.cpp` | - | - |
+| MCP | Unsupported (1): add_primitive | HAS (2026-12-19): implementado con el renderer de primitivas; `tst_mcp unsupportedAnswersClearly` exige la lista vacía | `mcp/mcpedit.cpp` | M-L | M |
 | MCP | Partial: empty composition, HDR (3D props en `set_keyframes` HECHOS 2026-12-19: posZ/rotX/rotY/cam.*/light.* + cam.dofFocus/dofAperture; `particles.remove`, marker edit y folders HECHOS) | PARTIAL | `mcpedit.cpp` | - | - |
 | MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
 | MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |

@@ -1663,7 +1663,15 @@ void ProjectController::importUrls(const QList<QUrl> &urls)
             continue;
         }
         QString error;
-        const std::optional<MediaInfo> info = probeMedia(path, &error);
+        // .moga3d primitives are not media FFmpeg can probe: they enter the library as 3D model items.
+        std::optional<MediaInfo> info;
+        if (path.endsWith(QLatin1String(".moga3d"), Qt::CaseInsensitive)) {
+            MediaInfo primitive;
+            primitive.kind = QStringLiteral("model3D");
+            info = primitive;
+        } else {
+            info = probeMedia(path, &error);
+        }
         MediaAsset asset;
         if (info) {
             asset.path = path;

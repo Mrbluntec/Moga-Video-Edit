@@ -11,8 +11,10 @@
 #include "particles.h"
 #include "levels.h"
 
+#include <QFile>
 #include <QJsonDocument>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QUrl>
 
 #include <algorithm>
@@ -294,6 +296,65 @@ void registerEdit(Registry &r, Context &ctx)
             throw ToolError{QStringLiteral("The clip could not be added (locked or wrong kind of track, or media offline).")};
         refresh(*x);
         return clipsResult(*x, newClipIds(before, x->view()));
+    });
+
+    // A real 3D solid in the library and, by default, on the timeline as a 3D layer (Mac MCPExtras
+    // add_primitive): the .moga3d file names the shape and the colour; the CPU renderer draws it.
+    r.sync.insert("add_primitive", [x](const QJsonObject &a) -> QJsonValue {
+        const QString shape = optString(a, "shape").value_or(QString()).trimmed().toLower();
+        static const QStringList shapes{"cube", "sphere", "cylinder", "cone", "torus", "capsule", "pyramid"};
+        if (!shapes.contains(shape))
+            throw ToolError{QStringLiteral("shape is one of: cube, sphere, cylinder, cone, torus, capsule, pyramid.")};
+        QString hex = optString(a, "color").value_or(QStringLiteral("CCCCCC")).trimmed();
+        if (hex.startsWith(QLatin1Char('#')))
+            hex.remove(0, 1);
+        hex = hex.toUpper();
+        bool hexOk = hex.size() == 6;
+        for (const QChar c : hex)
+            hexOk = hexOk && (c.isDigit() || (c >= QLatin1Char('A') && c <= QLatin1Char('F')));
+        if (!hexOk)
+            throw ToolError{QStringLiteral("color is a 6-digit hex like D63A2F.")};
+        const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            + QStringLiteral("/Primitives");
+        if (!QDir().mkpath(folder))
+            throw ToolError{QStringLiteral("Couldn't make the Primitives folder.")};
+        const QString path = folder + QLatin1Char('/') + shape + QLatin1Char('-') + hex + QStringLiteral(".moga3d");
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            throw ToolError{QStringLiteral("Couldn't write %1.").arg(path)};
+        file.write(QJsonDocument(QJsonObject{{"shape", shape}, {"color", hex}}).toJson(QJsonDocument::Compact));
+        file.close();
+        QStringList before;
+        for (const MediaAsset &asset : x->s().project().assets)
+            before << asset.id;
+        x->c.importUrls({QUrl::fromLocalFile(path)});
+        QString assetId;
+        for (const MediaAsset &asset : x->s().project().assets)
+            if (!before.contains(asset.id)) {
+                assetId = asset.id;
+                break;
+            }
+        if (assetId.isEmpty())
+            throw ToolError{QStringLiteral("Couldn't add the primitive to the library.")};
+        if (!a.value("add_to_timeline").toBool(true))
+            return ok({{"asset_id", assetId}});
+        const Composition comp = x->view();
+        QString trackId;
+        if (const auto label = optString(a, "track")) {
+            trackId = resolveTrack(comp, *label);
+            if (trackId.isEmpty())
+                throw ToolError{QStringLiteral("%1 is not a track.").arg(*label)};
+        }
+        const QString defaultTrack = !trackId.isEmpty() ? trackId
+            : (comp.videoTracks.isEmpty() ? QString() : comp.videoTracks.first().id);
+        const double start = number(a, "start", defaultTrack.isEmpty() ? 0 : trackEnd(comp, defaultTrack), 0, 1.0e6);
+        const double duration = number(a, "duration", 5, 0.01, 1.0e6);
+        const QString id = mut(*x).addClip(assetId, trackId, start, std::nullopt, duration);
+        if (id.isEmpty())
+            throw ToolError{QStringLiteral("The primitive could not be added to the timeline.")};
+        mut(*x).set3D(id, true);
+        refresh(*x);
+        return ok({{"asset_id", assetId}, {"clip_id", id}});
     });
 
     r.sync.insert("add_title", [x](const QJsonObject &a) -> QJsonValue {

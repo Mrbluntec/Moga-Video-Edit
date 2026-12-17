@@ -16,9 +16,9 @@ namespace {
 // Tools of the Mac catalogue that this port cannot do yet, and why. They stay in tools/list.
 const QMap<QString, QString> &unsupported()
 {
-    static const QMap<QString, QString> table{
-        {"add_primitive", "3D primitives are not implemented (parity phase 7)"},
-    };
+    // Every tool of the Mac catalogue is real on Windows now: add_primitive arrived with the CPU
+    // primitive renderer (2026-12-19). The table stays for whatever the next gap turns out to be.
+    static const QMap<QString, QString> table;
     return table;
 }
 

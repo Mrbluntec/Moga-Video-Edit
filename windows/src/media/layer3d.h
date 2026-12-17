@@ -291,16 +291,16 @@ struct Shading {
     double sr = 0, sg = 0, sb = 0; // specular, added (premultiplied by alpha)
 };
 
-// What `lights` do to a flat layer with the world matrix `model`, seen from `eye`. Diffuse is Lambert
-// per layer (one normal), specular Blinn-Phong; the layer is lit from both sides.
-inline Shading shade(const std::vector<Light> &lights, const Mat4 &model, Vec3 eye)
+// What `lights` do to a surface point with normal `n` at world position `p`, seen from `eye`: diffuse
+// Lambert, specular Blinn-Phong, lit from both sides (the normal turns toward the eye). Shared by the
+// flat layers (shade) and the .moga3d mesh faces (media/primitives.cpp).
+inline Shading shadeAt(const std::vector<Light> &lights, Vec3 n, Vec3 p, Vec3 eye)
 {
     Shading out;
     if (lights.empty())
         return out;
-    Vec3 n = normalized(cross(direction(model, {1, 0, 0}), direction(model, {0, 1, 0})));
-    const Vec3 p = point(model, {0, 0, 0});
-    Vec3 view = normalized(eye - p);
+    n = normalized(n);
+    const Vec3 view = normalized(eye - p);
     if (dot(n, view) < 0)
         n = n * -1;
     double dr = 0, dg = 0, db = 0, sr = 0, sg = 0, sb = 0;
@@ -354,6 +354,16 @@ inline Shading shade(const std::vector<Light> &lights, const Mat4 &model, Vec3 e
     out.db = std::max(0.02, db);
     out.sr = sr; out.sg = sg; out.sb = sb;
     return out;
+}
+
+// What `lights` do to a flat layer with the world matrix `model`, seen from `eye`. Diffuse is Lambert
+// per layer (one normal), specular Blinn-Phong; the layer is lit from both sides.
+inline Shading shade(const std::vector<Light> &lights, const Mat4 &model, Vec3 eye)
+{
+    if (lights.empty())
+        return Shading{};
+    const Vec3 n = normalized(cross(direction(model, {1, 0, 0}), direction(model, {0, 1, 0})));
+    return shadeAt(lights, n, point(model, {0, 0, 0}), eye);
 }
 
 } // namespace moga::l3d

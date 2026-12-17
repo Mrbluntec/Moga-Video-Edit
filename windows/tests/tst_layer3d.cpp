@@ -4,6 +4,7 @@
 
 #include "editsession.h"
 #include "layer3d.h"
+#include "primitives.h"
 #include "projectio.h"
 #include "renderer.h"
 
@@ -232,6 +233,30 @@ private slots:
         QCOMPARE(l3d::inspectionCamera(s, 1080).position.x, -1400.0);
         s.view = l3d::Inspect::Right;
         QCOMPARE(l3d::inspectionCamera(s, 1080).position.x, 1400.0);
+    }
+
+    void primitiveMesh()
+    {
+        // A .moga3d names its shape and colour; every shape makes a mesh of triangles.
+        for (const char *shape : {"cube", "sphere", "cylinder", "cone", "torus", "capsule", "pyramid"}) {
+            const auto mesh = primitives::parse(QByteArray(R"({"shape": ")") + shape + R"(", "color": "E94B3C"})");
+            QVERIFY(mesh.has_value());
+            QVERIFY(mesh->triangles.size() >= 12);
+            QCOMPARE(mesh->color.red(), 0xE9);
+            QCOMPARE(mesh->color.green(), 0x4B);
+            QCOMPARE(mesh->color.blue(), 0x3C);
+        }
+        QVERIFY(!primitives::parse("{\"shape\": \"blob\"}").has_value());
+        QVERIFY(!primitives::parse("not json").has_value());
+        // The rasterizer fills the silhouette and nothing else: a 27 px cube at the centre of a 192×108
+        // canvas, through the default camera (a pixel at Z = 0 lands at its own size).
+        QImage layer(192, 108, QImage::Format_ARGB32_Premultiplied);
+        layer.fill(Qt::transparent);
+        const auto cube = primitives::parse(R"({"shape": "cube", "color": "FFFFFF"})");
+        QVERIFY(cube.has_value());
+        primitives::rasterize(layer, *cube, l3d::scaling(27, 27, 27), l3d::defaultCamera(108), {});
+        QCOMPARE(qAlpha(layer.pixel(96, 54)), 255); // the middle of the solid
+        QCOMPARE(qAlpha(layer.pixel(2, 2)), 0);     // outside it
     }
 
     void keyframesUndoAndRoundTrip()

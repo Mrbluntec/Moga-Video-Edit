@@ -4,6 +4,7 @@
 #include "clipfx.h"
 #include "looks.h"
 #include "particles.h"
+#include "primitives.h"
 #include "fxstack.h"
 #include "fxcatalog.h"
 #include "blend.h"
@@ -16,6 +17,7 @@
 #include "textanimation.h"
 #include "videosource.h"
 
+#include <QFile>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -558,6 +560,8 @@ struct FrameRenderer::Impl {
     std::vector<Decoder> decoders;
     QHash<QString, QImage> stills;
     QHash<QByteArray, QImage> titles;
+    QHash<QString, primitives::Mesh> models; // .moga3d primitives, by asset path
+    QSet<QString> badModels;                 // files that are not a .moga3d primitive (not tried again)
     qint64 stillBytes = 0;
     quint64 frame = 0;
     const Composition *current = nullptr; // the composition being drawn: parents are looked up here
@@ -655,6 +659,26 @@ struct FrameRenderer::Impl {
         const QImage image = titleImage(style, canvas);
         titles.insert(key, image);
         return image;
+    }
+
+    // The mesh of a .moga3d primitive, read once and kept.
+    const primitives::Mesh *model(const QString &path)
+    {
+        if (const auto it = models.constFind(path); it != models.constEnd())
+            return &it.value();
+        if (badModels.contains(path))
+            return nullptr;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            badModels.insert(path);
+            return nullptr;
+        }
+        const auto parsed = primitives::parse(file.readAll());
+        if (!parsed) {
+            badModels.insert(path);
+            return nullptr;
+        }
+        return &models.insert(path, *parsed).value();
     }
 
     // Draws a composition at `time` over `target` (the canvas).
@@ -794,6 +818,24 @@ struct FrameRenderer::Impl {
         return m * l3d::localMatrix(localOf(clip, tt), canvas.width(), canvas.height());
     }
 
+    // The world matrix of a .moga3d solid: its own step scales the unit solid uniformly (Mac: the
+    // model node's scale is uniform) at a quarter of the frame per unit, placed like the plane
+    // layers (parents included).
+    static l3d::Mat4 meshWorld(const Clip &clip, const QList<const Clip *> &parents, double tt, QSize canvas)
+    {
+        l3d::Mat4 m;
+        for (qsizetype i = parents.size() - 1; i >= 0; --i)
+            m = m * l3d::localMatrix(localOf(*parents.at(i), tt), canvas.width(), canvas.height());
+        const l3d::Local l = localOf(clip, tt);
+        const double ax = l.anchorX * canvas.width(), ay = l.anchorY * canvas.height();
+        const double unit = std::max(1.0, canvas.height() / 4.0);
+        const l3d::Mat4 own = l3d::translation(l.x * canvas.width() + ax, l.y * canvas.height() + ay, l.z + l.anchorZ)
+            * l3d::euler(l.rotX, l.rotY, l.rotZ)
+            * l3d::scaling(l.scale * unit, l.scale * unit, l.scale * unit)
+            * l3d::translation(-ax, -ay, -l.anchorZ);
+        return m * own;
+    }
+
     // The camera of the composition at `tt`: the topmost camera layer under the playhead, else the
     // composition's own camera, else the default one (a layer at Z = 0 appears at its flat size).
     static l3d::Camera cameraAt(const Composition &comp, double tt, QSize canvas)
@@ -918,9 +960,43 @@ struct FrameRenderer::Impl {
         return masks;
     }
 
+    // A .moga3d primitive (cube, sphere, cylinder, cone, torus, capsule, pyramid): a real 3D solid
+    // rasterized on the CPU with a z-buffer and lit by the scene's lights (Mac
+    // Model3DRenderer.primitiveNode). Model files (.obj, .glb, .usdz) are not drawn yet.
+    void drawModel(const Project &project, const Clip &clip, const timeline::Plan &plan, double time, QImage &target)
+    {
+        const Composition *comp = current;
+        const MediaAsset *asset = clip.assetId ? project.asset(*clip.assetId) : nullptr;
+        if (!comp || !asset || asset->isOffline())
+            return;
+        const primitives::Mesh *mesh = model(asset->resolvedPath);
+        if (!mesh)
+            return;
+        const double held = std::clamp(time, clip.start, clip.end());
+        const QSize canvas = target.size();
+        QImage layer(canvas, QImage::Format_ARGB32_Premultiplied);
+        layer.fill(Qt::transparent);
+        primitives::rasterize(layer, *mesh, meshWorld(clip, ancestors(clip), held, canvas),
+                              cameraFor(*comp, held, canvas), lightsAt(*comp, held));
+        double opacity = timeline::fadeGain(clip, held);
+        // A dissolve (or a transition without its own routine) fades the solid in, like the layers.
+        if (plan.reveal && time < plan.reveal->end
+            && (plan.reveal->kind == QLatin1String("dissolve") || !transitions::supports(plan.reveal->kind)))
+            opacity *= plan.reveal->progress(time);
+        QPainter painter(&target);
+        painter.setOpacity(std::clamp(opacity, 0.0, 1.0));
+        painter.setCompositionMode(blendMode(clip.raw.value(QLatin1String("blend")).toString()));
+        painter.drawImage(0, 0, layer);
+    }
+
     void drawClip(const Project &project, const Clip &clip, const timeline::Plan &plan, double time,
                   QImage &target, int depth, const QHash<QString, QImage> *mattes = nullptr)
     {
+        // .moga3d primitives are drawn as real 3D solids (z-buffer mesh), not as a picture.
+        if (clip.kind == QLatin1String("model3D")) {
+            drawModel(project, clip, plan, time, target);
+            return;
+        }
         // In the extra a transition shows, fades and keyframes hold their value at that end.
         const double held = std::clamp(time, clip.start, clip.end());
         const double u = held - clip.start;
@@ -1260,6 +1336,8 @@ void FrameRenderer::clearCache()
     d->decoders.clear();
     d->stills.clear();
     d->titles.clear();
+    d->models.clear();
+    d->badModels.clear();
     d->stillBytes = 0;
 }
 
@@ -1371,8 +1449,12 @@ QStringList unsupportedFeatures(const Project &project)
         for (const Clip &c : clips) {
             const QJsonObject &o = c.raw;
             const auto has = [&o](const char *key) { return o.value(QLatin1String(key)).isObject(); };
-            if (c.kind == QLatin1String("model3D"))
-                add(QStringLiteral("3D models"));
+            if (c.kind == QLatin1String("model3D")) {
+                // .moga3d primitives are drawn; real model files (.obj, .glb, .usdz) are not yet.
+                const MediaAsset *a = c.assetId ? project.asset(*c.assetId) : nullptr;
+                if (!a || !a->resolvedPath.endsWith(QLatin1String(".moga3d"), Qt::CaseInsensitive))
+                    add(QStringLiteral("3D models (.obj, .glb, .usdz)"));
+            }
             if (o.value(QLatin1String("light3D")).toObject().value("castsShadows").toBool())
                 add(QStringLiteral("3D shadows"));
             if (isOn(o.value(QLatin1String("voiceIsolation"))))

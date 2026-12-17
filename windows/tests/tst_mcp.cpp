@@ -349,10 +349,14 @@ private slots:
 
     void unsupportedAnswersClearly()
     {
+        // Every tool of the Mac catalogue answers on Windows now (add_primitive arrived with the CPU
+        // primitive renderer): the "not supported" list is empty and the last gap is real.
+        QVERIFY(tools->unsupportedNames().isEmpty());
         bool isError = false;
-        const QJsonObject o = call(QStringLiteral("add_primitive"), {{"shape", "cube"}}, &isError);
-        QVERIFY(isError);
-        QVERIFY(o.value("text").toString().startsWith(QLatin1String("not supported on Windows yet: ")));
+        const QJsonObject o = call(QStringLiteral("add_primitive"), {{"shape", "cube"}, {"color", "D63A2F"}}, &isError);
+        QVERIFY2(!isError, qPrintable(o.value("text").toString()));
+        QVERIFY(!o.value("asset_id").toString().isEmpty());
+        QVERIFY(!o.value("clip_id").toString().isEmpty());
     }
 
     void threeDTools()
