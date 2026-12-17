@@ -11,6 +11,7 @@ PanelFrame {
     readonly property var comp: controller.composition
     // Section titles the person has closed.
     property var collapsed: ({"Color":true,"Hue / Saturation":true,"Levels":true,"Chroma Key":true,"Mask":true,"Drop Shadow":true,"Stylize":true})
+    property bool alignSafe: false // the Transform buttons align to the 80 % safe margin instead of the frame
     signal editingDone
     title: "Inspector"
 
@@ -1381,6 +1382,50 @@ PanelFrame {
                         label: "Opacity"; key: "opacity"; animatable: true; value: panel.clip.opacity ?? 1
                         step: 0.005; from: 0; to: 1; factor: 100; decimals: 0; suffix: " %"
                     }
+                    // Align and distribute the selected clips to the frame or the 80 % safe margin (Mac
+                    // Inspector's six icons; the Clip menu has them too).
+                    Row {
+                        width: parent.width
+                        height: 28
+                        spacing: 4
+                        MogaButton { objectName: "alignLeft"; text: "Left"; onClicked: panel.controller.alignSelection("left", panel.alignSafe) }
+                        MogaButton { objectName: "alignCenterH"; text: "Center H"; onClicked: panel.controller.alignSelection("center_h", panel.alignSafe) }
+                        MogaButton { objectName: "alignRight"; text: "Right"; onClicked: panel.controller.alignSelection("right", panel.alignSafe) }
+                        MogaButton {
+                            objectName: "alignSafeToggle"
+                            text: panel.alignSafe ? "Safe 80%" : "Frame"
+                            checkable: true
+                            checked: panel.alignSafe
+                            onClicked: panel.alignSafe = !panel.alignSafe
+                        }
+                    }
+                    Row {
+                        width: parent.width
+                        height: 28
+                        spacing: 4
+                        MogaButton { objectName: "alignTop"; text: "Top"; onClicked: panel.controller.alignSelection("top", panel.alignSafe) }
+                        MogaButton { objectName: "alignCenterV"; text: "Center V"; onClicked: panel.controller.alignSelection("center_v", panel.alignSafe) }
+                        MogaButton { objectName: "alignBottom"; text: "Bottom"; onClicked: panel.controller.alignSelection("bottom", panel.alignSafe) }
+                        MogaButton { objectName: "alignCenterFrame"; text: "Center in Frame"; onClicked: panel.controller.alignSelection("center_frame", panel.alignSafe) }
+                    }
+                    Row {
+                        width: parent.width
+                        height: 28
+                        spacing: 4
+                        MogaButton { objectName: "distributeH"; text: "Distribute H"; onClicked: panel.controller.distributeSelection(true) }
+                        MogaButton { objectName: "distributeV"; text: "Distribute V"; onClicked: panel.controller.distributeSelection(false) }
+                    }
+                }
+
+                // A pre-composition clip: opens its composition in the viewer (Mac Inspector).
+                Section {
+                    title: "Pre-composition"
+                    visible: !!panel.clip.precompId
+                    MogaButton {
+                        objectName: "openPrecomp"
+                        text: "Open Pre-comp"
+                        onClicked: panel.controller.openComposition(panel.clip.precompId)
+                    }
                 }
 
                 // MOGA: 3D layers (Layer3D): depth, orientation and the light they accept, seen
@@ -1581,6 +1626,87 @@ PanelFrame {
                             value: panel.clip[modelData.key] ?? 0
                             step: 2; from: -1000000; to: 1000000; decimals: 0; suffix: " px"
                         }
+                    }
+                    // The rest of the Mac's Light 3D inspector: ambient, specular, shininess, cone (spot),
+                    // target, falloff and shadows (the shadow map itself is not drawn yet).
+                    Property {
+                        label: "Ambient"; key: "light.ambient"; value: lightSection.data.ambient ?? 0.35
+                        step: 0.01; from: 0; to: 1; factor: 100; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Specular"; key: "light.specular"; value: lightSection.data.specular ?? 0.25
+                        step: 0.01; from: 0; to: 2; factor: 100; decimals: 0; suffix: " %"
+                    }
+                    Property {
+                        label: "Shininess"; key: "light.shininess"; value: lightSection.data.shininess ?? 32
+                        step: 1; from: 1; to: 256; decimals: 0
+                    }
+                    Property {
+                        visible: (lightSection.data.kind ?? "point") === "spot"
+                        label: "Cone Angle"; key: "light.coneAngle"; value: lightSection.data.coneAngle ?? 60
+                        step: 1; from: 2; to: 175; decimals: 0; suffix: "°"
+                    }
+                    Property {
+                        visible: (lightSection.data.kind ?? "point") === "spot"
+                        label: "Cone Feather"; key: "light.coneFeather"; value: lightSection.data.coneFeather ?? 50
+                        step: 1; from: 0; to: 100; decimals: 0; suffix: " %"
+                    }
+                    Repeater {
+                        model: [{label: "Target X", key: "light.targetX"}, {label: "Target Y", key: "light.targetY"},
+                                {label: "Target Z", key: "light.targetZ"}]
+                        delegate: Property {
+                            required property var modelData
+                            visible: ["spot", "directional"].indexOf(lightSection.data.kind ?? "point") >= 0
+                            label: modelData.label; key: modelData.key
+                            value: lightSection.data[modelData.key.slice(6)] ?? 0
+                            step: 2; from: -1000000; to: 1000000; decimals: 0; suffix: " px"
+                        }
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        visible: ["point", "spot"].indexOf(lightSection.data.kind ?? "point") >= 0
+                        Label { text: "Falloff" }
+                        MogaCombo {
+                            objectName: "lightFalloff"
+                            x: 84
+                            width: Math.max(0, parent.width - x)
+                            anchors.verticalCenter: parent.verticalCenter
+                            readonly property var kinds: ["none", "smooth", "inverseSquareClamped"]
+                            model: ["None", "Smooth", "Inverse Square"]
+                            currentIndex: kinds.indexOf(lightSection.data.falloff ?? "none")
+                            onActivated: index => panel.controller.setClipValue("light.falloff", kinds[index])
+                        }
+                    }
+                    Property {
+                        visible: ["point", "spot"].indexOf(lightSection.data.kind ?? "point") >= 0
+                                 && (lightSection.data.falloff ?? "none") !== "none"
+                        label: "Falloff Radius"; key: "light.falloffRadius"; value: lightSection.data.falloffRadius ?? 500
+                        step: 5; from: 0; to: 100000; decimals: 0; suffix: " px"
+                    }
+                    Property {
+                        visible: ["point", "spot"].indexOf(lightSection.data.kind ?? "point") >= 0
+                                 && (lightSection.data.falloff ?? "none") !== "none"
+                        label: "Falloff Distance"; key: "light.falloffDistance"; value: lightSection.data.falloffDistance ?? 1000
+                        step: 5; from: 1; to: 100000; decimals: 0; suffix: " px"
+                    }
+                    Item {
+                        width: parent.width
+                        height: 28
+                        Label { text: "Shadows" }
+                        MogaButton {
+                            objectName: "lightShadows"
+                            x: 84
+                            readonly property bool on: lightSection.data.castsShadows ?? false
+                            text: on ? "Casts" : "Off"
+                            accented: on
+                            onClicked: panel.controller.setClipValue("light.castsShadows", !on)
+                        }
+                    }
+                    Property {
+                        visible: lightSection.data.castsShadows === true
+                        label: "Shadow Darkness"; key: "light.shadowDarkness"; value: lightSection.data.shadowDarkness ?? 0.6
+                        step: 0.01; from: 0; to: 1; factor: 100; decimals: 0; suffix: " %"
                     }
                 }
 

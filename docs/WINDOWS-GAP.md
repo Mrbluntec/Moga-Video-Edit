@@ -93,12 +93,12 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Voice Isolation (Amount, voz/polish) | MISSING (batch F: omitido; lo enlazado de FFmpeg no incluye avfilter ni hay modelo de separacion) | `media/renderer.cpp` (add "Voice isolation") | L | M |
 | Inspector | Transform: Scale, Position X/Y, Rotation, Opacity, Blend mode (17) | HAS | `InspectorPanel.qml:798-841`, `media/blend.h` | - | - |
 | Inspector | Transform: Anchor 2D | HAS (2026-12-16): Inspector, `set_transform`, `motion_anchor` | `InspectorPanel.qml`, `EditSession::moveAnchor` | - | - |
-| Inspector | Transform: botones Frame / Safe 80% / alinear (6 iconos) | PARTIAL: Align/Distribute existen en menu Clip, no en Inspector | `app/qml/Main.qml` Clip > Align | S | L |
+| Inspector | Transform: botones Frame / Safe 80% / alinear (6 iconos) | HAS (2026-12-19): botones Left/Center H/Right + Top/Center V/Bottom/Center in Frame + Distribute H/V y conmutador Frame/Safe 80% en la seccion Transform (`alignSelection`/`distributeSelection`) | `InspectorPanel.qml` | S | L |
 | Inspector | Transform: Zoom move (graph In/Out/InOut) y X/Y axis move (graphs) | PARTIAL: render + MCP (`zoom`, `zoom_from`...), sin graficas ni controles | `media/timeline.cpp:127,256`, `mcp/mcpedit.cpp:914` | M | M |
 | Inspector | 3D Layer (Position Z, Rot X/Y, Anchor Z), enable | HAS | `InspectorPanel.qml:842-893` | - | - |
 | Inspector | Camera 3D (One/Two-Node, FOV, posicion, target, rotacion) | HAS | `InspectorPanel.qml:894-937` | - | - |
 | Inspector | Camera: Depth of Field (focus, aperture) y Point of Interest animable | HAS (2026-12-19): DoF RENDERIZA en el compositor CPU (campo `circleOfConfusion` de Mac) y la seccion Camera tiene Depth of Field On/Off, Focus on POI, Focus Distance, Aperture y Blur; `cam.dofFocus`/`cam.dofAperture` animables (MCP y timeline) | `media/layer3d.h`, `media/renderer.cpp`, `InspectorPanel.qml` | L | M |
-| Inspector | Light 3D (type, intensity, posicion) | PARTIAL: sin Ambient/Specular/Shininess/Falloff/Casts shadows en UI; sombras no se renderizan | `InspectorPanel.qml:938-975`, `renderer.cpp` "3D shadows" aviso | M | M |
+| Inspector | Light 3D (type, intensity, posicion) | HAS (2026-12-19): seccion completa — Type, Intensity, Position, Ambient, Specular, Shininess, Cone Angle/Feather (spot), Target X/Y/Z (spot/parallel), Falloff (None/Smooth/Inverse Square) + Radius/Distance, Shadows (Casts + Shadow Darkness); las sombras siguen sin renderizarse (aviso en `unsupportedFeatures`) y el color de luz queda en el JSON (`light.color`) | `InspectorPanel.qml`, `editsession.cpp setLight` | M | M |
 | Inspector | Matte (None / capa + modo alpha/luma/invertidos) | HAS | `InspectorPanel.qml:976-1017` | - | - |
 | Inspector | Parent (pick-whip como combo) | HAS (combo; sin pick-whip arrastrable) | `InspectorPanel.qml:1018-1050` | - | - |
 | Inspector | Motion blur por capa (Shutter angle/phase/samples) | HAS | `InspectorPanel.qml:1051-1111` | - | - |
@@ -118,7 +118,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Transitions (42 kinds, longitud) + Fade in/out con curva | HAS | `InspectorPanel.qml:1619-1690` | - | - |
 | Inspector | Track (point/planar tracking: target, run, apply, stabilize, remove) | PARTIAL (batch C+D): seccion Track, medicion en hilo aparte, Stabilize / Attach / Remove deshacibles; target arrastrable en el visor y anclado al fotograma del playhead; **falta** porcentaje de progreso y cancelar | `InspectorPanel.qml`, `ViewerLayerControls.qml`, `ProjectController::runTracking/dragTrackTarget`, `tracking::measureClip` | S | L |
 | Inspector | Keyframe: rombo set/remove, flechas prev/next, menu de curva (9 easings), borrar todas | HAS (menu Easing; bezier sin manijas, igual que Mac) | `InspectorPanel.qml:128-200`, `stepKey/setKeyEase` | - | - |
-| Inspector | Pre-composition: boton "Open Pre-comp" | PARTIAL: doble clic en el clip abre la comp; sin seccion | `TimelinePanel.qml:946` | S | L |
+| Inspector | Pre-composition: boton "Open Pre-comp" | HAS (2026-12-19): seccion Pre-composition con boton Open Pre-comp (`openComposition(precompId)`); `precompId` va en el mapa de seleccion | `InspectorPanel.qml`, `projectcontroller.cpp` | S | L |
 | Inspector | Null Object: texto/explicacion + parent column | PARTIAL: se crea, parent por combo | `Main.qml` New 3D Null | S | L |
 | Inspector | Caption: palabras (editar/borrar) y Style (Size, Position, colores, resaltado, contorno) | HAS (lista de todas las captions; Mac muestra la seleccionada) | `InspectorPanel.qml` | - | - |
 | Inspector | Info del clip / Sequence info (panel Info) | HAS | `DockArea.qml:80-110` | - | - |

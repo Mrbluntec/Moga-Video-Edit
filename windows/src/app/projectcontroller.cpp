@@ -1158,6 +1158,7 @@ QVariantMap ProjectController::selected() const
     QVariantMap map{{"id", c->id},
                     {"name", m_session.project().clipName(*c)},
                     {"kind", c->precompId ? QStringLiteral("precomp") : c->kind},
+                    {"precompId", c->precompId.value_or(QString())},
                     {"start", timecode(c->start)},
                     {"duration", timecode(c->duration)},
                     {"visual", isVisual(*c)},
