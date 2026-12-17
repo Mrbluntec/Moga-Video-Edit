@@ -741,11 +741,20 @@ QVariantMap ProjectController::propAt(const QString &trackId, const QString &key
         if (c.trackId != trackId || m_playhead < c.start || m_playhead >= c.end())
             continue;
         const QJsonArray keys = m_session.keyframes(c.id, key);
-        bool onKey = false;
-        for (const QJsonValue &k : keys)
-            onKey |= std::abs(k.toObject().value("t").toDouble() - (m_playhead - c.start)) < 1.0 / 120;
+        bool onKey = false, hasPrevious = false, hasNext = false;
+        const double local = m_playhead - c.start;
+        for (const QJsonValue &k : keys) {
+            const double t = k.toObject().value("t").toDouble();
+            if (std::abs(t - local) < 1.0 / 120)
+                onKey = true;
+            else if (t < local)
+                hasPrevious = true;
+            else
+                hasNext = true;
+        }
         return {{"clip", c.id}, {"value", m_session.trackValue(c.id, key, m_playhead)},
-                {"onKey", onKey}, {"keyed", !keys.isEmpty()}};
+                {"onKey", onKey}, {"keyed", !keys.isEmpty()},
+                {"hasPrevious", hasPrevious}, {"hasNext", hasNext}};
     }
     return {};
 }
@@ -3637,6 +3646,29 @@ void ProjectController::toggleKey(const QString &track)
 void ProjectController::stepKey(const QString &track, int direction)
 {
     const Clip *c = clip(primary());
+    if (!c)
+        return;
+    const double local = m_playhead - c->start;
+    const QJsonArray keys = m_session.keyframes(c->id, track);
+    std::optional<double> target;
+    for (const QJsonValue &k : keys) {
+        const double t = k.toObject().value("t").toDouble();
+        if (direction < 0 && t < local - 1.0 / 120)
+            target = t; // the last one before
+        else if (direction > 0 && t > local + 1.0 / 120) {
+            target = t;
+            break;
+        }
+    }
+    if (target)
+        jumpTo(c->start + *target);
+}
+
+void ProjectController::stepPropKey(const QString &clipId, const QString &track, int direction)
+{
+    // The Mac's TrackPropRowHeader chevrons: the key of this property on this clip, before or after
+    // the playhead (the row may hold a clip that is not the selected one).
+    const Clip *c = clip(clipId);
     if (!c)
         return;
     const double local = m_playhead - c->start;

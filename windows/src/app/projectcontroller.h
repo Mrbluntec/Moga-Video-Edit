@@ -490,6 +490,8 @@ public:
     Q_INVOKABLE void togglePropKey(const QString &clipId, const QString &key);
     Q_INVOKABLE void movePropKey(const QString &clipId, const QString &key, double fromLocal, double toLocal);
     Q_INVOKABLE void toggleKey(const QString &track);    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
+    // Previous/next key of one property, on the clip the timeline row holds (not the selected one).
+    Q_INVOKABLE void stepPropKey(const QString &clipId, const QString &track, int direction);
     Q_INVOKABLE void setKeyEase(const QString &track, const QString &ease);
     // Retimes every key of a clip at `fromLocal` seconds after its start; one undo step.
     Q_INVOKABLE void moveClipKeys(const QString &clipId, double fromLocal, double toLocal);

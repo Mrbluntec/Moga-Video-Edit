@@ -1928,6 +1928,11 @@ bool EditSession::setParticles(const QString &clipId, const QString &field, cons
         Clip &c = p.clips[i];
         if (c.precompId || c.kind != "solid" || !c.raw.value("particles").isObject())
             return false;
+        if (field == "remove") {
+            // The Mac's particles.remove: the solid stays, as a plain card.
+            c.raw.remove(QStringLiteral("particles"));
+            return true;
+        }
         QJsonObject spec = c.raw.value("particles").toObject();
         if (field == "fadeColor" || field == "prewarm") {
             spec.insert(field, value.toBool());

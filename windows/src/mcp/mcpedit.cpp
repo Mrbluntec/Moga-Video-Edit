@@ -1417,8 +1417,8 @@ void registerEdit(Registry &r, Context &ctx)
                 if (!m.setParticles(id, QLatin1String(field), v))
                     notApplied.append(QStringLiteral("particles.%1: not changed (the clip must be an emitter: add_solid with particles)").arg(QLatin1String(field)));
             };
-            if (o.contains("remove"))
-                notApplied.append(QStringLiteral("particles.remove: not supported on Windows yet"));
+            if (o.value("remove").toBool())
+                set("remove", true);
             if (o.contains("sprite"))
                 set("sprite", o.value("sprite").toString());
             for (const char *f : {"rate", "life", "angle", "spread", "seed"})

@@ -491,6 +491,10 @@ private slots:
         QVERIFY(f.s.addParticles(2, "wtf") == QString()); // no such preset
         QVERIFY(f.s.setParticles(id, "sprite", "dot"));
         QCOMPARE(clip(f.s, id)->raw.value("particles").toObject().value("sprite").toString(), "dot");
+        // particles.remove (the Mac's {remove: true}): the solid stays, as a plain card.
+        QVERIFY(f.s.setParticles(id, "remove", true));
+        QVERIFY(!clip(f.s, id)->raw.contains("particles"));
+        QVERIFY(!f.s.setParticles(id, "remove", true)); // nothing left to remove
     }
 
     void parenting()

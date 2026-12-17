@@ -217,6 +217,57 @@ Dialog {
                 onClicked: dialog.shortcutsRequested()
             }
         }
+        Heading { text: "MAGIC" }
+        Row2 {
+            label: "Enable Magic"
+            Toggle {
+                objectName: "prefMagicEnabled"
+                checked: dialog.value("magicEnabled", true)
+                onToggled: dialog.controller.setPref("magicEnabled", checked)
+            }
+        }
+        Row2 {
+            label: "Claude Code (claude)"
+            Text {
+                objectName: "magicAppClaude"
+                color: Theme.dim
+                font.pixelSize: 11
+                text: {
+                    dialog.revision
+                    dialog.controller.magicStatus // the probes answer in the background and change this
+                    const installed = dialog.controller.magicState().installed || {}
+                    return installed.claude === true ? "Found" : "Not installed"
+                }
+            }
+        }
+        Row2 {
+            label: "ChatGPT (codex)"
+            Text {
+                objectName: "magicAppCodex"
+                color: Theme.dim
+                font.pixelSize: 11
+                text: {
+                    dialog.revision
+                    dialog.controller.magicStatus
+                    const installed = dialog.controller.magicState().installed || {}
+                    return installed.codex === true ? "Found" : "Not installed"
+                }
+            }
+        }
+        Row2 {
+            label: "Antigravity (agy)"
+            Text {
+                objectName: "magicAppAgy"
+                color: Theme.dim
+                font.pixelSize: 11
+                text: {
+                    dialog.revision
+                    dialog.controller.magicStatus
+                    const installed = dialog.controller.magicState().installed || {}
+                    return installed.agy === true ? "Found" : "Not installed"
+                }
+            }
+        }
         Heading { text: "MEDIA" }
         Row2 {
             label: "Media panel view"

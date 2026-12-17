@@ -185,7 +185,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Keyframes | 9 curvas (Linear, Ease, Hold, Back, Elastic, Bounce, Bezier) | HAS | `InspectorPanel.qml:17-18` | - | - |
 | Keyframes | Arrastrar keyframes en el timeline | HAS | `TimelinePanel.qml:850` (`moveClipKeys`) | - | - |
 | Keyframes | Reveal Keyframed / Position / Scale / Rotation / Opacity (U P S R T) con filas en el timeline | HAS (2026-12-16); **falta** menu de curvas por clave en la fila | `TimelinePanel.qml`, `ProjectController::propRows` | - | - |
-| Keyframes | Prev/Next Keyframe en la cabecera de capa del timeline | MISSING | `TimelinePanel.qml` | S | L |
+| Keyframes | Prev/Next Keyframe en la cabecera de capa del timeline | HAS (2026-12-19): flechas ◀ ◆ ▶ en las sub-filas de propiedades del timeline (`propPrevKey_`/`propNextKey_` → `ProjectController::stepPropKey(clip, key, ±1)`, con `hasPrevious`/`hasNext` en `propAt`; el Inspector ya las tenía) | TimelinePanel.qml, projectcontroller.cpp | S | L |
 | Keyframes | Graficas de velocidad/valor | MISSING en ambas (Mac solo ZoomGraph/AxisGraph/SpeedRamp) | - | - | L |
 
 ### 7. Timeline editing
@@ -209,7 +209,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Timeline | Marcador: panel (renombrar, mover por drag) | HAS (batch A: panel con nombre, 6 colores, lista, saltar, borrar; arrastrar la bandera mueve; Mark > Markers...) | `TimelinePanel.qml:485-507`, sin `renameMarker` | S | M |
 | Timeline | Tracks: add/delete V/A, rename, mute/solo/lock/hide (iconos ojo/candado y filas "+ Video"/"+ Audio" como Mac, batch A) | HAS | `TimelinePanel.qml` menus | - | - |
 | Timeline | Track: blend mode (columna MODE), parent (PARENT), switches 3D/MB/SW | HAS | `TimelinePanel.qml` cabeceras | - | - |
-| Timeline | Track: nivel (volumen de pista) con deslizador | MISSING | sin `trackLevel` | S | M |
+| Timeline | Track: nivel (volumen de pista) con deslizador | HAS: `trackGain_` ScrubValue en la cabecera de pista de audio (-60..+12 dB, un undo) + `LevelMeter`; `setTrackGain` en controller y sesión, MCP `set_track gain_db` | TimelinePanel.qml | S | M |
 | Timeline | Duck Under otra pista | HAS | `TimelinePanel.qml` ("Duck Under","Down") | - | - |
 | Timeline | Captions track | PARTIAL: carril con click para ir; editar/ocultar/borrar en Inspector; sin seleccion ni Delete en el carril | `TimelinePanel.qml` | S | M |
 | Timeline | Composition tabs: +, Back to Main, badge WxH fps; rename/delete | HAS | `TimelinePanel.qml:77-207` | - | - |
@@ -298,7 +298,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Media | Open in Source Monitor, Add to Timeline, Locate, Reload, Show in Explorer | HAS | `ProjectPanel.qml` | - | - |
 | Media | Make Proxies / usar proxies | HAS | `media/proxy.cpp`, `makeProxies` | - | - |
 | Media | Match Sequence to Clip | HAS | `matchSequenceTo` | - | - |
-| Media | Carpetas enlazadas (link/sync/relink/reload/remove folder, arbol) | MISSING | `mcpedit.cpp:228,241,785` | M | M |
+| Media | Carpetas enlazadas (link/sync/relink/reload/remove folder, arbol) | HAS (16-12-2026, 1bfa923): Archivo y Media vinculan carpetas (`linkFolder`/`linkedFolders`), filtro por vínculo, recarga/relocalización/unlink sin borrar medios; MCP `import_media`/`list_media`/`reload_media`/`relink_media`/`remove_media` aceptan carpetas; **falta** el seguimiento automatico y el arbol anidado | app/projectcontroller.*, mcp/mcpedit.cpp | M | M |
 | Media | Analisis (beats, mejores momentos, caras), SceneTags, busqueda | PARTIAL (batch H): `analyze_media` mide momentos y beats; sin caras, estetica, SceneTags ni busqueda | `media/analyze.cpp` | L | M |
 | Media | Notas por medio | HAS (batch H): `note_media` + `notes` en `list_media`, guardadas en el proyecto (Mac: en disco por archivo; Mac descarta la clave al regrabar) | `mcp/mcpmedia.cpp` | - | - |
 | Media | Frame grid (`look_at_media`/ContactSheet) | HAS (batch H) | `media/analyze.cpp` | - | - |
@@ -372,11 +372,11 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Settings | Theme (6 aspectos) | HAS | `SettingsDialog.qml:165`, `Theme.qml` | - | - |
 | Settings | Media layout Thumbnails/List | HAS | `SettingsDialog.qml:199-210` | - | - |
 | Settings | Show time as (timecode / 0:05.50) | HAS (batch A, `timeformat.cpp`, pref `timeStyle`) | `SettingsDialog.qml` | S | M |
-| Settings | Auto-save toggle | PARTIAL: intervalo fijo 15 s, texto distinto | `SettingsDialog.qml:176` | S | L |
+| Settings | Auto-save toggle | HAS: `prefAutosave` (SettingsDialog) escribe la pref `autosave`; el controlador arranca/para `m_autosave` con ella | SettingsDialog.qml, projectcontroller.cpp | S | L |
 | Settings | Speech language | HAS | `SettingsDialog.qml` | - | - |
 | Settings | FCPXML toggle | No aplica: en Windows el menú está siempre visible | `Main.qml` | - | - |
 | Settings | Atajos configurables (rebind, conflictos, restaurar) | HAS (batch L: Settings > Change... o Help > Keyboard Shortcuts; un atajo en uso pasa a la nueva accion) | `ShortcutsDialog.qml`, `app/shortcuts.h` | - | - |
-| Settings | Pestana Magic (Enable Magic, Show at work, AI apps con Connect) | MISSING | sin hits | M | M |
+| Settings | Pestana Magic (Enable Magic, Show at work, AI apps con Connect) | PARTIAL (2026-12-19): seccion MAGIC en Settings con Enable Magic (pref `magicEnabled`; oculta el boton Magic) y estado Found/Not installed de Claude Code, ChatGPT (codex) y Antigravity (agy) desde `magicState().installed`; **sin** Show at work (no hay cursores) ni Connect (AgentConnect de apps de escritorio) | SettingsDialog.qml, Main.qml | M | M |
 | Settings | Pestana Updates (check automatico) | MISSING | sin hits | M | M |
 | Settings | Snap, Skimmer, calidad preview, proxies | HAS (extra Windows) | `SettingsDialog.qml:184-229` | - | - |
 
@@ -415,9 +415,9 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Area | Mac function | Windows | Evidence | Effort | Impact |
 |---|---|---|---|---|---|
 | MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
-| MCP | 104 tools listadas: 95 reales, 9 "not supported on Windows yet" (batch L) | PARTIAL | `mcp/mcptools.cpp` | - | - |
-| MCP | Unsupported (3): magic, add_primitive, clear_recents | MISSING | `mcptools.cpp` | M-L | M |
-| MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, HDR | PARTIAL | `mcpedit.cpp` | - | - |
+| MCP | 104 tools listadas: 103 reales, 1 "not supported on Windows yet" | HAS (2026-12-18/19): `unsupported()` solo contiene add_primitive | `mcp/mcptools.cpp` | - | - |
+| MCP | Unsupported (1): add_primitive | MISSING | `mcptools.cpp:17-23` | M-L | M |
+| MCP | Partial: 3D props en `set_keyframes`, empty composition, HDR (`particles.remove`, marker edit y folders HECHOS) | PARTIAL (2026-12-19: `particles.remove` hecho, `EditSession::setParticles` + `tst_edit`) | `mcpedit.cpp` | - | - |
 | MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
 | MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |
 

@@ -999,6 +999,24 @@ Rectangle {
                     color: Theme.dim
                     font.pixelSize: 11
                 }
+                // Previous key of this property on the row's clip (the Mac's TrackPropRowHeader chevrons).
+                Text {
+                    objectName: "propPrevKey_" + prop.spec.key
+                    visible: prop.now.clip !== undefined
+                    x: 150
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "◀"
+                    font.pixelSize: 7
+                    color: prop.now.hasPrevious === true ? Theme.dim : Theme.faint
+                    opacity: prop.now.hasPrevious === true ? 1 : 0.4
+                    TapHandler {
+                        margin: 6
+                        onTapped: {
+                            const controller = timeline.controller, clip = prop.now.clip, key = prop.spec.key
+                            Qt.callLater(() => controller.stepPropKey(clip, key, -1))
+                        }
+                    }
+                }
                 Rectangle {
                     objectName: "propKey_" + prop.spec.key
                     visible: prop.now.clip !== undefined
@@ -1015,10 +1033,27 @@ Rectangle {
                         }
                     }
                 }
+                Text {
+                    objectName: "propNextKey_" + prop.spec.key
+                    visible: prop.now.clip !== undefined
+                    x: 173
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "▶"
+                    font.pixelSize: 7
+                    color: prop.now.hasNext === true ? Theme.dim : Theme.faint
+                    opacity: prop.now.hasNext === true ? 1 : 0.4
+                    TapHandler {
+                        margin: 6
+                        onTapped: {
+                            const controller = timeline.controller, clip = prop.now.clip, key = prop.spec.key
+                            Qt.callLater(() => controller.stepPropKey(clip, key, 1))
+                        }
+                    }
+                }
                 ScrubValue {
                     objectName: "propValue_" + prop.spec.key
                     visible: prop.now.clip !== undefined
-                    x: 184
+                    x: 192
                     anchors.verticalCenter: parent.verticalCenter
                     width: 76
                     height: 20

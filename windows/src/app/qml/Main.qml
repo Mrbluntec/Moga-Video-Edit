@@ -936,6 +936,8 @@ ApplicationWindow {
                 id: magicButton
                 objectName: "magicButton"
                 text: "Magic"
+                // Settings > Magic > "Enable Magic" (the Mac's switch); default on.
+                visible: { window.controller.prefsRevision; return window.controller.pref("magicEnabled", true) }
                 leftPadding: 25
                 TransportIcon {
                     x: 8
