@@ -65,7 +65,7 @@ Rectangle {
     property real scrollY: 0
     readonly property real maxScrollX: zoom > 0 ? Math.max(0, contentWidth - laneWidth) : 0
     readonly property int addRowHeight: 28 // the "+ Video" and "+ Audio" rows below the tracks
-    readonly property real maxScrollY: Math.max(0, controller.rows.length * rowHeight + 2 * addRowHeight - lanes.height)
+    readonly property real maxScrollY: Math.max(0, rowTop(controller.rows.length) + 2 * addRowHeight - lanes.height)
     readonly property real tickStep: {
         const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 36000]
         for (const s of steps)
@@ -119,8 +119,31 @@ Rectangle {
     function timeAt(sceneX, sceneY) {
         return Math.max(0, (lanes.mapFromItem(null, sceneX, sceneY).x + scrollX) / pps)
     }
+    // Each track row is rowHeight plus its revealed property rows; tops[i] is where row i starts.
+    readonly property int propHeight: 24
+    readonly property var tops: {
+        const list = [0]
+        for (const row of controller.rows)
+            list.push(list[list.length - 1] + rowHeight + (row.props ?? []).length * propHeight)
+        return list
+    }
+    readonly property var propList: {
+        const list = []
+        controller.rows.forEach((row, i) => (row.props ?? []).forEach((p, k) =>
+            list.push({ row: i, slot: k, track: row.id, key: p.key, label: p.label, unit: p.unit, factor: p.factor,
+                        step: p.step, from: p.from, to: p.to, keys: p.keys })))
+        return list
+    }
+    function rowTop(i) { return tops[Math.min(i, tops.length - 1)] ?? 0 }
+    function propTop(p) { return rowTop(p.row) + rowHeight + p.slot * propHeight - scrollY }
     function rowAt(y) {
-        return Math.floor((y + scrollY) / rowHeight)
+        const at = y + scrollY
+        if (at < 0)
+            return -1
+        for (let i = 0; i + 1 < tops.length; ++i)
+            if (at < tops[i + 1])
+                return i
+        return tops.length - 1
     }
 
     Connections {
@@ -697,7 +720,7 @@ Rectangle {
                 required property var modelData
                 required property int index
                 objectName: "addTrackRow_" + modelData.kind
-                y: timeline.controller.rows.length * timeline.rowHeight + index * timeline.addRowHeight - timeline.scrollY
+                y: timeline.rowTop(timeline.controller.rows.length) + index * timeline.addRowHeight - timeline.scrollY
                 width: parent.width
                 height: timeline.addRowHeight
                 color: addArea.containsMouse ? Theme.buttonHover : "transparent"
@@ -729,16 +752,36 @@ Rectangle {
                     acceptedButtons: Qt.RightButton
                     onTapped: {
                         laneMenu.trackId = head.modelData.id
+                        laneMenu.gapTime = -1
                         laneMenu.popup()
                     }
                 }
                 required property var modelData
                 required property int index
-                y: index * timeline.rowHeight - timeline.scrollY
+                y: timeline.rowTop(index) - timeline.scrollY
                 width: parent.width
                 height: timeline.rowHeight
                 color: index % 2 ? Theme.lane : Theme.panel
 
+                Text {
+                    objectName: "reveal_" + head.modelData.label
+                    visible: head.modelData.kind === "video"
+                    x: 0
+                    width: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: Text.AlignHCenter
+                    text: (head.modelData.props ?? []).length ? "▾" : "▸"
+                    color: Theme.dim
+                    font.pixelSize: 10
+                    TapHandler {
+                        margin: 4
+                        onTapped: {
+                            // Deferred: folding rebuilds the rows this one hangs under.
+                            const controller = timeline.controller, id = head.modelData.id
+                            Qt.callLater(() => controller.toggleTrackReveal(id))
+                        }
+                    }
+                }
                 Text {
                     x: 10
                     anchors.verticalCenter: parent.verticalCenter
@@ -900,6 +943,65 @@ Rectangle {
                 }
             }
         }
+        Repeater {
+            model: timeline.propList.length
+            delegate: Rectangle {
+                id: prop
+                required property int index
+                readonly property var spec: timeline.propList[index] ?? ({ row: 0, slot: 0, keys: [] })
+                readonly property var now: {
+                    timeline.controller.rows // any edit
+                    timeline.controller.playhead
+                    return timeline.controller.propAt(spec.track ?? "", spec.key ?? "")
+                }
+                y: timeline.propTop(spec)
+                width: parent.width
+                height: timeline.propHeight
+                color: Theme.bg
+                Text {
+                    x: 40
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: prop.spec.label ?? ""
+                    color: Theme.dim
+                    font.pixelSize: 11
+                }
+                Rectangle {
+                    objectName: "propKey_" + prop.spec.key
+                    visible: prop.now.clip !== undefined
+                    x: 160
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 8; height: 8; rotation: 45
+                    color: prop.now.onKey ? Theme.accent : "transparent"
+                    border.color: prop.now.keyed ? Theme.accent : Theme.dim
+                    TapHandler {
+                        margin: 6
+                        onTapped: {
+                            const controller = timeline.controller, clip = prop.now.clip, key = prop.spec.key
+                            Qt.callLater(() => controller.togglePropKey(clip, key))
+                        }
+                    }
+                }
+                ScrubValue {
+                    objectName: "propValue_" + prop.spec.key
+                    visible: prop.now.clip !== undefined
+                    x: 184
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 76
+                    height: 20
+                    value: prop.now.value ?? 0
+                    step: prop.spec.step ?? 1
+                    from: prop.spec.from ?? 0
+                    to: prop.spec.to ?? 1
+                    factor: prop.spec.factor ?? 1
+                    decimals: 1
+                    suffix: prop.spec.unit ?? ""
+                    onStarted: timeline.controller.beginEdit(prop.spec.label)
+                    onMoved: next => timeline.controller.setPropValue(prop.now.clip, prop.spec.key, next)
+                    onFinished: timeline.controller.endEdit()
+                }
+            }
+        }
+
         // Track level and meter of the audio tracks. Counted, not listed: the pill must outlive the rows,
         // which are rebuilt at every step of its own drag.
         Repeater {
@@ -910,7 +1012,7 @@ Rectangle {
                 readonly property var track: timeline.controller.rows[index] ?? ({})
                 visible: track.kind === "audio"
                 x: parent.width - width - 6
-                y: index * timeline.rowHeight - timeline.scrollY + 4
+                y: timeline.rowTop(index) - timeline.scrollY + 4
                 spacing: 6
                 ScrubValue {
                     objectName: "trackGain_" + (level.track.label ?? "")
@@ -953,7 +1055,7 @@ Rectangle {
                 id: lane
                 required property var modelData
                 required property int index
-                y: index * timeline.rowHeight - timeline.scrollY
+                y: timeline.rowTop(index) - timeline.scrollY
                 width: lanes.width
                 height: timeline.rowHeight
                 color: index % 2 ? Theme.lane : Theme.panel
@@ -1147,7 +1249,7 @@ Rectangle {
                 required property var modelData
                 objectName: "transitionMark"
                 x: modelData.from * timeline.pps - timeline.scrollX
-                y: modelData.row * timeline.rowHeight - timeline.scrollY + 6
+                y: timeline.rowTop(modelData.row) - timeline.scrollY + 6
                 width: Math.max(4, (modelData.to - modelData.from) * timeline.pps)
                 height: timeline.rowHeight - 12
                 color: "#55a3e635"
@@ -1193,6 +1295,51 @@ Rectangle {
             color: Theme.accent
         }
 
+        // The keys of each revealed property; drag one to retime it, click to go there.
+        Repeater {
+            model: timeline.propList
+            delegate: Item {
+                id: strip
+                required property var modelData
+                z: 1
+                y: timeline.propTop(modelData)
+                width: lanes.width
+                height: timeline.propHeight
+                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border; opacity: 0.4 }
+                Repeater {
+                    model: strip.modelData.keys
+                    delegate: Item {
+                        id: dot
+                        required property var modelData
+                        property real shift: 0
+                        objectName: "propDot_" + strip.modelData.key
+                        x: modelData.time * timeline.pps - timeline.scrollX + shift - 7
+                        y: 5
+                        width: 14
+                        height: 14
+                        Rectangle { anchors.centerIn: parent; width: 8; height: 8; rotation: 45; color: Theme.accent; border.color: Theme.bg }
+                        MouseArea {
+                            anchors.fill: parent
+                            preventStealing: true
+                            property real from: 0
+                            onPressed: mouse => from = mapToItem(lanes, mouse.x, 0).x
+                            onPositionChanged: mouse => dot.shift = mapToItem(lanes, mouse.x, 0).x - from
+                            onReleased: {
+                                const controller = timeline.controller, key = strip.modelData.key
+                                const k = dot.modelData, moved = dot.shift / timeline.pps
+                                if (Math.abs(dot.shift) < 3) {
+                                    dot.shift = 0
+                                    controller.playhead = k.time
+                                } else {
+                                    Qt.callLater(() => controller.movePropKey(k.clip, key, k.local, k.local + moved))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         HoverHandler {
             enabled: timeline.skimming && !timeline.controller.playing
             onPointChanged: if (!pointer.pressed && point.position.x >= 0)
@@ -1218,7 +1365,9 @@ Rectangle {
                 const rows = timeline.controller.rows
                 if (row < 0 || row >= rows.length)
                     return null
-                const inRow = my + timeline.scrollY - row * timeline.rowHeight
+                const inRow = my + timeline.scrollY - timeline.rowTop(row)
+                if (inRow >= timeline.rowHeight)
+                    return null // a property row
                 // A transition mark's edge away from its cut comes before the clips under it.
                 if (!rows[row].locked) {
                     for (const clip of rows[row].clips) {
@@ -1236,7 +1385,7 @@ Rectangle {
                     const left = clip.start * timeline.pps - timeline.scrollX
                     const right = left + clip.duration * timeline.pps
                     // Diamonds sit on the lower edge and may stick out of the clip by half their width.
-                    if (my + timeline.scrollY - row * timeline.rowHeight > timeline.rowHeight - 14) {
+                    if (inRow > timeline.rowHeight - 14) {
                         for (const key of clip.keys)
                             if (Math.abs(left + key * timeline.pps - mx) <= 5)
                                 return { clip: clip, mode: "key", row: row, key: key }
@@ -1288,7 +1437,7 @@ Rectangle {
                 const ids = press.base.slice()
                 const rows = timeline.controller.rows
                 for (let row = 0; row < rows.length; ++row) {
-                    const y = row * timeline.rowHeight
+                    const y = timeline.rowTop(row)
                     if (rows[row].locked || bottom < y + 3 || top > y + timeline.rowHeight - 3)
                         continue
                     for (const clip of rows[row].clips)
@@ -1313,6 +1462,7 @@ Rectangle {
                         const rows = timeline.controller.rows
                         const row = timeline.rowAt(mouse.y)
                         laneMenu.trackId = row >= 0 && row < rows.length ? rows[row].id : ""
+                        laneMenu.gapTime = time
                         laneMenu.popup()
                     }
                     return
@@ -1325,7 +1475,9 @@ Rectangle {
                 if (!found) {
                     // Empty lane: a click moves the playhead, a drag draws a marquee (Shift/Ctrl adds to it).
                     const extend = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
-                    if (!extend)
+                    const onProps = mouse.y + timeline.scrollY - timeline.rowTop(timeline.rowAt(mouse.y)) >= timeline.rowHeight
+                                    && timeline.rowAt(mouse.y) < timeline.controller.rows.length
+                    if (!extend && !onProps)
                         timeline.controller.clearSelection()
                     press = { marquee: true, mode: "", x: mouse.x, y: mouse.y, contentX: mouse.x + timeline.scrollX,
                               contentY: mouse.y + timeline.scrollY, time: time, dragging: false,
@@ -1692,6 +1844,20 @@ Rectangle {
             Amount { db: 24 }
         }
         property string trackId
+        property real gapTime: -1 // the lane time clicked; -1 from a track header
+        MenuItem {
+            text: "Delete Gap"
+            // trackId and gapTime are read first so the binding follows them.
+            enabled: laneMenu.trackId !== "" && laneMenu.gapTime >= 0
+                     && laneMenu.visible && timeline.controller.hasGapAt(laneMenu.trackId, laneMenu.gapTime)
+            onTriggered: timeline.controller.deleteGap(laneMenu.trackId, laneMenu.gapTime)
+        }
+        MenuItem {
+            text: "Close All Gaps on Track"
+            enabled: laneMenu.trackId !== ""
+            onTriggered: timeline.controller.closeTrackGaps(laneMenu.trackId)
+        }
+        MenuSeparator {}
         MenuItem {
             text: "Add Video Track"
             onTriggered: timeline.controller.addTrack("video")

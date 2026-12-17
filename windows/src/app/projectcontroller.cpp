@@ -33,6 +33,7 @@
 #include <QSaveFile>
 #include <QSettings>
 #include "shortcuts.h"
+#include "fcpxml.h"
 #include <QStorageInfo>
 
 #include <algorithm>
@@ -610,7 +611,153 @@ QColor jsonColor(const QJsonValue &value, const QColor &fallback)
     return QColor::fromRgbF(unit("r"), unit("g"), unit("b"), unit("a"));
 }
 
+struct PropSpec {
+    const char *key;
+    const char *label;
+    double factor, step, from, to; // shown value = stored * factor
+    const char *unit;
+};
+
 } // namespace
+
+// The Mac's TimelineLayout.propSpecs, narrowed to what a reveal mode shows.
+QVariantList ProjectController::propRows(const Track &track, const QString &mode) const
+{
+    bool camera = false, light = false, three = false;
+    QList<const Clip *> clips;
+    for (const Clip &c : m_view.clips) {
+        if (c.trackId != track.id)
+            continue;
+        clips << &c;
+        camera |= c.kind == QLatin1String("camera");
+        light |= c.kind == QLatin1String("light");
+        three |= c.kind == QLatin1String("model3D") || m_session.is3D(c.id);
+    }
+    static const QList<PropSpec> cameraSpecs{
+        {"cam.posX", "Position X", 1, 2, -4000, 4000, " px"}, {"cam.posY", "Position Y", 1, 2, -4000, 4000, " px"},
+        {"cam.posZ", "Position Z", 1, 4, -6000, 6000, " px"}, {"cam.fov", "Zoom / FOV", 1, .5, 10, 120, "°"},
+        {"cam.rotX", "Rotation X", 1, .5, -360, 360, "°"}, {"cam.rotY", "Rotation Y", 1, .5, -360, 360, "°"},
+        {"cam.rotZ", "Rotation Z", 1, .5, -360, 360, "°"}};
+    static const QList<PropSpec> lightSpecs{
+        {"light.posX", "Position X", 1, 2, -4000, 4000, " px"}, {"light.posY", "Position Y", 1, 2, -4000, 4000, " px"},
+        {"light.posZ", "Position Z", 1, 4, -6000, 6000, " px"}, {"light.intensity", "Intensity", 1, 1, 0, 500, " %"}};
+    static const QList<PropSpec> flat{
+        {"x", "Position X", 100, .005, -2, 2, " %"}, {"y", "Position Y", 100, .005, -2, 2, " %"},
+        {"scale", "Scale", 100, .01, .05, 8, " %"}, {"rotation", "Rotation", 1, .5, -720, 720, "°"},
+        {"opacity", "Opacity", 100, .01, 0, 1, " %"}};
+    static const QList<PropSpec> deep{
+        {"x", "Position X", 100, .005, -2, 2, " %"}, {"y", "Position Y", 100, .005, -2, 2, " %"},
+        {"posZ", "Position Z", 1, 3, -3000, 3000, " px"}, {"scale", "Scale", 100, .01, .05, 8, " %"},
+        {"rotX", "Orientation X", 1, .5, -720, 720, "°"}, {"rotY", "Orientation Y", 1, .5, -720, 720, "°"},
+        {"rotation", "Rotation Z", 1, .5, -720, 720, "°"}, {"opacity", "Opacity", 100, .01, 0, 1, " %"}};
+
+    QVariantList out;
+    for (const PropSpec &spec : camera ? cameraSpecs : light ? lightSpecs : three ? deep : flat) {
+        const QString key = QLatin1String(spec.key);
+        const bool position = key == "x" || key == "y" || key == "posZ" || key.contains(".pos");
+        const bool rotation = key == "rotation" || key.startsWith("rot") || key.startsWith("cam.rot");
+        if ((mode == "position" && !position) || (mode == "rotation" && !rotation)
+            || (mode == "scale" && key != "scale") || (mode == "opacity" && key != "opacity"))
+            continue;
+        QVariantList keys;
+        for (const Clip *clip : std::as_const(clips))
+            for (const QJsonValue &k : m_session.keyframes(clip->id, key)) {
+                const double local = k.toObject().value("t").toDouble();
+                keys << QVariantMap{{"clip", clip->id}, {"local", local}, {"time", clip->start + local}};
+            }
+        if (mode == "keyframed" && keys.isEmpty())
+            continue;
+        out << QVariantMap{{"key", key}, {"label", QLatin1String(spec.label)}, {"factor", spec.factor},
+                           {"step", spec.step}, {"from", spec.from}, {"to", spec.to},
+                           {"unit", QString::fromUtf8(spec.unit)}, {"keys", keys}};
+    }
+    return out;
+}
+
+QStringList ProjectController::setReveal(const QString &mode, const QStringList &trackIds)
+{
+    QStringList shown;
+    for (const Track &track : std::as_const(m_view.videoTracks)) {
+        if (!trackIds.contains(track.id))
+            continue;
+        if (!mode.isEmpty() && !propRows(track, mode).isEmpty()) {
+            m_reveal.insert(track.id, mode);
+            shown << track.id;
+        } else {
+            m_reveal.remove(track.id);
+        }
+    }
+    emit compositionChanged();
+    return shown;
+}
+
+void ProjectController::toggleReveal(const QString &mode)
+{
+    QStringList ids, all;
+    for (const Clip &c : std::as_const(m_view.clips))
+        if (m_selection.contains(c.id))
+            ids << c.trackId;
+    for (const Track &track : std::as_const(m_view.videoTracks))
+        all << track.id;
+    ids.removeIf([&](const QString &id) { return !all.contains(id); });
+    if (ids.isEmpty() && mode == QLatin1String("keyframed") && m_selection.isEmpty())
+        ids = all;
+    if (ids.isEmpty())
+        return;
+    bool any = false, same = true;
+    for (const Track &track : std::as_const(m_view.videoTracks))
+        if (ids.contains(track.id) && !propRows(track, mode).isEmpty()) {
+            any = true;
+            same &= m_reveal.value(track.id) == mode;
+        }
+    setReveal(any && same ? QString() : mode, ids);
+}
+
+void ProjectController::toggleTrackReveal(const QString &trackId)
+{
+    setReveal(m_reveal.contains(trackId) ? QString() : QStringLiteral("all"), {trackId});
+}
+
+QVariantMap ProjectController::propAt(const QString &trackId, const QString &key) const
+{
+    for (const Clip &c : m_view.clips) {
+        if (c.trackId != trackId || m_playhead < c.start || m_playhead >= c.end())
+            continue;
+        const QJsonArray keys = m_session.keyframes(c.id, key);
+        bool onKey = false;
+        for (const QJsonValue &k : keys)
+            onKey |= std::abs(k.toObject().value("t").toDouble() - (m_playhead - c.start)) < 1.0 / 120;
+        return {{"clip", c.id}, {"value", m_session.trackValue(c.id, key, m_playhead)},
+                {"onKey", onKey}, {"keyed", !keys.isEmpty()}};
+    }
+    return {};
+}
+
+void ProjectController::setPropValue(const QString &clipId, const QString &key, double value)
+{
+    if (primary() != clipId)
+        select(clipId, false);
+    setClipValue(key, value);
+}
+
+void ProjectController::togglePropKey(const QString &clipId, const QString &key)
+{
+    if (primary() != clipId)
+        select(clipId, false);
+    toggleKey(key);
+}
+
+void ProjectController::movePropKey(const QString &clipId, const QString &key, double fromLocal, double toLocal)
+{
+    const Clip *c = clip(clipId);
+    if (!c || !std::isfinite(fromLocal) || !std::isfinite(toLocal))
+        return;
+    const double start = c->start;
+    m_drag.reset();
+    m_session.commitGesture();
+    m_session.moveKeyframe(clipId, key, start + fromLocal, start + std::clamp(toLocal, 0.0, c->duration));
+    refresh();
+}
 
 QStringList ProjectController::fontFamilies() const
 {
@@ -625,6 +772,8 @@ QVariantList ProjectController::rows() const
     const Project &project = m_session.project();
     QVariantList out;
     const auto row = [&](const Track &track, const QString &label) {
+        const QString mode = m_reveal.value(track.id);
+        const QVariantList props = mode.isEmpty() ? QVariantList() : propRows(track, mode);
         QVariantList items;
         for (const Clip &c : m_view.clips) {
             if (c.trackId != track.id)
@@ -669,7 +818,7 @@ QVariantList ProjectController::rows() const
                 }
             }
         }
-        out << QVariantMap{{"id", track.id},
+        out << QVariantMap{{"props", props}, {"id", track.id},
                            {"kind", track.kind},
                            {"label", label},
                            {"hidden", track.hidden},
@@ -803,6 +952,12 @@ QVariantMap ProjectController::selected() const
         map.insert("x", value(ClipProperty::X));
         map.insert("y", value(ClipProperty::Y));
         map.insert("rotation", value(ClipProperty::Rotation));
+        map.insert("anchorX", value(ClipProperty::AnchorX));
+        map.insert("anchorY", value(ClipProperty::AnchorY));
+        map.insert("canAnchor", c->kind == QLatin1String("video") || c->kind == QLatin1String("image")
+                                    || c->kind == QLatin1String("solid") || c->kind == QLatin1String("model3D"));
+        map.insert("frameW", m_view.width);
+        map.insert("frameH", m_view.height);
         // The layer at scale 1, as fractions of the frame: footage is fitted inside it, the rest fills it.
         const QSizeF fit = fitSize(*c);
         map.insert("fitW", fit.width());
@@ -1818,6 +1973,45 @@ void ProjectController::closeAllGaps()
     refresh();
 }
 
+bool ProjectController::hasGapAt(const QString &trackId, double time) const
+{
+    if (time < 0)
+        return false;
+    double before = 0, after = -1;
+    for (const Clip &clip : m_session.project().clips) {
+        if (clip.trackId != trackId)
+            continue;
+        if (time >= clip.start && time < clip.end())
+            return false;
+        if (clip.end() <= time)
+            before = std::max(before, clip.end());
+        else if (after < 0 || clip.start < after)
+            after = clip.start;
+    }
+    return after - before > 1e-6;
+}
+
+void ProjectController::deleteGap(const QString &trackId, double time)
+{
+    m_drag.reset();
+    m_session.commitGesture();
+    if (trackId.isEmpty() || !m_session.closeGaps({trackId}, time))
+        setStatus(QStringLiteral("There is no gap here."), false);
+    refresh();
+}
+
+void ProjectController::closeTrackGaps(const QString &trackId)
+{
+    // An empty list means every track to closeGaps.
+    if (trackId.isEmpty())
+        return;
+    m_drag.reset();
+    m_session.commitGesture();
+    if (!m_session.closeGaps({trackId}))
+        setStatus(QStringLiteral("There are no gaps to close."), false);
+    refresh();
+}
+
 void ProjectController::addCamera3D(double lensMm)
 {
     m_drag.reset();
@@ -2096,7 +2290,7 @@ void ProjectController::setClipValue(const QString &key, const QVariant &value)
         {"opacity", ClipProperty::Opacity}, {"scale", ClipProperty::Scale},     {"x", ClipProperty::X},
         {"y", ClipProperty::Y},             {"rotation", ClipProperty::Rotation}, {"fadeIn", ClipProperty::FadeIn},
         {"fadeOut", ClipProperty::FadeOut}, {"gain", ClipProperty::GainDB},     {"speed", ClipProperty::Speed},
-        {"text", ClipProperty::Text}};
+        {"text", ClipProperty::Text},       {"anchorX", ClipProperty::AnchorX}, {"anchorY", ClipProperty::AnchorY}};
     const auto &tracks = moga::adjust::tracks();
     if (tracks.contains(key) || key.contains('.') || key.endsWith("Curve")) {
         bool ok = false;
@@ -3304,6 +3498,41 @@ bool ProjectController::exportCaptions(const QUrl &url, bool useRange, bool over
     }
     setStatus(QStringLiteral("Captions exported: %1").arg(QDir::toNativeSeparators(path)), false);
     return true;
+}
+
+bool ProjectController::exportFcpxml(const QUrl &url)
+{
+    if (!url.isLocalFile())
+        return false;
+    m_session.commitGesture();
+    QString path = url.toLocalFile();
+    if (!path.endsWith(QLatin1String(".fcpxml"), Qt::CaseInsensitive))
+        path += QStringLiteral(".fcpxml");
+    if (m_view.clips.isEmpty()) {
+        setStatus(QStringLiteral("There is nothing on the timeline to export."), true);
+        return false;
+    }
+    const QByteArray xml = moga::fcpxml(m_session.project(), m_view, QFileInfo(path).completeBaseName()).toUtf8();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(xml) != xml.size() || !file.commit()) {
+        setStatus(QStringLiteral("Could not write %1. %2").arg(QDir::toNativeSeparators(path), file.errorString()), true);
+        return false;
+    }
+    setStatus(QStringLiteral("FCPXML exported: %1").arg(QDir::toNativeSeparators(path)), false);
+    return true;
+}
+
+QString ProjectController::exportFcpxmlTo(const QString &folder, const QString &name)
+{
+    QString base = name.isEmpty() ? QFileInfo(fileName()).completeBaseName() : name;
+    for (QChar &ch : base)
+        if (ch.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(ch))
+            ch = u'_';
+    const QDir dir(folder);
+    QString path = dir.filePath(base + QStringLiteral(".fcpxml"));
+    for (int n = 2; QFileInfo::exists(path); ++n)
+        path = dir.filePath(QStringLiteral("%1 %2.fcpxml").arg(base).arg(n));
+    return exportFcpxml(QUrl::fromLocalFile(path)) ? path : QString();
 }
 
 QUrl ProjectController::noticesUrl() const

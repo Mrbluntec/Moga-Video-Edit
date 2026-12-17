@@ -324,6 +324,54 @@ void gestureChecks(ProjectController &c, QQuickWindow *window, Input &input, con
           "sticky trim is one undo step");
     input.key(Qt::Key_R, Qt::ShiftModifier);
 
+    // Delete Gap: taking the first clip out leaves a gap on its track.
+    const QString videoTrack = clipById(c, v2)->trackId;
+    check(!c.hasGapAt(videoTrack, end * 0.5), "no gap under a clip");
+    c.select(v1, false);
+    c.deleteSelection(false);
+    check(c.hasGapAt(videoTrack, end * 0.5) && !c.hasGapAt(videoTrack, end + 1), "a gap is found only between start and the next clip");
+    c.deleteGap(videoTrack, end * 0.5);
+    check(near(clipById(c, v2)->start, 0, 0.01), "Delete Gap pulls the next clip back");
+    check(!c.undoName().isEmpty(), "the undo step has a name");
+    c.undo();
+    check(!c.redoName().isEmpty() && near(clipById(c, v2)->start, end, 0.01), "Delete Gap is one undo step");
+    c.undo();
+
+    // Property rows (U P S R T).
+    const QString track = clipById(c, v1)->trackId;
+    const auto propsOf = [&] {
+        for (const QVariant &row : c.rows())
+            if (row.toMap().value("id").toString() == track)
+                return row.toMap().value("props").toList();
+        return QVariantList();
+    };
+    c.select(v1, false);
+    input.key(Qt::Key_S);
+    spin(100);
+    check(propsOf().size() == 1, "S reveals the Scale row");
+    input.key(Qt::Key_S);
+    spin(100);
+    check(propsOf().isEmpty(), "S again folds it");
+    input.key(Qt::Key_P);
+    spin(100);
+    check(propsOf().size() == 2, "P reveals both Position rows");
+    c.playhead();
+    c.setProperty("playhead", 0.5);
+    c.togglePropKey(v1, QStringLiteral("x"));
+    check(c.propAt(track, QStringLiteral("x")).value("onKey").toBool(), "the row diamond adds a key at the playhead");
+    c.movePropKey(v1, QStringLiteral("x"), 0.5, 1.0);
+    check(propsOf().value(0).toMap().value("keys").toList().value(0).toMap().value("local").toDouble() > 0.9, "a key can be retimed");
+    c.undo();
+    c.undo();
+    input.key(Qt::Key_U);
+    spin(100);
+    check(propsOf().isEmpty(), "U shows nothing on a clip without keys");
+    c.toggleTrackReveal(track);
+    spin(100);
+    check(propsOf().size() == 5 && find(window->contentItem(), QStringLiteral("propValue_scale")) != nullptr, "the chevron shows every property");
+    c.toggleTrackReveal(track);
+    spin(100);
+
     // Filmstrips.
     check(waitFor([&] { return find(window->contentItem(), QStringLiteral("filmFrame")) != nullptr; }, 3000),
           "video clips show a filmstrip");

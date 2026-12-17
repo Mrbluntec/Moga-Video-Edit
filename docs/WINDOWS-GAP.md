@@ -33,19 +33,19 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 7. ~~Audio metering y scrub~~ **HECHO (batch F)**: medidores por pista y de salida, Audio Scrubbing (Shift+S), track level en cabecera.
 8. ~~**Editor de Shape y de Particulas en el Inspector**~~ **HECHO (batch C)**.
 9. ~~**Sticky Edges** y **Filmstrips**~~ **HECHO (batch B)**: Shift+R / chip Sticky (trim), chip Strip.
-10. **Export**: codec menu, Shape/reframe, Background, MP3 y EXR **HECHO (batch I)**; **sigue MISSING**: HDR HLG, HEVC con alfa, FCPXML. M-L, L-M.
+10. **Export**: codec menu, Shape/reframe, Background, MP3, EXR y FCPXML **HECHO**; **sigue MISSING**: HDR HLG y HEVC con alfa. M-L.
 11. **Tracking UI**: seccion Track (batch C) y target en el visor (batch D) **HECHO**; **sigue MISSING**: progreso/cancelar. S, L.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
 14. **3D restante**: modelos .obj/.glb/.usdz renderizados, extrusion, primitivas, DoF, sombras, falloff UI, orbita/vistas Top-Front-Left del visor. L, H en 3D.
-15. **Color**: ruedas Shadows/Midtones/Highlights **HECHO (batch C)**; **sigue MISSING**: histograma de Levels, AI Color Match, copy/paste/reset por seccion. M, M.
+15. **Color**: ruedas Shadows/Midtones/Highlights y AI Color Match (MCP) **HECHO**; **sigue MISSING**: histograma de Levels, copy/paste/reset por seccion. M.
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
 17. **Carpetas de medios enlazadas** (link/sync/relink de carpeta), analisis de medios, notas por medio, busqueda por transcripcion. M-L, M.
 18. **Zoom move y axis move** (graficas ZoomGraph/AxisGraph; el render y MCP existen). M, M.
 19. ~~Atajos configurables~~ **HECHO (batch L)**.
 20. ~~Ajuste "Show time as"~~ **HECHO (batch A)**: Settings, visor, regla, Inspector, Info, Export.
 21. **Reveal de propiedades en el timeline** (U/P/S/R/T, filas de propiedades bajo cada pista). M, M.
-22. **Motion Tools** (`motion_sequence/keys/anchor`) y **ancla 2D**. M, M.
+22. **Motion Tools** (`motion_sequence/keys/anchor`) y **ancla 2D**: **HECHO** (2026-12-16).
 23. **Marcadores con panel**: **HECHO (batch A)** (renombrar, color, mover, lista, saltar, borrar); sin comentario, Mac tampoco lo tiene en el panel.
 24. **Actualizacion automatica** (Mac Updates/Sparkle; Windows solo instalador). M, M.
 25. **Upscaler, SourceColor (HDR/Log a Rec.709), FrameCache, ScrubStrips** (motor): sin equivalente. L, M.
@@ -90,7 +90,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Speed ramp con grafico de 4 puntos | HAS | `InspectorPanel.qml:633-796` | - | - |
 | Inspector | Voice Isolation (Amount, voz/polish) | MISSING (batch F: omitido; lo enlazado de FFmpeg no incluye avfilter ni hay modelo de separacion) | `media/renderer.cpp` (add "Voice isolation") | L | M |
 | Inspector | Transform: Scale, Position X/Y, Rotation, Opacity, Blend mode (17) | HAS | `InspectorPanel.qml:798-841`, `media/blend.h` | - | - |
-| Inspector | Transform: Anchor 2D | MISSING (`motion_anchor` unsupported) | `mcp/mcptools.cpp:34` | M | M |
+| Inspector | Transform: Anchor 2D | HAS (2026-12-16): Inspector, `set_transform`, `motion_anchor` | `InspectorPanel.qml`, `EditSession::moveAnchor` | - | - |
 | Inspector | Transform: botones Frame / Safe 80% / alinear (6 iconos) | PARTIAL: Align/Distribute existen en menu Clip, no en Inspector | `app/qml/Main.qml` Clip > Align | S | L |
 | Inspector | Transform: Zoom move (graph In/Out/InOut) y X/Y axis move (graphs) | PARTIAL: render + MCP (`zoom`, `zoom_from`...), sin graficas ni controles | `media/timeline.cpp:127,256`, `mcp/mcpedit.cpp:914` | M | M |
 | Inspector | 3D Layer (Position Z, Rot X/Y, Anchor Z), enable | HAS | `InspectorPanel.qml:842-893` | - | - |
@@ -107,7 +107,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Stylize: Vignette, Grain, Aberration, Pixelate, Glitch, Mirror | HAS | `InspectorPanel.qml:1410-1430` | - | - |
 | Inspector | Color: Exposure, Contrast, Saturate, Temp, Tint (animables) | HAS | `InspectorPanel.qml:1431-1468` | - | - |
 | Inspector | Color: 3 ruedas Shadows/Midtones/Highlights (rueda grafica + nivel) | HAS (batch C: arrastrar, doble clic neutral, un paso de deshacer; el nivel es un valor arrastrable) | `InspectorPanel.qml` (`ColorWheel`) | - | - |
-| Inspector | Color: AI Color Match (a otro clip o imagen) | MISSING (MCP `color_match` unsupported) | `mcp/mcptools.cpp:31` | M | M |
+| Inspector | Color: AI Color Match (a otro clip o imagen) | HAS (2026-12-16): MCP `color_match`, como en Mac | `media/colormatch.cpp` | - | - |
 | Inspector | Color: Look (15) + Load .cube + Intensity | HAS | `InspectorPanel.qml:1435-1448`, `media/looks.cpp` | - | - |
 | Inspector | Hue/Saturation (7 rangos) | HAS | `InspectorPanel.qml:1489-1512` | - | - |
 | Inspector | Levels (black/mid/white) + histograma | PARTIAL: sliders sin histograma | `InspectorPanel.qml:1513-1530` | S | L |
@@ -168,7 +168,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Color | Grade basico, Hue/Sat, Levels, Chroma | HAS | `core/adjustments.h`, `media/fxcolor.cpp`, `levels.*` | - | - |
 | Color | Ruedas de color graficas | HAS (batch C) | `InspectorPanel.qml` | - | - |
 | Color | Copy/Paste Grade | HAS | `Main.qml:735-736` | - | - |
-| Color | AI Color Match | MISSING | `mcptools.cpp:31` | M | M |
+| Color | AI Color Match | HAS (2026-12-16) | `media/colormatch.cpp` | - | - |
 | Color | SourceColor: HDR/Log a Rec.709 (cubos de color por tipo de archivo) | MISSING | sin hits | L | M |
 | Color | Exposicion `2^EV` vs `2^(EV/2.2)` (paridad numerica) | PARTIAL: formula distinta, sin comparar | `docs/WINDOWS-PARITY.md` | S | M |
 | Color | Scopes (waveform/vector) | MISSING en ambas (no hay en Mac tampoco; solo histograma de Levels) | - | - | L |
@@ -182,7 +182,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Keyframes | Flechas anterior/siguiente keyframe | HAS | `stepKey` | - | - |
 | Keyframes | 9 curvas (Linear, Ease, Hold, Back, Elastic, Bounce, Bezier) | HAS | `InspectorPanel.qml:17-18` | - | - |
 | Keyframes | Arrastrar keyframes en el timeline | HAS | `TimelinePanel.qml:850` (`moveClipKeys`) | - | - |
-| Keyframes | Reveal Keyframed / Position / Scale / Rotation / Opacity (U P S R T) con filas en el timeline | MISSING | `TimelinePanel.qml` sin filas de propiedades; MCP `reveal_properties` unsupported | M | M |
+| Keyframes | Reveal Keyframed / Position / Scale / Rotation / Opacity (U P S R T) con filas en el timeline | HAS (2026-12-16); **falta** menu de curvas por clave en la fila | `TimelinePanel.qml`, `ProjectController::propRows` | - | - |
 | Keyframes | Prev/Next Keyframe en la cabecera de capa del timeline | MISSING | `TimelinePanel.qml` | S | L |
 | Keyframes | Graficas de velocidad/valor | MISSING en ambas (Mac solo ZoomGraph/AxisGraph/SpeedRamp) | - | - | L |
 
@@ -197,7 +197,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Timeline | Copiar / Cortar / Pegar clips (Ctrl+C/X/V) | HAS (batch A: pega en el playhead, offsets relativos, misma pista, un paso de deshacer, pistas bloqueadas respetadas) | `Main.qml:974-975` solo Shift+C/V; Edit menu sin Cut/Copy/Paste; sin invokable | M | H |
 | Timeline | Duplicate (Ctrl+Shift+D) | HAS | `duplicateSelection` | - | - |
 | Timeline | Delete / Ripple Delete / Ripple Trim Start-End / Close All Gaps | HAS | `Main.qml:741-745` | - | - |
-| Timeline | Borrar un hueco concreto (Delete Gap) | MISSING (solo Close All Gaps) | `projectcontroller.h` | S | L |
+| Timeline | Borrar un hueco concreto (Delete Gap) | HAS (menu del carril, 2026-12-16) | `TimelinePanel.qml` laneMenu | - | - |
 | Timeline | Sticky Edges (el vecino sigue al retime) | PARTIAL (batch B: en el trim, `EditSession::trimSticky`; Mac tambien lo aplica a otras operaciones como pegar/insertar, Windows no) | `tst_gestures.cpp`, selftest | S | L |
 | Timeline | Filmstrips (miniaturas en el clip) | HAS (batch B: solo mosaicos visibles, `image://skim`; chip Strip) | `TimelinePanel.qml` | - | - |
 | Timeline | Waveform en clips de audio | HAS | `TimelinePanel.qml:739`, `WaveformProvider` | - | - |
@@ -218,7 +218,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Timeline | Soltar efecto arrastrado desde el panel | HAS (batch E: resalta el clip que lo acepta) | ver Effects | - | - |
 | Timeline | Soltar medios con vista previa de borde (drop outline) | PARTIAL: DropArea `moga/asset` | `TimelinePanel.qml:963` | S | L |
 | Timeline | Previsualizar el fotograma al arrastrar un borde | no verificado | - | S | L |
-| Timeline | Undo/Redo con nombre ("Undo Split") | PARTIAL: Undo/Redo sin nombre | `Main.qml:646-647` | S | L |
+| Timeline | Undo/Redo con nombre ("Undo Split") | HAS (2026-12-16) | `Main.qml` menu Edit | - | - |
 
 ### 8. Viewer tools
 
@@ -275,7 +275,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Export | WebM VP9 (+ alfa) | HAS | `ExportSheet.qml:34-35` | - | - |
 | Export | GIF / APNG / PNG sequence (+ alfa) | HAS | `ExportSheet.qml:36-39` | - | - |
 | Export | OpenEXR sequence (+ alfa) | HAS (batch I: valores sRGB en coma flotante, como el paso por FFmpeg del Mac) | `media/exporter.cpp` | - | - |
-| Export | FCPXML (Final Cut/Resolve) | MISSING (toggle de Settings + exportador) | `mcp/mcpread.cpp` solo mencion | M | M |
+| Export | FCPXML (Final Cut/Resolve) | HAS (2026-12-16): File > Export FCPXML y MCP `export`; sin probar en Final Cut/Resolve | `core/fcpxml.cpp` | - | - |
 | Export | Resolucion 4K/1440/1080/720, rango In-Out, calidad High/Web, audio on/off, loudness | HAS | `ExportSheet.qml:49-60` | - | - |
 | Export | Shape: Sequence / Vertical 9:16 / Square / Portrait 4:5 (recorte + reframe) | HAS (batch I: arrastrar la ventana en la vista previa; MCP `shape`, `reframe_x/y`; recorta la imagen ya compuesta, titulos y captions incluidos) | `ExportSheet.qml`, `exporter.cpp` | - | - |
 | Export | Background: Transparent/Opaque como fila propia | HAS (batch I, en los codecs con alfa) | `ExportSheet.qml` | - | - |
@@ -359,7 +359,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Magic | Borrador MCP (`MCPDraft`), un solo undo por run | MISSING | sin hits | L | M |
 | Magic | Menciones @playhead, @selected, @in-out, @clip, @marker, @folder | MISSING | sin hits | M | M |
 | Magic | Magic Show (cursores), Thinking, Presence, History | MISSING | sin hits | M | L |
-| Magic | `auto_edit`, `color_match` | MISSING (calculo local, no IA: se podria portar) | `mcptools.cpp` unsupported() | L | M |
+| Magic | `auto_edit`, `color_match` | PARTIAL (2026-12-16): HAS por MCP; `auto_edit` siempre rehace el montaje (sin `LocalImprover`, sin caras) | `media/autoplan.cpp`, `media/colormatch.cpp` | M | M |
 
 ### 17. Settings
 
@@ -370,7 +370,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Settings | Show time as (timecode / 0:05.50) | HAS (batch A, `timeformat.cpp`, pref `timeStyle`) | `SettingsDialog.qml` | S | M |
 | Settings | Auto-save toggle | PARTIAL: intervalo fijo 15 s, texto distinto | `SettingsDialog.qml:176` | S | L |
 | Settings | Speech language | HAS | `SettingsDialog.qml` | - | - |
-| Settings | FCPXML toggle | MISSING | - | S | L |
+| Settings | FCPXML toggle | No aplica: en Windows el menú está siempre visible | `Main.qml` | - | - |
 | Settings | Atajos configurables (rebind, conflictos, restaurar) | HAS (batch L: Settings > Change... o Help > Keyboard Shortcuts; un atajo en uso pasa a la nueva accion) | `ShortcutsDialog.qml`, `app/shortcuts.h` | - | - |
 | Settings | Pestana Magic (Enable Magic, Show at work, AI apps con Connect) | MISSING | sin hits | M | M |
 | Settings | Pestana Updates (check automatico) | MISSING | sin hits | M | M |
@@ -382,7 +382,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 |---|---|---|---|---|---|
 | Menus | File: New, Open, Open Recent (+Clear), Save, Save As, Package, Import, Export, Export Lottie, Close | HAS | `Main.qml:500-530` | - | - |
 | Menus | Project Home (Ctrl+Shift+H) | HAS | `Main.qml` Window > Home | - | - |
-| Menus | Edit: Undo (con nombre), Redo | PARTIAL: sin nombre | `Main.qml:646` | S | L |
+| Menus | Edit: Undo (con nombre), Redo | HAS (2026-12-16) | `Main.qml` menu Edit | - | - |
 | Menus | Edit: Cut / Copy / Paste (clips), Duplicate, Delete | HAS (batch A) | ver Timeline | M | H |
 | Menus | Clip (todo el menu: split ... Add Track) | HAS | `Main.qml:650-780` | - | - |
 | Menus | Mark (In, Out, Clear, Marker) | HAS | `Main.qml:779-781` | - | - |
@@ -401,7 +401,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Shortcuts | Transport (Space, frame, edit, loop L, F), tools V/A/C, M, I/O, Shift+X | HAS | `Main.qml:990-1010` | - | - |
 | Shortcuts | Clip: split, dissolve, detach, duplicate, freeze, reverse, copy/paste props/grade, ripple, reveal | HAS | `Main.qml` | - | - |
 | Shortcuts | Sticky (Shift+R), Audio Scrubbing (Shift+S), Package (Ctrl+Shift+P) | PARTIAL: Shift+R (batch B), Shift+S (batch F) | ver Settings/Timeline | S | L |
-| Shortcuts | U/P/S/R/T reveal de propiedades | MISSING | `docs/WINDOWS-UI-PARITY.md` | M | M |
+| Shortcuts | U/P/S/R/T reveal de propiedades | HAS (2026-12-16) | `shortcuts.h` | - | - |
 | Shortcuts | G (Pen), `'` (Safe margins), Ctrl+Shift+[ ] | HAS | `Main.qml` | - | - |
 | Shortcuts | Atajos reconfigurables + `list_shortcuts/set_shortcut` | HAS (batch L; sin las acciones reveal U/P/S/R/T, que no existen) | `tst_mcp`, selftest | - | - |
 | Shortcuts | Copy/Cut/Paste (Ctrl+C/X/V) de clips | HAS (batch A) | `Main.qml:974` | M | H |
@@ -412,8 +412,8 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 |---|---|---|---|---|---|
 | MCP | Servidor MCP local (127.0.0.1:47920), tools/list, undo/redo, get_ui/set_ui, history | HAS | `mcp/mcpserver.cpp`, `tools.json` | - | - |
 | MCP | 104 tools listadas: 95 reales, 9 "not supported on Windows yet" (batch L) | PARTIAL | `mcp/mcptools.cpp` | - | - |
-| MCP | Unsupported (9): auto_edit, magic, add_primitive, clear_recents, reveal_properties, color_match, motion_sequence, motion_keys, motion_anchor | MISSING | idem | M-L | M |
-| MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, HDR, FCPXML | PARTIAL | `mcpedit.cpp` | - | - |
+| MCP | Unsupported (3): magic, add_primitive, clear_recents | MISSING | `mcptools.cpp` | M-L | M |
+| MCP | Partial: 3D props en `set_keyframes`, folders, `particles.remove`, marker edit, empty composition, HDR | PARTIAL | `mcpedit.cpp` | - | - |
 | MCP | Catalogos (`list_effects/transitions/looks/blend_modes/stylize/shapes/text_presets/particles/export_formats`) | HAS | `mcpread.cpp`, `tools.json` | - | - |
 | MCP | AgentConnect (instalar el MCP en Claude/ChatGPT/Claude Code/Antigravity desde Settings) | MISSING | sin hits | M | M |
 

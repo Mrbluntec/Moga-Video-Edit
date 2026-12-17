@@ -1271,6 +1271,14 @@ QImage FrameRenderer::render(const Project &project, const QString &compId, doub
     return framed;
 }
 
+void applyColor(QImage &image, const QJsonObject &grade)
+{
+    Clip clip;
+    clip.raw.insert(QStringLiteral("grade"), grade);
+    looks::apply(image, grade);
+    Grade::of(clip, 0).apply(image);
+}
+
 QStringList unsupportedFeatures(const Project &project)
 {
     QStringList out;

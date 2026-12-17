@@ -1,3 +1,6 @@
+#include "colormatch.h"
+#include "thumbnail.h"
+#include "motiontools.h"
 #include "exporter.h"
 #include "mcpinternal.h"
 
@@ -9,6 +12,8 @@
 #include "particles.h"
 #include "levels.h"
 
+#include <QImageReader>
+#include <QStandardPaths>
 #include <QDirIterator>
 #include <QJsonDocument>
 #include <QFileInfo>
@@ -894,12 +899,17 @@ void registerEdit(Registry &r, Context &ctx)
                     notApplied.append(QStringLiteral("%1: not changed (animated: use set_keyframes)").arg(QLatin1String(key)));
         };
         if (a.value("reset").toBool()) {
-            for (const auto &[p, v] : {std::pair{ClipProperty::Scale, 1.0}, {ClipProperty::X, 0.0}, {ClipProperty::Y, 0.0}, {ClipProperty::Rotation, 0.0}})
+            for (const auto &[p, v] : {std::pair{ClipProperty::Scale, 1.0}, {ClipProperty::X, 0.0}, {ClipProperty::Y, 0.0}, {ClipProperty::Rotation, 0.0},
+                                      {ClipProperty::AnchorX, 0.0}, {ClipProperty::AnchorY, 0.0}})
                 m.setClipProperty(id, p, v);
         }
         put("scale", ClipProperty::Scale, 0.05, 10);
         put("x", ClipProperty::X, -10, 10);
         put("y", ClipProperty::Y, -10, 10);
+        for (const auto &[key, p] : {std::pair{"anchor_x", ClipProperty::AnchorX}, {"anchor_y", ClipProperty::AnchorY}})
+            if (const auto v = optNumber(a, key, -2, 2))
+                if (!m.setClipProperty(id, p, *v) && m.clipProperty(id, p).toDouble() != *v)
+                    notApplied.append(QStringLiteral("%1: not changed (this clip has no picture, or its track is locked)").arg(QLatin1String(key)));
         // 3D (Layer3D): the layer's depth, orientation and the light it takes. Setting any turns the 3D switch on.
         if (const auto on = optBool(a, "is_3d"))
             m.set3D(id, *on);
@@ -912,7 +922,7 @@ void registerEdit(Registry &r, Context &ctx)
         for (const auto &[key, field] : {std::pair{"accepts_lights", "acceptsLights"}, {"casts_shadows", "castsShadows"}})
             if (const auto v = optBool(a, key))
                 m.setLayer3D(id, QLatin1String(field), *v);
-        static const QStringList other{"anchor_x", "anchor_y", "focus_x", "focus_y", "zoom", "zoom_from", "zoom_seconds", "zoom_start",
+        static const QStringList other{"focus_x", "focus_y", "zoom", "zoom_from", "zoom_seconds", "zoom_start",
                                        "zoom_smooth", "x_move", "x_from", "from_focus_x", "x_seconds", "x_start", "x_smooth", "y_move",
                                        "y_from", "from_focus_y", "y_seconds", "y_start", "y_smooth", "motion_blur",
                                        "extrusion_depth", "mat_ambient",
@@ -922,6 +932,54 @@ void registerEdit(Registry &r, Context &ctx)
                 notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(k));
         refresh(*x);
         return clipsResult(*x, {id}, notApplied);
+    });
+
+    r.sync.insert("motion_anchor", [x](const QJsonObject &a) -> QJsonValue {
+        const QStringList ids = requireClips(*x, stringList(a, "clip_ids"));
+        const auto ax = optNumber(a, "x", -1.0e6, 1.0e6), ay = optNumber(a, "y", -1.0e6, 1.0e6);
+        if (!ax || !ay)
+            throw ToolError{QStringLiteral("x and y are needed (-1...1).")};
+        EditSession &m = mut(*x);
+        for (const QString &id : ids)
+            if (const QString why = m.anchorBlocker(id); !why.isEmpty())
+                throw ToolError{QStringLiteral("%1 %2.").arg(id, why)};
+        m.moveAnchor(ids, *ax, *ay);
+        refresh(*x);
+        QJsonArray clips;
+        for (const QString &id : ids) {
+            const auto read = [&](ClipProperty p) { return std::round(m.clipProperty(id, p).toDouble() * 1000) / 1000; };
+            clips.append(QJsonObject{{"clip_id", id},
+                                     {"anchor_x", read(ClipProperty::AnchorX) * 2},
+                                     {"anchor_y", read(ClipProperty::AnchorY) * 2},
+                                     {"x", read(ClipProperty::X)},
+                                     {"y", read(ClipProperty::Y)}});
+        }
+        return QJsonObject{{"clips", clips}};
+    });
+
+    r.sync.insert("reveal_properties", [x](const QJsonObject &a) -> QJsonValue {
+        const QString mode = requiredString(a, "mode");
+        static const QStringList modes{"all", "keyframed", "position", "scale", "rotation", "opacity", "none"};
+        if (!modes.contains(mode))
+            throw ToolError{QStringLiteral("mode must be one of: %1.").arg(modes.join(", "))};
+        QStringList ids = stringList(a, "clip_ids");
+        const Composition comp = x->view();
+        QStringList tracks;
+        if (ids.isEmpty())
+            ids = x->c.selection();
+        else
+            ids = requireClips(*x, ids);
+        for (const QString &id : std::as_const(ids))
+            if (const Clip *c = findClip(comp, id))
+                tracks << c->trackId;
+        if (ids.isEmpty())
+            for (const Track &t : comp.videoTracks)
+                tracks << t.id;
+        refresh(*x);
+        QJsonArray shown;
+        for (const QString &id : x->c.setReveal(mode == QLatin1String("none") ? QString() : mode, tracks))
+            shown.append(id);
+        return QJsonObject{{"tracks_showing_rows", shown}};
     });
 
     // --- 3D: cameras, lights, nulls (Camera3DData, Light3DData) ----------------------------------------
@@ -1036,6 +1094,167 @@ void registerEdit(Registry &r, Context &ctx)
         refresh(*x);
         return ok({{"light", m.lightData(id)}, {"notApplied", notApplied}});
     });
+    r.sync.insert("motion_sequence", [x](const QJsonObject &a) -> QJsonValue {
+        const QStringList ids = requireClips(*x, stringList(a, "clip_ids"), "clip_ids");
+        const QString action = requiredString(a, "action");
+        if (!motion::sequenceActions().contains(action))
+            throw ToolError{QStringLiteral("action is one of: %1.").arg(motion::sequenceActions().join(", "))};
+        if (ids.size() < 2)
+            throw ToolError{QStringLiteral("Give at least two clips.")};
+        const int offset = int(std::lround(number(a, "offset", 5, -1.0e5, 1.0e5)));
+        const int step = int(std::lround(number(a, "step", 1, 1, 5000)));
+        EditSession &m = mut(*x);
+        bool fits = true;
+        m.change(QStringLiteral("Sequence Layers"), [&](Project &p) {
+            fits = motion::sequence(p, ids, action, offset, step);
+            return fits;
+        });
+        if (!fits)
+            throw ToolError{QStringLiteral("Spreading them would put a clip on top of another one of its track.")};
+        refresh(*x);
+        return clipsResult(*x, ids);
+    });
+    r.sync.insert("motion_keys", [x](const QJsonObject &a) -> QJsonValue {
+        const QStringList ids = requireClips(*x, stringList(a, "clip_ids"), "clip_ids");
+        const QString action = requiredString(a, "action");
+        if (!motion::keyActions().contains(action))
+            throw ToolError{QStringLiteral("action is one of: %1.").arg(motion::keyActions().join(", "))};
+        const auto in = optNumber(a, "in", 1, 100), out = optNumber(a, "out", 1, 100);
+        const auto at = optNumber(a, "at", 0, 1.0e6);
+        EditSession &m = mut(*x);
+        int touched = 0;
+        m.change(QStringLiteral("Keyframes"), [&](Project &p) {
+            touched = motion::keys(p, ids, action, in, out, at);
+            return touched > 0;
+        });
+        if (!touched)
+            throw ToolError{QStringLiteral("None of those clips has keyframes to change.")};
+        refresh(*x);
+        return QJsonObject{{"properties_changed", touched}};
+    });
+
+    r.sync.insert("color_match", [x](const QJsonObject &a) -> QJsonValue {
+        const QStringList ids = requireClips(*x, stringList(a, "clip_ids"), "clip_ids");
+        if (ids.isEmpty())
+            throw ToolError{QStringLiteral("clip_ids is needed.")};
+        EditSession &m = mut(*x);
+        const Project &p = m.project();
+        const auto clipOf = [&p](const QString &id) -> const Clip * {
+            for (const Clip &c : p.clips)
+                if (c.id == id)
+                    return &c;
+            return nullptr;
+        };
+        const auto pictured = [](const Clip &c) { return c.kind == "video" || c.kind == "image"; };
+        const auto at = optNumber(a, "reference_time", 0, 1.0e6);
+        const auto frameOf = [](const MediaAsset &asset, double seconds) {
+            if (asset.isOffline())
+                return QImage();
+            if (asset.kind == "image") {
+                QImageReader reader(asset.resolvedPath);
+                reader.setAutoTransform(true);
+                return reader.read();
+            }
+            if (asset.kind != "video")
+                return QImage();
+            return mediaFrameAt(asset.resolvedPath, std::clamp(seconds, 0.0, std::max(0.0, asset.duration - 0.05)),
+                                QSize(256, 256));
+        };
+        // The frame a clip shows at a timeline time (its middle by default).
+        const auto clipSamples = [&](const Clip &c, std::optional<double> time) {
+            const MediaAsset *asset = c.assetId ? p.asset(*c.assetId) : nullptr;
+            if (!asset)
+                return colormatch::Samples();
+            const double t = std::clamp(time.value_or(c.start + c.duration / 2), c.start, c.end());
+            const double file = c.raw.value("freeze").toBool() ? c.sourceStart : c.sourceStart + (t - c.start) * c.speed;
+            return colormatch::samples(frameOf(*asset, file));
+        };
+
+        colormatch::Samples reference;
+        QString referenceClip;
+        if (const auto id = optString(a, "reference_clip_id")) {
+            const Clip *c = clipOf(*id);
+            if (!c)
+                throw ToolError{QStringLiteral("No clip with id %1.").arg(*id)};
+            if (!pictured(*c))
+                throw ToolError{QStringLiteral("%1 has no picture to match.").arg(p.clipName(*c))};
+            referenceClip = *id;
+            reference = colormatch::graded(clipSamples(*c, at), c->raw.value("grade").toObject());
+        } else if (const auto id = optString(a, "reference_asset_id")) {
+            const MediaAsset *asset = p.asset(*id);
+            if (!asset)
+                throw ToolError{QStringLiteral("No library item with id %1.").arg(*id)};
+            reference = colormatch::samples(frameOf(*asset, at.value_or(asset->duration / 2)));
+        } else if (const auto path = optString(a, "reference_path")) {
+            if (!QFileInfo(*path).isFile())
+                throw ToolError{QStringLiteral("No file at %1.").arg(*path)};
+            QImageReader reader(*path);
+            reader.setAutoTransform(true);
+            reference = colormatch::samples(reader.read());
+        } else {
+            throw ToolError{QStringLiteral("Give reference_clip_id, reference_asset_id or reference_path.")};
+        }
+        if (reference.isEmpty())
+            throw ToolError{QStringLiteral("Couldn't read a frame of the reference.")};
+
+        const double strength = number(a, "strength", 1, 0, 1);
+        const bool sliders = a.value("sliders").toBool();
+        const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/ColorMatch";
+        const auto locked = [&p](const QString &trackId) {
+            for (const Track &t : p.videoTracks)
+                if (t.id == trackId)
+                    return t.locked;
+            return false;
+        };
+        QHash<QString, QJsonObject> grades;
+        QJsonArray matched;
+        const auto round3 = [](double v) { return std::round(v * 1000) / 1000; };
+        for (const QString &id : ids) {
+            const Clip *c = clipOf(id);
+            if (!c || !pictured(*c) || id == referenceClip || locked(c->trackId))
+                continue;
+            const colormatch::Samples source = clipSamples(*c, std::nullopt);
+            if (source.isEmpty())
+                continue;
+            const QJsonObject base = c->raw.value("grade").toObject();
+            const colormatch::Result result =
+                sliders ? colormatch::solve(source, reference, base, strength)
+                        : colormatch::solveFull(source, reference, base, strength, folder);
+            if (!result.error.isEmpty())
+                throw ToolError{result.error};
+            grades.insert(id, result.grade);
+            QJsonObject row{{"clip_id", id},
+                            {"look", result.grade.value("look").toString(QStringLiteral("none"))},
+                            {"difference_before", round3(result.before)},
+                            {"difference_after", round3(result.after)}};
+            for (const char *key : {"exposure", "contrast", "saturation", "temperature", "tint"})
+                row.insert(QLatin1String(key), round3(result.grade.value(QLatin1String(key)).toDouble()));
+            for (const char *key : {"shadows", "midtones", "highlights"}) {
+                const QJsonObject w = result.grade.value(QLatin1String(key)).toObject();
+                row.insert(QLatin1String(key), QJsonArray{w.value("x").toDouble(), w.value("y").toDouble()});
+            }
+            matched.append(row);
+        }
+        if (grades.isEmpty())
+            throw ToolError{QStringLiteral("No video or photo clip to match (titles, solids and sound have no color, "
+                                           "and locked tracks can't change).")};
+        m.change(QStringLiteral("Color Match"), [&grades](Project &project) {
+            bool changed = false;
+            for (Clip &c : project.clips) {
+                if (!grades.contains(c.id) || c.raw.value("grade").toObject() == grades.value(c.id))
+                    continue;
+                if (grades.value(c.id).isEmpty())
+                    c.raw.remove("grade");
+                else
+                    c.raw.insert("grade", grades.value(c.id));
+                changed = true;
+            }
+            return changed;
+        });
+        refresh(*x);
+        return QJsonObject{{"matched", matched}};
+    });
+
     r.sync.insert("motion_depth", [x](const QJsonObject &a) -> QJsonValue {
         const QStringList ids = requireClips(*x, stringList(a, "clip_ids"), "clip_ids");
         const QString action = requiredString(a, "action");
@@ -1614,6 +1833,13 @@ void registerEdit(Registry &r, Context &ctx)
             format = QStringLiteral("mp4");
         else if (format == QLatin1String("audio"))
             format = QStringLiteral("wav");
+        if (format == QLatin1String("fcpxml")) {
+            const QString path = x->c.exportFcpxmlTo(x->c.defaultExportFolder().toLocalFile(), optString(a, "name").value_or(QString()));
+            if (path.isEmpty())
+                throw ToolError{x->c.status()};
+            reply(QJsonObject{{"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", QString::fromUtf8(QJsonDocument(ok({{"path", path}, {"format", "fcpxml"}})).toJson(QJsonDocument::Compact))}}}}});
+            return;
+        }
         if (!exportFormats().contains(format))
             throw ToolError{QStringLiteral("not supported on Windows yet: the %1 format (see list_export_formats)").arg(format)};
         const bool alpha = a.value("alpha").toBool();

@@ -1357,6 +1357,17 @@ PanelFrame {
                         label: "Rotation"; key: "rotation"; animatable: true; value: panel.clip.rotation ?? 0
                         step: 0.5; from: -720; to: 720; decimals: 1; suffix: "°"
                     }
+                    // The pivot of Scale and Rotation, shown in frame pixels and stored as a fraction.
+                    Property {
+                        visible: panel.clip.canAnchor === true
+                        label: "Anchor X"; key: "anchorX"; value: panel.clip.anchorX ?? 0
+                        factor: panel.clip.frameW ?? 1920; step: 1 / factor; from: -1; to: 1; decimals: 0; suffix: " px"
+                    }
+                    Property {
+                        visible: panel.clip.canAnchor === true
+                        label: "Anchor Y"; key: "anchorY"; value: panel.clip.anchorY ?? 0
+                        factor: panel.clip.frameH ?? 1080; step: 1 / factor; from: -1; to: 1; decimals: 0; suffix: " px"
+                    }
                     Property {
                         label: "Opacity"; key: "opacity"; animatable: true; value: panel.clip.opacity ?? 1
                         step: 0.005; from: 0; to: 1; factor: 100; decimals: 0; suffix: " %"

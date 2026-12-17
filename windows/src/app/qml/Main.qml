@@ -291,6 +291,17 @@ ApplicationWindow {
         }
     }
     FileDialog {
+        id: fcpxmlFile
+        objectName: "fcpxmlFile"
+        title: "Export FCPXML"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "fcpxml"
+        currentFolder: window.controller.folderUrl
+        nameFilters: ["Final Cut Pro XML (*.fcpxml)"]
+        onAccepted: window.controller.exportFcpxml(selectedFile)
+    }
+
+    FileDialog {
         id: captionsFile
         objectName: "captionsFile"
         title: "Export Captions"
@@ -635,6 +646,11 @@ ApplicationWindow {
                 onTriggered: window.openExport()
             }
             MogaMenuItem {
+                text: "Export FCPXML…"
+                enabled: window.controller.composition.duration > 0
+                onTriggered: fcpxmlFile.open()
+            }
+            MogaMenuItem {
                 text: "Export Captions…"
                 enabled: window.controller.composition.duration > 0
                 onTriggered: captionsFile.open()
@@ -648,8 +664,8 @@ ApplicationWindow {
         }
         MogaMenu {
             title: "Edit"
-            MogaMenuItem { text: "Undo"; keys: "Ctrl+Z"; enabled: window.controller.canUndo; onTriggered: window.controller.undo() }
-            MogaMenuItem { text: "Redo"; keys: "Ctrl+Shift+Z"; enabled: window.controller.canRedo; onTriggered: window.controller.redo() }
+            MogaMenuItem { text: window.controller.undoName ? "Undo " + window.controller.undoName : "Undo"; keys: "Ctrl+Z"; enabled: window.controller.canUndo; onTriggered: window.controller.undo() }
+            MogaMenuItem { text: window.controller.redoName ? "Redo " + window.controller.redoName : "Redo"; keys: "Ctrl+Shift+Z"; enabled: window.controller.canRedo; onTriggered: window.controller.redo() }
             MogaSeparator {}
             MogaMenuItem { objectName: "editCut"; text: "Cut"; keys: "Ctrl+X"; enabled: clipMenu.picked; onTriggered: window.controller.cutSelection() }
             MogaMenuItem { objectName: "editCopy"; text: "Copy"; keys: "Ctrl+C"; enabled: clipMenu.picked; onTriggered: window.controller.copySelection() }
@@ -1023,8 +1039,11 @@ ApplicationWindow {
                 case Qt.Key_V:
                 case Qt.Key_A: timeline.tool = "select"; break
                 case Qt.Key_N: c.snapping = !c.snapping; break
-                case Qt.Key_R: if (shift) timeline.toggleSticky(); else used = false; break
-                case Qt.Key_S: if (shift) timeline.toggleAudioScrub(); else used = false; break
+                case Qt.Key_R: if (shift) timeline.toggleSticky(); else c.toggleReveal("rotation"); break
+                case Qt.Key_S: if (shift) timeline.toggleAudioScrub(); else c.toggleReveal("scale"); break
+                case Qt.Key_U: c.toggleReveal("keyframed"); break
+                case Qt.Key_P: c.toggleReveal("position"); break
+                case Qt.Key_T: c.toggleReveal("opacity"); break
                 case Qt.Key_I: c.setRangePoint(true); break
                 case Qt.Key_O: c.setRangePoint(false); break
                 case Qt.Key_X: if (shift) c.clearRange(); else used = false; break

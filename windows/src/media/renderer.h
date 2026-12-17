@@ -41,6 +41,9 @@ private:
     std::unique_ptr<Impl> d;
 };
 
+// A clip's static look, sliders and wheels applied to a picture, exactly as the renderer grades a layer.
+void applyColor(QImage &image, const QJsonObject &grade);
+
 // What the project uses that this port does not reproduce, one line each, without repeats.
 QStringList unsupportedFeatures(const Project &project);
 

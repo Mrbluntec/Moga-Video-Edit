@@ -13,6 +13,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <numbers>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -977,6 +978,8 @@ double staticValue(const Clip &c, ClipProperty property)
     case ClipProperty::X: return title ? text.value("x").toDouble(0.5) - 0.5 : transform.value("x").toDouble();
     case ClipProperty::Y: return title ? text.value("y").toDouble(0.5) - 0.5 : transform.value("y").toDouble();
     case ClipProperty::Rotation: return c.raw.value("layer3D").toObject().value("rotZ").toDouble();
+    case ClipProperty::AnchorX: return transform.value("anchorX").toDouble();
+    case ClipProperty::AnchorY: return transform.value("anchorY").toDouble();
     default: return 0;
     }
 }
@@ -994,6 +997,27 @@ void setTransformValue(Clip &c, const char *key, double value)
         c.raw.remove("transform");
     else
         c.raw.insert("transform", t);
+}
+
+// The pivot is absent from the transform when centred, and a transform left neutral goes away.
+bool setAnchorValue(Clip &c, const char *key, double value)
+{
+    QJsonObject t = c.raw.value("transform").toObject();
+    if (t.value(QLatin1String(key)).toDouble() == value)
+        return false;
+    if (value == 0)
+        t.remove(QLatin1String(key));
+    else
+        t.insert(QLatin1String(key), value);
+    for (const auto &[name, fallback] : {std::pair{"scale", 1.0}, std::pair{"x", 0.0}, std::pair{"y", 0.0}})
+        if (!t.contains(QLatin1String(name)))
+            t.insert(QLatin1String(name), fallback);
+    if (t.size() == 3 && t.value("scale").toDouble() == 1 && t.value("x").toDouble() == 0
+        && t.value("y").toDouble() == 0)
+        c.raw.remove("transform");
+    else
+        c.raw.insert("transform", t);
+    return true;
 }
 
 // Scale, position, rotation and opacity, static or animated.
@@ -1310,6 +1334,11 @@ bool EditSession::edit(const QString &name, bool drag, Body body)
     m_document.project = std::move(p);
     m_revision = ++m_counter;
     return true;
+}
+
+Clip EditSession::blankClip(const QString &kind, const QString &trackId, double start, double duration)
+{
+    return makeClip(kind, trackId, start, duration);
 }
 
 bool EditSession::change(const QString &name, const std::function<bool(Project &)> &body)
@@ -3395,6 +3424,61 @@ QString EditSession::addPenLayer(double start, const QJsonObject &path)
     return id;
 }
 
+QString EditSession::anchorBlocker(const QString &clipId) const
+{
+    const Clip *c = findClip(project(), clipId);
+    if (!c || !(c->kind == kVideo || c->kind == QLatin1String("image") || c->kind == QLatin1String("solid")
+                || c->kind == QLatin1String("model3D")))
+        return QStringLiteral("has no picture to pivot");
+    const QJsonObject t = c->raw.value("transform").toObject();
+    for (const char *move : {"zoom", "xMove", "yMove"})
+        if (t.contains(QLatin1String(move)) && !t.value(QLatin1String(move)).isNull())
+            return QStringLiteral("has an animated zoom or X/Y move: remove it first");
+    for (const char *track : {"x", "y", "scale", "rotation"})
+        if (!animKeys(*c, track).isEmpty())
+            return QStringLiteral("has keyframes on position, scale or rotation: the pivot can't be moved without the picture jumping");
+    return {};
+}
+
+bool EditSession::moveAnchor(const QStringList &clipIds, double x, double y)
+{
+    if (!std::isfinite(x) || !std::isfinite(y))
+        return false;
+    x = std::clamp(x, -1.0, 1.0);
+    y = std::clamp(y, -1.0, 1.0);
+    QStringList free;
+    for (const QString &id : clipIds)
+        if (anchorBlocker(id).isEmpty())
+            free << id;
+    return edit(QStringLiteral("Anchor Point"), false, [&](Project &p) {
+        bool changed = false;
+        for (const QString &id : std::as_const(free)) {
+            const qsizetype i = indexOfClip(p, id);
+            if (i < 0 || isLocked(p, p.clips[i].trackId))
+                continue;
+            Clip &c = p.clips[i];
+            const QJsonObject t = c.raw.value("transform").toObject();
+            const QJsonObject layer = c.raw.value("layer3D").toObject();
+            const double w = p.width, h = p.height;
+            const double dx = (x * 0.5 - t.value("anchorX").toDouble()) * w;
+            const double dy = (y * 0.5 - t.value("anchorY").toDouble()) * h;
+            if (dx == 0 && dy == 0)
+                continue;
+            const double turn = (layer.value("is3D").toBool() ? layer.value("rotZ").toDouble() : 0) * std::numbers::pi / 180;
+            const double s = t.value("scale").toDouble(1);
+            // centre = position + a - sR a, so keeping it: position -= (I - sR) d
+            const double px = t.value("x").toDouble() - (dx - s * (std::cos(turn) * dx - std::sin(turn) * dy)) / w;
+            const double py = t.value("y").toDouble() - (dy - s * (std::sin(turn) * dx + std::cos(turn) * dy)) / h;
+            setTransformValue(c, "x", px);
+            setTransformValue(c, "y", py);
+            setAnchorValue(c, "anchorX", x * 0.5);
+            setAnchorValue(c, "anchorY", y * 0.5);
+            changed = true;
+        }
+        return changed;
+    });
+}
+
 bool EditSession::setClipProperty(const QString &clipId, ClipProperty property, const QVariant &value,
                                   std::optional<double> atTime)
 {
@@ -3408,7 +3492,7 @@ bool EditSession::setClipProperty(const QString &clipId, ClipProperty property, 
 
     static const char *const names[] = {"Opacity", "Scale", "Position X", "Position Y", "Rotation",
                                         "Fade In", "Fade Out", "Volume", "Speed",
-                                        "Text", "Color"};
+                                        "Text", "Color", "Anchor X", "Anchor Y"};
     return edit(QString::fromUtf8(names[static_cast<int>(property)]), property == ClipProperty::Speed,
                 [&](Project &p) {
         const qsizetype i = indexOfClip(p, clipId);
@@ -3427,6 +3511,12 @@ bool EditSession::setClipProperty(const QString &clipId, ClipProperty property, 
             return visual && setVisual(c, property, std::clamp(number, -10.0, 10.0), atTime);
         case ClipProperty::Rotation:
             return visual && setVisual(c, property, std::clamp(number, -720.0, 720.0), atTime);
+        case ClipProperty::AnchorX:
+        case ClipProperty::AnchorY:
+            return (c.kind == kVideo || c.kind == QLatin1String("image") || c.kind == QLatin1String("solid")
+                    || c.kind == QLatin1String("model3D"))
+                && setAnchorValue(c, property == ClipProperty::AnchorX ? "anchorX" : "anchorY",
+                                  std::clamp(number, -2.0, 2.0));
         case ClipProperty::FadeIn:
             c.fadeIn = number;
             clampFades(c);
@@ -3482,6 +3572,8 @@ QVariant EditSession::clipProperty(const QString &clipId, ClipProperty property,
     case ClipProperty::FadeOut: return c->fadeOut;
     case ClipProperty::GainDB: return c->gainDB;
     case ClipProperty::Speed: return c->speed;
+    case ClipProperty::AnchorX:
+    case ClipProperty::AnchorY: return staticValue(*c, property);
     case ClipProperty::Text: return c->text();
     case ClipProperty::Color: {
         const QJsonObject o = c->raw.value("color").toObject();
@@ -3565,6 +3657,11 @@ bool EditSession::removeTransition(const QString &clipId)
 
 // ---------------------------------------------------------------------------------------------
 // Tracks and markers
+
+QString EditSession::appendTrack(Project &project, const QString &kind)
+{
+    return addTrackTo(project, kind);
+}
 
 QString EditSession::addTrack(const QString &kind)
 {

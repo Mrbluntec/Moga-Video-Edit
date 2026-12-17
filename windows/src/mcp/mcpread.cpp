@@ -298,7 +298,7 @@ void registerRead(Registry &r, Context &ctx)
         }
         return QJsonObject{{"formats", formats},
                            {"shapes", QJsonArray{"original", "vertical", "square", "portrait"}},
-                           {"unsupported_on_windows", QJsonArray{"fcpxml", "hevc_alpha", "hdr"}}};
+                           {"unsupported_on_windows", QJsonArray{"hevc_alpha", "hdr"}}};
     });
 
     r.sync.insert("list_compositions", [x](const QJsonObject &) -> QJsonValue {

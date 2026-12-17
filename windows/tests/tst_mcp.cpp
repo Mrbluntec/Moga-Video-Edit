@@ -6,6 +6,7 @@
 #include "transcripts.h"
 #include "projectcontroller.h"
 
+#include <QXmlStreamReader>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -447,6 +448,61 @@ private slots:
         QVERIFY(results.at(1).toObject().value("ok").toBool());
         QVERIFY(!results.at(2).toObject().value("ok").toBool()); // 3D is reported, not ignored
 
+        // Anchor point: set_transform writes it raw; motion_anchor keeps the picture where it was.
+        QVERIFY(call("set_transform", {{"clip_id", clip}, {"anchor_x", 0.25}}).value("ok").toBool());
+        const QJsonObject pivot = call("motion_anchor", {{"clip_ids", QJsonArray{clip}}, {"x", -1}, {"y", 0}});
+        const QJsonObject moved = pivot.value("clips").toArray().at(0).toObject();
+        QCOMPARE(moved.value("anchor_x").toDouble(), -1.0);
+        // scale 1.5, pivot moved from 0.25 to -0.5 of the width: x 0.1 - (1 - 1.5) * -0.75 = -0.275
+        QVERIFY(std::abs(moved.value("x").toDouble() + 0.275) < 0.002);
+
+        // FCPXML: the timeline as XML that a parser accepts.
+        const QJsonObject xmlOut = call("export", {{"format", "fcpxml"}, {"name", "moga-mcp-fcp"}});
+        QFile xmlFile(xmlOut.value("path").toString());
+        QVERIFY(xmlFile.open(QIODevice::ReadOnly));
+        QXmlStreamReader reader(&xmlFile);
+        int spines = 0;
+        while (!reader.atEnd())
+            if (reader.readNext() == QXmlStreamReader::StartElement && reader.name() == QLatin1String("spine"))
+                ++spines;
+        QVERIFY2(!reader.hasError(), qPrintable(reader.errorString()));
+        QCOMPARE(spines, 1);
+        xmlFile.close();
+        xmlFile.remove();
+
+        // Motion tools: pingpong repeats two keys to the end of the clip; curves apply to every key.
+        call("set_keyframes", {{"clip_id", clip}, {"keyframes", QJsonArray{
+            QJsonObject{{"property", "scale"}, {"time", now.value("start").toDouble()}, {"value", 1.0}},
+            QJsonObject{{"property", "scale"}, {"time", now.value("start").toDouble() + 0.2}, {"value", 1.2}}}}});
+        QVERIFY(call("motion_keys", {{"clip_ids", QJsonArray{clip}}, {"action", "pingpong"}}).value("properties_changed").toInt() >= 1);
+        QVERIFY(call("motion_keys", {{"clip_ids", QJsonArray{clip}}, {"action", "bounce"}}).value("properties_changed").toInt() >= 1);
+
+        // Colour match: a warm reference pulls the clip towards it, by sliders and by a baked look.
+        QImage warm(160, 90, QImage::Format_RGB32);
+        for (int y = 0; y < warm.height(); ++y)
+            for (int px = 0; px < warm.width(); ++px)
+                warm.setPixel(px, y, qRgb(60 + px, 40 + px / 2, 20 + y / 3));
+        const QString warmPath = QDir::temp().filePath("moga-mcp-warm.png");
+        QVERIFY(warm.save(warmPath));
+        for (const bool sliders : {true, false}) {
+            const QJsonObject match = call("color_match", {{"clip_ids", QJsonArray{clip}}, {"reference_path", warmPath},
+                                                           {"sliders", sliders}})
+                                          .value("matched").toArray().at(0).toObject();
+            QVERIFY(match.value("difference_after").toDouble() < match.value("difference_before").toDouble());
+            const QString look = match.value("look").toString();
+            QCOMPARE(look.endsWith(".cube"), !sliders);
+            QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool());
+            if (!sliders)
+                QVERIFY(QFile::remove(look));
+        }
+        QFile::remove(warmPath);
+
+        // Auto edit: a cut made from the library, replacing the timeline in one undo step.
+        const QJsonObject cut = call("auto_edit", {});
+        QVERIFY2(cut.value("shots").toInt() >= 1, qPrintable(QString::fromUtf8(QJsonDocument(cut).toJson())));
+        QVERIFY(cut.value("duration").toDouble() > 0);
+        QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool());
+
         // title, markers, range, tracks
         const QJsonObject title = call("add_title", {{"text", "Hello MCP"}, {"start", 0}, {"duration", 1}});
         QVERIFY(title.value("ok").toBool());
@@ -637,7 +693,6 @@ private slots:
     {
         QVERIFY(call("new_project", {}).value("ok").toBool());
         QVERIFY(call("add_title", {{"text", "Out"}, {"start", 0}, {"duration", 0.5}}).value("ok").toBool());
-        QVERIFY(errorOf("export", {{"format", "fcpxml"}}).contains("not supported on Windows yet"));
         QVERIFY(errorOf("export", {{"format", "mp4"}, {"alpha", true}}).contains("alpha"));
         QVERIFY(errorOf("export", {{"format", "gif"}, {"loudness", -16}}).contains("loudness"));
         QVERIFY(errorOf("export", {{"format", "mp4"}, {"codec", "vp9"}}).contains("not supported"));

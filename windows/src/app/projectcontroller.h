@@ -39,6 +39,8 @@ class ProjectController : public QObject {
     Q_PROPERTY(bool dirty READ dirty NOTIFY documentChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY documentChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY documentChanged)
+    Q_PROPERTY(QString undoName READ undoName NOTIFY documentChanged)
+    Q_PROPERTY(QString redoName READ redoName NOTIFY documentChanged)
     Q_PROPERTY(QVariantList media READ media NOTIFY mediaChanged)
     Q_PROPERTY(QVariantList compositions READ compositions NOTIFY compositionsChanged)
     Q_PROPERTY(QString currentComposition READ currentComposition NOTIFY compositionChanged)
@@ -127,6 +129,8 @@ public:
     bool dirty() const { return m_session.isDirty() || m_recovered; }
     bool canUndo() const { return m_session.canUndo(); }
     bool canRedo() const { return m_session.canRedo(); }
+    QString undoName() const { return m_session.undoName(); }
+    QString redoName() const { return m_session.redoName(); }
     QVariantList media() const { return m_media; }
     QVariantList compositions() const { return m_compositions; }
     QString currentComposition() const { return m_session.activeCompositionId(); }
@@ -276,6 +280,10 @@ public:
     Q_INVOKABLE void alignSelection(const QString &alignment, bool safeMargin);
     Q_INVOKABLE void distributeSelection(bool horizontal);
     Q_INVOKABLE void closeAllGaps();
+    // Lane menu: the gap under `time` on one track, and every gap of one track.
+    Q_INVOKABLE bool hasGapAt(const QString &trackId, double time) const;
+    Q_INVOKABLE void deleteGap(const QString &trackId, double time);
+    Q_INVOKABLE void closeTrackGaps(const QString &trackId);
     Q_INVOKABLE void notify(const QString &message) { setStatus(message, false); } // a line in the status bar
     Q_INVOKABLE void evenOutLevels();
     Q_INVOKABLE void createComposition(); // Clip > New Composition: empty, sequence-sized, opened
@@ -413,6 +421,22 @@ public:
     Q_INVOKABLE double viewerRotation(double x, double y, bool snap) const;
 
     // Keyframes of the selected clip at the playhead. track: x, y, scale, rotation, opacity.
+    // Property rows under video tracks (After Effects' U P S R T). View state, not part of the project.
+    // Modes: all, keyframed, position, scale, rotation, opacity. Toggle acts on the selected clips' tracks
+    // (keyframed with nothing selected: every video track).
+    // File > Export FCPXML (Final Cut Pro, DaVinci Resolve): the open composition's timeline.
+    Q_INVOKABLE bool exportFcpxml(const QUrl &url);
+    // MCP: into `folder` under `name` (the project's when empty), never over a file. Returns the path, or empty.
+    QString exportFcpxmlTo(const QString &folder, const QString &name);
+    Q_INVOKABLE void toggleReveal(const QString &mode);
+    Q_INVOKABLE void toggleTrackReveal(const QString &trackId); // the header's chevron: all, or folded
+    // An empty mode folds. Returns the tracks left showing rows.
+    QStringList setReveal(const QString &mode, const QStringList &trackIds);
+    // One property of a track's clip under the playhead: {clip, value, onKey, keyed}; empty with no clip there.
+    Q_INVOKABLE QVariantMap propAt(const QString &trackId, const QString &key) const;
+    Q_INVOKABLE void setPropValue(const QString &clipId, const QString &key, double value);
+    Q_INVOKABLE void togglePropKey(const QString &clipId, const QString &key);
+    Q_INVOKABLE void movePropKey(const QString &clipId, const QString &key, double fromLocal, double toLocal);
     Q_INVOKABLE void toggleKey(const QString &track);    Q_INVOKABLE void stepKey(const QString &track, int direction); // previous (-1) or next (1) key
     Q_INVOKABLE void setKeyEase(const QString &track, const QString &ease);
     // Retimes every key of a clip at `fromLocal` seconds after its start; one undo step.
@@ -575,6 +599,8 @@ private:
     QVariantList m_compositions;
     QStringList m_warnings;
     QStringList m_selection; // primary first
+    QHash<QString, QString> m_reveal; // video track id -> reveal mode
+    QVariantList propRows(const moga::Track &track, const QString &mode) const;
     double m_playhead = 0;
     double m_playStart = 0;
     QImage m_frame;

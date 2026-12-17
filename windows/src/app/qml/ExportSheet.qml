@@ -335,7 +335,7 @@ Dialog {
                 wrapMode: Text.WordWrap
                 color: Theme.faint
                 font.pixelSize: 10
-                text: "Not available on Windows: HEVC with alpha, HDR (HLG) and FCPXML."
+                text: "Not available on Windows: HEVC with alpha and HDR (HLG). FCPXML: File > Export FCPXML."
             }
         }
         Rectangle { width: 1; height: parent.height; color: Theme.hairline }

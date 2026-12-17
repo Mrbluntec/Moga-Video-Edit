@@ -16,15 +16,9 @@ namespace {
 const QMap<QString, QString> &unsupported()
 {
     static const QMap<QString, QString> table{
-        {"auto_edit", "the auto edit planner (computed locally on the Mac, without AI) is not ported yet"},
         {"magic", "Magic (its AI agent runs, and their status) is not ported yet"},
         {"add_primitive", "3D primitives are not implemented (parity phase 7)"},
         {"clear_recents", "the recent projects list is owned by the window, not the editor"},
-        {"reveal_properties", "it only changes what the Mac timeline shows"},
-        {"color_match", "the colour match solver (computed locally on the Mac, without AI) is not ported yet"},
-        {"motion_sequence", "Motion Tools are not implemented"},
-        {"motion_keys", "Motion Tools are not implemented"},
-        {"motion_anchor", "the 2D anchor point is not implemented"},
     };
     return table;
 }
@@ -341,6 +335,9 @@ QJsonObject clipJson(Context &ctx, const Composition &comp, const Clip &clip)
             if (v.isValid())
                 o.insert(key, v.toDouble());
         }
+        for (const auto &[key, property] : {std::pair{"anchor_x", ClipProperty::AnchorX}, {"anchor_y", ClipProperty::AnchorY}})
+            if (const double v = s.clipProperty(clip.id, property).toDouble(); v != 0)
+                o.insert(key, v);
         const QString blend = clip.raw.value("blend").toString();
         if (!blend.isEmpty())
             o.insert("blend", blend);

@@ -39,6 +39,8 @@ enum class ClipProperty {
     Speed,    // double 0.05..100
     Text,     // QString (title clips)
     Color,    // QVariantList {r, g, b, a} in 0..1 (solids)
+    AnchorX,  // double -2..2, pivot of Scale and Rotation from the centre as a fraction of the frame width
+    AnchorY,  // double, same for height; positive is down
 };
 
 enum class TrackFlag { Hidden, Muted, Solo, Locked };
@@ -193,6 +195,11 @@ public:
     // Closes the empty stretches of the tracks (all when empty); with `at`, only the gap at that time
     // on the one track named.
     bool closeGaps(const QStringList &trackIds, std::optional<double> at = std::nullopt);
+    // Why a clip's anchor can't be moved without the picture jumping, or empty when it can (Mac MotionTools).
+    QString anchorBlocker(const QString &clipId) const;
+    // Moves the pivot to (x, y) in layer units (-1 left/top edge, 0 centre, 1 right/bottom) and shifts the
+    // position so the picture stays put. Blocked and locked clips are left alone. One undo step.
+    bool moveAnchor(const QStringList &clipIds, double x, double y);
     // Removes the part of the clips under `time` before it (head) or after it, and closes the hole. The
     // tracks of `selected` (and their links) are cut, or every unlocked track when none is under the
     // time. Returns the seconds removed (0: nothing).
@@ -318,6 +325,9 @@ public:
     bool renameMarker(const QString &markerId, const QString &name);
     // One undoable change to the project made by a layer above (captions). `body` returns false to drop it.
     bool change(const QString &name, const std::function<bool(Project &)> &body);
+    // For bodies of change() that build a timeline: a clip with the defaults every clip carries, and a new track.
+    static Clip blankClip(const QString &kind, const QString &trackId, double start, double duration);
+    static QString appendTrack(Project &project, const QString &kind);
     bool setMarkerTint(const QString &markerId, const QString &tint);
     bool moveMarker(const QString &markerId, double time);
 
