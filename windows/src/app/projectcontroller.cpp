@@ -1,5 +1,8 @@
 #include "analyze.h"
+#include "autoplan.h"
 #include "projectcontroller.h"
+#include "colormatch.h"
+#include "thumbnail.h"
 #include "trackrun.h"
 #include "lottieexport.h"
 #include "lottieimport.h"
@@ -20,6 +23,8 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
+#include <QUuid>
 #include <QFile>
 #include <QUrl>
 #include <QFileInfo>
@@ -30,6 +35,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QImageReader>
 #include <QSaveFile>
 #include <QSettings>
 #include "shortcuts.h"
@@ -63,6 +69,9 @@ bool sameFile(const QString &a, const QString &b)
 
 ProjectController::ProjectController(QObject *parent) : QObject(parent)
 {
+    connect(this, &ProjectController::documentChanged, this, [this] { ++m_documentGeneration; });
+    m_magicPool.setMaxThreadCount(1);
+    connect(&m_player, &Player::previewCacheChanged, this, &ProjectController::cachedPreviewRangesChanged);
     connect(&m_player, &Player::frameReady, this, [this](const QImage &frame, double time) {
         m_frame = frame;
         m_frameTime = time;
@@ -107,6 +116,9 @@ ProjectController::ProjectController(QObject *parent) : QObject(parent)
 
 ProjectController::~ProjectController()
 {
+    if (m_magicCancel)
+        *m_magicCancel = true;
+    m_magicPool.waitForDone();
     shutdownSpeech();
     if (m_proxyThread) {
         *m_cancelProxies = true;
@@ -119,6 +131,7 @@ ProjectController::~ProjectController()
         delete m_exportThread;
     }
     if (m_trackThread) {
+        m_trackCancel->store(true);
         m_trackThread->wait();
         delete m_trackThread;
     }
@@ -186,7 +199,7 @@ void ProjectController::refresh()
                              {"width", a.width},
                              {"height", a.height},
                              {"fps", a.kind == QLatin1String("video") ? a.fps : 0.0},
-                             {"offline", a.isOffline()}};
+                             {"offline", a.isOffline()}, {"folder", mediaFolderFor(a)}};
     }
     QVariantList compositions{QVariantMap{{"id", QString()}, {"name", QStringLiteral("Main Comp")}}};
     if (project.compositions)
@@ -767,6 +780,144 @@ QStringList ProjectController::fontFamilies() const
     return families;
 }
 
+QJsonObject ProjectController::applyColorMatch(const QStringList &ids,
+    const std::optional<QString> &referenceClipId, const std::optional<QString> &referenceAssetId,
+    const std::optional<QString> &referencePath, std::optional<double> at, double strength, bool sliders, QString &error)
+{
+    error.clear();
+    const auto fail = [&error](const QString &message) {
+        error = message;
+        return QJsonObject{};
+    };
+    const Project &p = m_session.project();
+    const auto clipOf = [&p](const QString &id) -> const Clip * {
+        for (const Clip &c : p.clips)
+            if (c.id == id)
+                return &c;
+        return nullptr;
+    };
+    const auto pictured = [](const Clip &c) { return c.kind == "video" || c.kind == "image"; };
+    const auto frameOf = [](const MediaAsset &asset, double seconds) {
+        if (asset.isOffline())
+            return QImage();
+        if (asset.kind == "image") {
+            QImageReader reader(asset.resolvedPath);
+            reader.setAutoTransform(true);
+            return reader.read();
+        }
+        if (asset.kind != "video")
+            return QImage();
+        return mediaFrameAt(asset.resolvedPath, std::clamp(seconds, 0.0, std::max(0.0, asset.duration - 0.05)),
+                            QSize(256, 256));
+    };
+    // The frame a clip shows at a timeline time (its middle by default).
+    const auto clipSamples = [&](const Clip &c, std::optional<double> time) {
+        const MediaAsset *asset = c.assetId ? p.asset(*c.assetId) : nullptr;
+        if (!asset)
+            return colormatch::Samples();
+        const double t = std::clamp(time.value_or(c.start + c.duration / 2), c.start, c.end());
+        const double file = c.raw.value("freeze").toBool() ? c.sourceStart : c.sourceStart + (t - c.start) * c.speed;
+        return colormatch::samples(frameOf(*asset, file));
+    };
+
+    colormatch::Samples reference;
+    QString referenceClip;
+    if (const auto id = referenceClipId) {
+        const Clip *c = clipOf(*id);
+        if (!c)
+            return fail(QStringLiteral("No clip with id %1.").arg(*id));
+        if (!pictured(*c))
+            return fail(QStringLiteral("%1 has no picture to match.").arg(p.clipName(*c)));
+        referenceClip = *id;
+        reference = colormatch::graded(clipSamples(*c, at), c->raw.value("grade").toObject());
+    } else if (const auto id = referenceAssetId) {
+        const MediaAsset *asset = p.asset(*id);
+        if (!asset)
+            return fail(QStringLiteral("No library item with id %1.").arg(*id));
+        reference = colormatch::samples(frameOf(*asset, at.value_or(asset->duration / 2)));
+    } else if (const auto path = referencePath) {
+        if (!QFileInfo(*path).isFile())
+            return fail(QStringLiteral("No file at %1.").arg(*path));
+        QImageReader reader(*path);
+        reader.setAutoTransform(true);
+        reference = colormatch::samples(reader.read());
+    } else {
+        return fail(QStringLiteral("Give reference_clip_id, reference_asset_id or reference_path."));
+    }
+    if (reference.isEmpty())
+        return fail(QStringLiteral("Couldn't read a frame of the reference."));
+
+    const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/ColorMatch";
+    const auto locked = [&p](const QString &trackId) {
+        for (const Track &t : p.videoTracks)
+            if (t.id == trackId)
+                return t.locked;
+        return false;
+    };
+    QHash<QString, QJsonObject> grades;
+    QJsonArray matched;
+    const auto round3 = [](double v) { return std::round(v * 1000) / 1000; };
+    for (const QString &id : ids) {
+        const Clip *c = clipOf(id);
+        if (!c || !pictured(*c) || id == referenceClip || locked(c->trackId))
+            continue;
+        const colormatch::Samples source = clipSamples(*c, std::nullopt);
+        if (source.isEmpty())
+            continue;
+        const QJsonObject base = c->raw.value("grade").toObject();
+        const colormatch::Result result =
+            sliders ? colormatch::solve(source, reference, base, strength)
+                    : colormatch::solveFull(source, reference, base, strength, folder);
+        if (!result.error.isEmpty())
+            return fail(result.error);
+        grades.insert(id, result.grade);
+        QJsonObject row{{"clip_id", id},
+                        {"look", result.grade.value("look").toString(QStringLiteral("none"))},
+                        {"difference_before", round3(result.before)},
+                        {"difference_after", round3(result.after)}};
+        for (const char *key : {"exposure", "contrast", "saturation", "temperature", "tint"})
+            row.insert(QLatin1String(key), round3(result.grade.value(QLatin1String(key)).toDouble()));
+        for (const char *key : {"shadows", "midtones", "highlights"}) {
+            const QJsonObject w = result.grade.value(QLatin1String(key)).toObject();
+            row.insert(QLatin1String(key), QJsonArray{w.value("x").toDouble(), w.value("y").toDouble()});
+        }
+        matched.append(row);
+    }
+    if (grades.isEmpty())
+        return fail(QStringLiteral("No video or photo clip to match (titles, solids and sound have no color, "
+                                       "and locked tracks can't change)."));
+    m_session.change(QStringLiteral("Color Match"), [&grades](Project &project) {
+        bool changed = false;
+        for (Clip &c : project.clips) {
+            if (!grades.contains(c.id) || c.raw.value("grade").toObject() == grades.value(c.id))
+                continue;
+            if (grades.value(c.id).isEmpty())
+                c.raw.remove("grade");
+            else
+                c.raw.insert("grade", grades.value(c.id));
+            changed = true;
+        }
+        return changed;
+    });
+    endEdit();
+    return QJsonObject{{"matched", matched}};
+}
+
+void ProjectController::matchColor(const QStringList &ids, const QString &clipId, const QUrl &picture)
+{
+    if (ids.isEmpty() || (clipId.isEmpty() && !picture.isLocalFile())) {
+        setStatus(tr("Select footage and a reference picture or clip."), true);
+        return;
+    }
+    if (m_session.inGesture())
+        endEdit();
+    QString error;
+    applyColorMatch(ids, clipId.isEmpty() ? std::nullopt : std::optional<QString>(clipId), std::nullopt,
+                    picture.isLocalFile() ? std::optional<QString>(picture.toLocalFile()) : std::nullopt,
+                    std::nullopt, 1, false, error);
+    setStatus(error.isEmpty() ? tr("Color match applied") : error, !error.isEmpty());
+}
+
 QVariantList ProjectController::rows() const
 {
     const Project &project = m_session.project();
@@ -1161,19 +1312,256 @@ void ProjectController::setSnapping(bool on)
 // ---------------------------------------------------------------------------------------------
 // Media and clips
 
+namespace {
+std::optional<MediaAsset> mediaAtPath(MediaAsset asset, const QString &path)
+{
+    const auto info = probeMedia(path, nullptr);
+    if (!info || info->kind != asset.kind)
+        return std::nullopt;
+    if (path != asset.path)
+        asset.relativePath.reset();
+    asset.path = path;
+    asset.resolvedPath = path;
+    asset.duration = info->duration;
+    asset.width = info->width;
+    asset.height = info->height;
+    asset.fps = info->fps;
+    asset.hasAudio = info->hasAudio;
+    return asset;
+}
+
+QString folderPath(const QString &path)
+{
+    return QDir::cleanPath(QDir::fromNativeSeparators(path));
+}
+
+bool folderMatches(const QString &a, const QString &b)
+{
+    return folderPath(a).compare(folderPath(b), Qt::CaseInsensitive) == 0;
+}
+
+bool folderContains(const QString &folder, const QString &path)
+{
+    if (folder.isEmpty() || path.isEmpty())
+        return false;
+    QString root = folderPath(folder);
+    if (!root.endsWith('/'))
+        root += '/';
+    return folderPath(path).startsWith(root, Qt::CaseInsensitive);
+}
+
+QString linkedFolderPath(const QJsonObject &folder, const QString &projectFile)
+{
+    const auto saved = folder.value("path").toString();
+    const auto relative = folder.value("relativePath").toString();
+    if (!projectFile.isEmpty() && !relative.isEmpty()) {
+        const QString candidate = QFileInfo(projectFile).absoluteDir().absoluteFilePath(relative);
+        if (QFileInfo(candidate).isDir() || !QFileInfo(saved).isDir())
+            return folderPath(candidate);
+    }
+    return folderPath(saved);
+}
+} // namespace
+
+QVariantList ProjectController::linkedFolders() const
+{
+    QVariantList result;
+    for (const auto &value : m_session.project().raw.value("folders").toArray()) {
+        const auto folder = value.toObject();
+        if (folder.value("path").toString().isEmpty())
+            continue;
+        const auto path = linkedFolderPath(folder, m_session.filePath());
+        const QFileInfo file(path);
+        result.append(QVariantMap{{"id", folder.value("id").toString()}, {"path", path},
+                                  {"name", file.fileName().isEmpty() ? path : file.fileName()},
+                                  {"missing", !file.isDir()}});
+    }
+    return result;
+}
+
+QString ProjectController::mediaFolderFor(const MediaAsset &asset) const
+{
+    QString result;
+    for (const auto &value : m_session.project().raw.value("folders").toArray()) {
+        const auto folder = value.toObject();
+        const QString saved = folder.value("path").toString();
+        if (saved.isEmpty())
+            continue;
+        const QString path = linkedFolderPath(folder, m_session.filePath());
+        if (path.size() > result.size() &&
+            (folderContains(path, asset.resolvedPath) || folderContains(saved, asset.path)))
+            result = path;
+    }
+    return result;
+}
+
+bool ProjectController::linkFolder(const QUrl &folder)
+{
+    const QFileInfo file(folder.toLocalFile());
+    if (!folder.isLocalFile() || !file.isDir()) {
+        setStatus(tr("Choose an existing folder to link."), true);
+        return false;
+    }
+    const auto path = folderPath(file.absoluteFilePath());
+    for (const auto &entry : linkedFolders())
+        if (folderMatches(entry.toMap().value("path").toString(), path))
+            return reloadFolder(path);
+    auto folders = m_session.project().raw.value("folders").toArray();
+    folders.append(QJsonObject{{"id", QUuid::createUuid().toString(QUuid::WithoutBraces).toUpper()},
+                               {"path", path}});
+    m_session.setLinkedFolders(folders);
+    return reloadFolder(path);
+}
+
+bool ProjectController::reloadFolder(const QString &path)
+{
+    for (const auto &entry : linkedFolders()) {
+        const auto folder = entry.toMap();
+        const auto root = folder.value("path").toString();
+        if (!folderMatches(root, path))
+            continue;
+        if (folder.value("missing").toBool()) {
+            const auto assets = m_session.project().assets;
+            for (auto asset : assets) {
+                if (!asset.isOffline() && folderMatches(mediaFolderFor(asset), root)) {
+                    asset.resolvedPath.clear();
+                    m_session.updateAsset(asset);
+                }
+            }
+            refresh();
+            setStatus(tr("The linked folder is offline. Relink it to find its media."), true);
+            return false;
+        }
+        static const QStringList extensions{
+            "*.mp4", "*.mov", "*.mkv", "*.avi", "*.webm", "*.m4v", "*.mts", "*.mxf", "*.mpg", "*.mpeg",
+            "*.wav", "*.mp3", "*.m4a", "*.aac", "*.flac", "*.ogg", "*.aif", "*.aiff", "*.opus",
+            "*.png", "*.jpg", "*.jpeg", "*.webp", "*.tif", "*.tiff", "*.bmp", "*.heic", "*.gif", "*.exr"};
+        QList<QUrl> files;
+        QDirIterator it(root, extensions, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        while (it.hasNext() && files.size() < 5000)
+            files.append(QUrl::fromLocalFile(it.next()));
+        const auto assets = m_session.project().assets;
+        for (auto asset : assets) {
+            if (!folderMatches(mediaFolderFor(asset), root))
+                continue;
+            const QString candidate = asset.resolvedPath.isEmpty() ? asset.path : asset.resolvedPath;
+            if (!QFileInfo(candidate).isFile()) {
+                if (!asset.isOffline()) {
+                    asset.resolvedPath.clear();
+                    m_session.updateAsset(asset);
+                }
+            } else if (const auto loaded = mediaAtPath(asset, candidate)) {
+                m_session.updateAsset(*loaded);
+            }
+        }
+        importUrls(files);
+        if (it.hasNext())
+            setStatus(tr("Folder scan stopped after 5000 media files."), true);
+        return true;
+    }
+    setStatus(tr("The linked folder could not be found."), true);
+    return false;
+}
+
+bool ProjectController::removeFolder(const QString &path)
+{
+    auto folders = m_session.project().raw.value("folders").toArray();
+    for (qsizetype i = 0; i < folders.size(); ++i) {
+        if (!folderMatches(linkedFolderPath(folders.at(i).toObject(), m_session.filePath()), path))
+            continue;
+        folders.removeAt(i);
+        m_session.setLinkedFolders(folders);
+        refresh();
+        return true;
+    }
+    setStatus(tr("The linked folder could not be found."), true);
+    return false;
+}
+
+bool ProjectController::relinkFolder(const QString &path, const QUrl &destination)
+{
+    const QFileInfo file(destination.toLocalFile());
+    if (!destination.isLocalFile() || !file.isDir()) {
+        setStatus(tr("Choose an existing replacement folder."), true);
+        return false;
+    }
+    const QString replacement = folderPath(file.absoluteFilePath());
+    for (const auto &entry : linkedFolders())
+        if (folderMatches(entry.toMap().value("path").toString(), replacement) && !folderMatches(path, replacement)) {
+            setStatus(tr("The replacement folder is already linked."), true);
+            return false;
+        }
+    auto folders = m_session.project().raw.value("folders").toArray();
+    for (qsizetype i = 0; i < folders.size(); ++i) {
+        auto folder = folders.at(i).toObject();
+        if (!folderMatches(linkedFolderPath(folder, m_session.filePath()), path))
+            continue;
+        const QString saved = folder.value("path").toString();
+        const auto assets = m_session.project().assets;
+        for (auto asset : assets) {
+            if (!folderMatches(mediaFolderFor(asset), path))
+                continue;
+            const auto source = folderContains(saved, asset.path) ? asset.path : asset.resolvedPath;
+            const auto root = folderContains(saved, asset.path) ? saved : path;
+            if (!folderContains(root, source))
+                continue;
+            const auto suffix = folderPath(source).mid(folderPath(root).size()).split('/', Qt::SkipEmptyParts).join('/');
+            const QString newFile = QDir(replacement).filePath(suffix);
+            if (QFileInfo(newFile).isFile()) {
+                if (const auto loaded = mediaAtPath(asset, newFile)) {
+                    m_session.updateAsset(*loaded);
+                    continue;
+                }
+            }
+            asset.path = newFile;
+            asset.relativePath.reset();
+            asset.resolvedPath.clear();
+            m_session.updateAsset(asset);
+        }
+        folder["path"] = replacement;
+        folder.remove("relativePath");
+        folders.replace(i, folder);
+        m_session.setLinkedFolders(folders);
+        return reloadFolder(replacement);
+    }
+    setStatus(tr("The linked folder could not be found."), true);
+    return false;
+}
+
 void ProjectController::importUrls(const QList<QUrl> &urls)
 {
     int added = 0;
+    int folders = 0;
     QStringList failed;
     for (const QUrl &url : urls) {
         if (!url.isLocalFile())
             continue;
         const QFileInfo file(url.toLocalFile());
         const QString path = file.absoluteFilePath();
-        const auto &assets = m_session.project().assets;
-        if (std::any_of(assets.cbegin(), assets.cend(),
-                        [&](const MediaAsset &a) { return !a.isOffline() && sameFile(a.resolvedPath, path); }))
+        if (file.isDir()) {
+            const auto before = m_session.project().assets.size();
+            if (linkFolder(url)) {
+                ++folders;
+                added += int(m_session.project().assets.size() - before);
+                if (statusIsError())
+                    failed << status();
+            } else {
+                failed << path;
+            }
             continue;
+        }
+        const auto &assets = m_session.project().assets;
+        const auto existing = std::find_if(assets.cbegin(), assets.cend(), [&](const MediaAsset &a) {
+            return a.isOffline() ? folderMatches(a.path, path) : sameFile(a.resolvedPath, path);
+        });
+        if (existing != assets.cend()) {
+            if (existing->isOffline()) {
+                const QString id = existing->id;
+                if (!relinkAsset(id, url))
+                    failed << file.fileName();
+            }
+            continue;
+        }
         QString error;
         const std::optional<MediaInfo> info = probeMedia(path, &error);
         MediaAsset asset;
@@ -1196,6 +1584,8 @@ void ProjectController::importUrls(const QList<QUrl> &urls)
     refresh();
     if (!failed.isEmpty())
         setStatus(QStringLiteral("Could not import: %1").arg(failed.join(QStringLiteral(", "))), true);
+    else if (folders > 0)
+        setStatus(tr("%1 linked folder(s), %2 media item(s) imported.").arg(folders).arg(added), false);
     else
         setStatus(QStringLiteral("Media imported: %1").arg(added), false);
 }
@@ -1319,23 +1709,12 @@ bool ProjectController::relinkAsset(const QString &assetId, const QUrl &url)
     if (!found || !url.isLocalFile())
         return false;
     const QString path = QFileInfo(url.toLocalFile()).absoluteFilePath();
-    QString error;
-    const std::optional<MediaInfo> info = probeMedia(path, &error);
-    if (!info || info->kind != found->kind) {
+    const auto next = mediaAtPath(*found, path);
+    if (!next) {
         setStatus(QStringLiteral("%1 is not a usable %2 file.").arg(QFileInfo(path).fileName(), found->kind), true);
         return false;
     }
-    MediaAsset next = *found;
-    if (path != next.path)
-        next.relativePath.reset();
-    next.path = path;
-    next.resolvedPath = path;
-    next.duration = info->duration;
-    next.width = info->width;
-    next.height = info->height;
-    next.fps = info->fps;
-    next.hasAudio = info->hasAudio;
-    if (!m_session.updateAsset(next))
+    if (!m_session.updateAsset(*next))
         return false;
     refresh();
     setStatus(QStringLiteral("Located: %1").arg(QDir::toNativeSeparators(path)), false);
@@ -1464,21 +1843,52 @@ void ProjectController::setShape(const QString &field, const QVariant &value)
 void ProjectController::runTracking(bool planar)
 {
     const QString id = primary();
-    if (m_trackThread || id.isEmpty())
+    if (m_trackThread || id.isEmpty() || !m_original || m_session.inGesture())
         return;
     struct Result {
         QJsonObject track;
         QString note, error;
     };
     auto result = std::make_shared<Result>();
-    m_trackThread = QThread::create([result, project = m_original, id, planar] {
-        result->track = moga::tracking::measureClip(*project, id, planar, &result->note, &result->error);
+    auto cancelled = std::make_shared<std::atomic_bool>(false);
+    m_trackCancel = cancelled;
+    m_trackProgress = 0;
+    const auto generation = m_documentGeneration;
+    const auto revision = m_session.revision();
+    m_trackThread = QThread::create([this, result, cancelled, project = m_original, id, planar] {
+        int last = 0;
+        auto progress = [&](int processed, int total) {
+            if (cancelled->load())
+                return false;
+            const int percent = std::min(99, int(100.0 * processed / std::max(1, total)));
+            if (percent != last) {
+                last = percent;
+                QMetaObject::invokeMethod(this, [this, cancelled, percent] {
+                    if (m_trackCancel == cancelled && !cancelled->load()) {
+                        m_trackProgress = percent;
+                        emit trackingChanged();
+                    }
+                }, Qt::QueuedConnection);
+            }
+            return true;
+        };
+        result->track = moga::tracking::measureClip(*project, id, planar, &result->note, &result->error, progress);
     });
-    connect(m_trackThread, &QThread::finished, this, [this, result, id] {
+    connect(m_trackThread, &QThread::finished, this, [this, result, id, cancelled, generation, revision] {
         m_trackThread->wait();
         m_trackThread->deleteLater();
         m_trackThread = nullptr;
+        m_trackCancel.reset();
+        m_trackProgress = 0;
         emit trackingChanged();
+        if (cancelled->load()) {
+            setStatus(tr("Tracking cancelled."), false);
+            return;
+        }
+        if (generation != m_documentGeneration || revision != m_session.revision() || m_session.inGesture()) {
+            setStatus(tr("Tracking discarded because the project changed."), false);
+            return;
+        }
         if (result->track.isEmpty()) {
             setStatus(result->error, true);
             return;
@@ -1503,6 +1913,12 @@ void ProjectController::runTracking(bool planar)
     emit trackingChanged();
     setStatus(planar ? QStringLiteral("Analyzing the camera...") : QStringLiteral("Tracking..."), false);
     m_trackThread->start();
+}
+
+void ProjectController::cancelTracking()
+{
+    if (m_trackCancel)
+        m_trackCancel->store(true);
 }
 
 void ProjectController::applyTracking(const QString &targetClipId)
@@ -2324,6 +2740,106 @@ void ProjectController::setSolidColor(const QColor &color)
     m_session.setClipProperty(primary(), ClipProperty::Color,
                               QVariantList{color.redF(), color.greenF(), color.blueF(), color.alphaF()});
     refresh();
+}
+
+void ProjectController::startMagic()
+{
+    if (m_magicRunning)
+        return;
+    autoEdit([](const QVariantMap &, const QString &) {});
+}
+
+void ProjectController::stopMagic()
+{
+    if (!m_magicRunning)
+        return;
+    *m_magicCancel = true;
+    m_magicStatus = tr("Stopping…");
+    emit magicChanged();
+}
+
+void ProjectController::autoEdit(MagicReply reply)
+{
+    if (m_magicRunning) {
+        reply({}, tr("Magic is already running."));
+        return;
+    }
+    auto finish = [this, reply = std::move(reply)](const QVariantMap &result, const QString &error) {
+        m_magicRunning = false;
+        m_magicCancel.reset();
+        m_magicStatus = error.isEmpty() ? tr("Cut ready. Undo to restore the previous edit.") : error;
+        emit magicChanged();
+        reply(result, error);
+    };
+    if (exporting() || m_session.inGesture()) {
+        finish({}, tr("Finish the current edit or export before starting Magic."));
+        return;
+    }
+
+    if (!m_session.activeCompositionId().isEmpty()) {
+        finish({}, tr("Open Main Comp to make a cut."));
+        return;
+    }
+
+    QList<MediaAsset> visuals;
+    std::optional<MediaAsset> song;
+    for (const MediaAsset &asset : m_session.project().assets) {
+        if (asset.isOffline())
+            continue;
+        if (asset.kind == "image" || (asset.kind == "video" && asset.duration >= 1))
+            visuals.append(asset);
+        else if (asset.kind == "audio" && asset.duration >= 8 && (!song || asset.duration > song->duration))
+            song = asset;
+    }
+    if (visuals.isEmpty()) {
+        finish({}, tr("Import a video or photo to make a cut."));
+        return;
+    }
+
+    const auto revision = m_session.revision();
+    const auto document = m_documentGeneration;
+    const auto composition = m_session.activeCompositionId();
+    const auto canceled = std::make_shared<std::atomic_bool>(false);
+    m_magicCancel = canceled;
+    m_magicRunning = true;
+    m_magicStatus = tr("Analyzing the media library…");
+    emit magicChanged();
+    m_magicPool.start([this, visuals, song, revision, document, composition, canceled, finish] {
+        QList<autoplan::Source> sources;
+        for (const auto &asset : visuals) {
+            if (*canceled)
+                break;
+            if (const auto analysis = analyze::analyzeClip(asset.resolvedPath, asset.kind))
+                sources.append({asset, *analysis});
+        }
+        std::optional<autoplan::Song> music;
+        if (song && !*canceled)
+            if (const auto analysis = analyze::analyzeMusic(song->resolvedPath))
+                music = autoplan::Song{*song, *analysis};
+        const auto decision = *canceled ? autoplan::Decision{} : autoplan::decide(sources, music);
+        QMetaObject::invokeMethod(this, [this, decision, revision, document, composition, canceled, finish] {
+            if (*canceled)
+                return finish({}, tr("Magic stopped."));
+            if (revision != m_session.revision() || document != m_documentGeneration ||
+                composition != m_session.activeCompositionId() || m_session.inGesture() || exporting())
+                return finish({}, tr("The project changed while Magic was analyzing it. Run Magic again."));
+            if (decision.shots.isEmpty())
+                return finish({}, tr("Could not find usable media for a cut."));
+
+            if (!m_session.change(QStringLiteral("Auto Edit"), [&decision](Project &project) {
+                    autoplan::apply(project, decision);
+                    return true;
+                }))
+                return finish({}, tr("Could not apply the cut."));
+            refresh();
+            double duration = 0;
+            for (const auto &shot : decision.shots)
+                duration += shot.duration;
+            finish({{"shots", decision.shots.size()}, {"duration", std::round(duration * 1000) / 1000},
+                    {"music", decision.song ? decision.song->name : QStringLiteral("none")},
+                    {"bpm", std::round(decision.bpm * 1000) / 1000}}, {});
+        }, Qt::QueuedConnection);
+    });
 }
 
 void ProjectController::endEdit()

@@ -74,10 +74,19 @@ PanelFrame {
         Item {
             width: parent.width
             height: 30
-            Text {
+            TransportIcon {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: 3
-                text: (section.open ? "▾  " : "▸  ") + section.title.toUpperCase()
+                name: section.open ? "chevronDown" : "chevronRight"
+                tint: Theme.dim
+                width: 12
+                height: 12
+            }
+            Text {
+                x: 17
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 3
+                text: section.title.toUpperCase()
                 color: Theme.dim
                 font.pixelSize: 10
                 font.bold: true
@@ -1565,6 +1574,12 @@ PanelFrame {
                             onClicked: panel.controller.runTracking(true)
                         }
                         MogaButton {
+                            objectName: "trackCancel"
+                            visible: panel.controller.tracking
+                            text: "Cancel"
+                            onClicked: panel.controller.cancelTracking()
+                        }
+                        MogaButton {
                             objectName: "trackStabilize"
                             visible: trackSection.measured
                             text: "Stabilize"
@@ -1576,6 +1591,15 @@ PanelFrame {
                             text: "Remove track"
                             onClicked: panel.controller.removeTracking()
                         }
+                    }
+                    ProgressBar {
+                        objectName: "trackProgress"
+                        visible: panel.controller.tracking
+                        width: parent.width
+                        from: 0
+                        to: 100
+                        value: panel.controller.trackingProgress
+                        Accessible.name: "Tracking progress"
                     }
                     MogaCombo {
                         objectName: "trackAttach"
@@ -2046,6 +2070,54 @@ PanelFrame {
                     title: "Color"
                     visible: panel.clip.footage === true
                     EffectRow { group: "grade" }
+                    MogaButton {
+                        id: matchColorButton
+                        objectName: "matchColorButton"
+                        text: "AI Color Match…"
+                        onClicked: matchColorMenu.open()
+                        Menu {
+                            id: matchColorMenu
+                            property var references: []
+                            property var clipIds: []
+                            property string contextToken: ""
+                            onAboutToShow: {
+                                const clips = []
+                                clipIds = panel.controller.selection
+                                contextToken = panel.controller.documentContext()
+                                for (const row of panel.controller.rows)
+                                    for (const clip of row.clips)
+                                        if ((clip.kind === "video" || clip.kind === "image") && clip.assetId
+                                            && clipIds.indexOf(clip.id) < 0)
+                                            clips.push(clip)
+                                references = clips.sort((a, b) => a.start - b.start).slice(0, 40)
+                            }
+                            Instantiator {
+                                model: matchColorMenu.references
+                                delegate: MenuItem {
+                                    required property var modelData
+                                    text: modelData.name + "  ·  " + modelData.start.toFixed(1) + "s"
+                                    onTriggered: {
+                                        if (matchColorMenu.contextToken !== panel.controller.documentContext()) {
+                                            panel.controller.notify("Project or composition changed. Choose the reference again.")
+                                            return
+                                        }
+                                        panel.controller.matchColor(matchColorMenu.clipIds, modelData.id, "")
+                                    }
+                                }
+                                onObjectAdded: (index, object) => matchColorMenu.insertItem(index, object)
+                                onObjectRemoved: (index, object) => matchColorMenu.removeItem(object)
+                            }
+                            MenuSeparator { visible: matchColorMenu.references.length > 0 }
+                            MenuItem {
+                                text: "Picture…"
+                                onTriggered: {
+                                    matchPicturePicker.clipIds = matchColorMenu.clipIds
+                                    matchPicturePicker.contextToken = matchColorMenu.contextToken
+                                    matchPicturePicker.open()
+                                }
+                            }
+                        }
+                    }
                     MogaCombo {
                         width: parent.width
                         readonly property string look: panel.clip.grade?.look ?? ""
@@ -2291,6 +2363,21 @@ PanelFrame {
         nameFilters: ["3D LUT (*.cube)"]
         onAccepted: panel.controller.loadCube(selectedFile)
         onVisibleChanged: if (!visible) panel.editingDone()
+    }
+    FileDialog {
+        id: matchPicturePicker
+        property var clipIds: []
+        property string contextToken: ""
+        title: "Choose a Color Match Reference"
+        fileMode: FileDialog.OpenFile
+        nameFilters: ["Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff)", "All files (*)"]
+        onAccepted: {
+            if (contextToken !== panel.controller.documentContext()) {
+                panel.controller.notify("Project or composition changed. Choose the reference again.")
+                return
+            }
+            panel.controller.matchColor(clipIds, "", selectedFile)
+        }
     }
     ColorDialog {
         id: picker

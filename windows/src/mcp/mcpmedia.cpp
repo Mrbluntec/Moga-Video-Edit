@@ -2,7 +2,6 @@
 #include "mcpinternal.h"
 
 #include "analyze.h"
-#include "autoplan.h"
 #include "mcpdownload.h"
 
 #include <QFileInfo>
@@ -118,54 +117,19 @@ void registerMedia(Registry &r, Context &ctx)
     });
 
     r.async.insert("auto_edit", [x](const QJsonObject &, const Tools::Reply &reply) {
-        const Project &p = x->c.session().project();
-        QList<MediaAsset> visuals;
-        std::optional<MediaAsset> song;
-        for (const MediaAsset &a : p.assets) {
-            if (a.isOffline())
-                continue;
-            if (a.kind == "image" || (a.kind == "video" && a.duration >= 1))
-                visuals << a;
-            else if (a.kind == "audio" && a.duration >= 8 && (!song || a.duration > song->duration))
-                song = a; // the song, not a sound effect: the longest of eight seconds or more
-        }
-        if (visuals.isEmpty())
-            throw ToolError{QStringLiteral("There is no video or photo in the library to make a cut from.")};
-        QObject *target = &x->jobs;
-        x->pool.start([x, target, visuals, song, reply] {
-            QList<autoplan::Source> sources;
-            for (const MediaAsset &a : visuals)
-                if (const auto analysis = analyze::analyzeClip(a.resolvedPath, a.kind))
-                    sources.append({a, *analysis});
-            std::optional<autoplan::Song> music;
-            if (song)
-                if (const auto analysis = analyze::analyzeMusic(song->resolvedPath))
-                    music = autoplan::Song{*song, *analysis};
-            const autoplan::Decision decision = autoplan::decide(sources, music);
-            QMetaObject::invokeMethod(target, [x, decision, reply] {
-                if (decision.shots.isEmpty())
-                    return reply(failed(QStringLiteral("Couldn't find anything to make a cut from.")));
-                const bool done = const_cast<EditSession &>(x->c.session()).change(QStringLiteral("Auto Edit"), [&decision](Project &project) {
-                    // The library may have changed while the files were being studied.
-                    for (const autoplan::Shot &s : decision.shots)
-                        if (!project.asset(s.asset.id))
-                            return false;
-                    if (decision.song && !project.asset(decision.song->id))
-                        return false;
-                    autoplan::apply(project, decision);
-                    return true;
-                });
-                if (!done)
-                    return reply(failed(QStringLiteral("The library changed while the clips were being studied; run it again.")));
-                x->c.endEdit();
-                double length = 0;
-                for (const autoplan::Shot &s : decision.shots)
-                    length += s.duration;
-                reply(jsonResult({{"shots", decision.shots.size()}, {"duration", round3(length)},
-                                  {"music", decision.song ? decision.song->name : QStringLiteral("none")},
-                                  {"bpm", round3(decision.bpm)}}));
-            }, Qt::QueuedConnection);
+        x->c.autoEdit([reply](const QVariantMap &result, const QString &error) {
+            reply(error.isEmpty() ? jsonResult(QJsonObject::fromVariantMap(result)) : failed(error));
         });
+    });
+
+    r.sync.insert("magic", [x](const QJsonObject &args) -> QJsonValue {
+        if (args.value("action").toString() == "stop")
+            x->c.stopMagic();
+        const bool running = x->c.magicRunning();
+        const QString status = x->c.magicStatus();
+        return QJsonObject{{"running", running}, {"busy", running},
+                           {"stage", running ? QJsonValue(QStringLiteral("local")) : QJsonValue()},
+                           {"status", status.isEmpty() ? QJsonValue() : QJsonValue(status)}};
     });
 
     r.async.insert("analyze_media", [x](const QJsonObject &a, const Tools::Reply &reply) {

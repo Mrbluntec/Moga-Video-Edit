@@ -30,8 +30,8 @@ ApplicationWindow {
     height: Math.max(minimumHeight, Math.min(940, Screen.desktopAvailableHeight - 40))
     // Logical pixels: at 150-200% display scaling a 1080p screen is only 1280x720 or 960x540, so the minimum
     // never asks for more than the screen has (title bar and taskbar included).
-    minimumWidth: Math.min(1080, Math.max(800, Screen.desktopAvailableWidth))
-    minimumHeight: Math.min(680, Math.max(480, Screen.desktopAvailableHeight - 40))
+    minimumWidth: Math.min(1080, Math.max(1, Screen.desktopAvailableWidth))
+    minimumHeight: Math.min(680, Math.max(1, Screen.desktopAvailableHeight - 40))
     visible: true
     color: Theme.bg
     title: controller.fileName + (controller.dirty ? " •" : "") + " — Moga Video Edit"
@@ -214,6 +214,21 @@ ApplicationWindow {
         onAccepted: {
             if (window.showHome) window.newProject(1920, 1080, 30)
             window.controller.importUrls(selectedFiles)
+        }
+    }
+    FolderDialog {
+        id: linkFolderDialog
+        objectName: "linkFolderDialog"
+        title: "Link Media Folder"
+        currentFolder: window.controller.folderUrl
+        property string context: ""
+        onVisibleChanged: if (visible) context = window.controller.documentContext()
+        onAccepted: {
+            if (context !== window.controller.documentContext())
+                return
+            if (window.showHome)
+                window.newProject(1920, 1080, 30)
+            window.controller.linkFolder(selectedFolder)
         }
     }
     FileDialog {
@@ -610,8 +625,8 @@ ApplicationWindow {
             MogaMenu {
                 id: recentMenu
                 title: "Open Recent"
-                property var recents: []
-                onAboutToShow: recents = window.history ? window.history.list() : []
+                readonly property var recents: window.history.items
+                onAboutToShow: window.history.refresh()
                 Repeater {
                     model: recentMenu.recents
                     delegate: MogaMenuItem {
@@ -628,7 +643,7 @@ ApplicationWindow {
                 MogaMenuItem {
                     text: "Clear Menu"
                     enabled: recentMenu.recents.length > 0
-                    onTriggered: { window.history.clear(); recentMenu.recents = [] }
+                    onTriggered: window.history.clear()
                 }
             }
             MogaSeparator {}
@@ -636,6 +651,7 @@ ApplicationWindow {
             MogaMenuItem { text: "Save As…"; keys: "Ctrl+Shift+S"; onTriggered: saveDialog.open() }
             MogaSeparator {}
             MogaMenuItem { text: "Import Media…"; keys: "Ctrl+I"; onTriggered: importDialog.open() }
+            MogaMenuItem { text: "Link Folder…"; onTriggered: linkFolderDialog.open() }
             MogaMenuItem { text: "Import Lottie…"; onTriggered: { lottieNotes.title = "Lottie Import"; lottieNotes.heading = "Left out of the import:"; lottieDialog.open() } }
             MogaMenuItem { text: "Export Lottie…"; enabled: window.controller.rows.length > 0; onTriggered: lottieExportDialog.open() }
             MogaMenuItem { text: "Package Project…"; onTriggered: packageDialog.open() }
@@ -917,6 +933,77 @@ ApplicationWindow {
                 onClicked: progressDialog.visible ? progressDialog.close() : progressDialog.open()
             }
             MogaButton {
+                id: magicButton
+                objectName: "magicButton"
+                text: "Magic"
+                leftPadding: 25
+                TransportIcon {
+                    x: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 13
+                    height: 13
+                    name: "fx"
+                    tint: Theme.text
+                }
+                Accessible.name: "Magic"
+                onClicked: magicPopup.visible ? magicPopup.close() : magicPopup.open()
+
+                Popup {
+                    id: magicPopup
+                    objectName: "magicPopup"
+                    x: magicButton.width - width
+                    y: magicButton.height + 4
+                    width: 340
+                    padding: 14
+                    focus: true
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                    background: Rectangle {
+                        color: Theme.panel
+                        border.color: Theme.hairline
+                        radius: 8
+                    }
+                    contentItem: Column {
+                        spacing: 10
+                        Label {
+                            text: "Local"
+                            color: Theme.text
+                            font.bold: true
+                        }
+                        Label {
+                            width: parent.width
+                            wrapMode: Text.WordWrap
+                            text: window.controller.currentComposition
+                                  ? "Open Main Comp to make a cut."
+                                  : "Make a cut from your media library. Magic uses the longest music track it finds."
+                            color: Theme.dim
+                        }
+                        Label {
+                            width: parent.width
+                            visible: text.length > 0
+                            wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
+                            text: window.controller.magicStatus
+                            color: Theme.text
+                        }
+                        MogaButton {
+                            objectName: "magicRunButton"
+                            text: window.controller.magicRunning ? "Stop" : "Make a Cut"
+                            accented: true
+                            enabled: window.controller.magicRunning ||
+                                     (!window.controller.exporting && !window.controller.currentComposition)
+                            onClicked: {
+                                if (window.controller.magicRunning)
+                                    window.controller.stopMagic()
+                                else if (window.controller.composition.duration > 0)
+                                    magicReplaceDialog.open()
+                                else
+                                    window.controller.startMagic()
+                            }
+                        }
+                    }
+                }
+            }
+            MogaButton {
                 text: "Export"
                 accented: true
                 font.bold: true
@@ -929,6 +1016,19 @@ ApplicationWindow {
             width: parent.width
             height: 1
             color: Theme.hairline
+        }
+    }
+
+    Dialog {
+        id: magicReplaceDialog
+        anchors.centerIn: parent
+        modal: true
+        title: "Replace the current edit?"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: window.controller.startMagic()
+        Label {
+            text: "Magic replaces the clips in Main Comp. You can undo the new cut."
+            color: Theme.text
         }
     }
 
@@ -1126,14 +1226,15 @@ ApplicationWindow {
                  || window.controller.media.length > 0 || window.controller.composition.duration > 0
         activeSize: window.controller.composition.width + "×" + window.controller.composition.height
         dropping: fileDrop.containsDrag
-        recents: visible ? window.history.list() : []
+        recents: visible ? window.history.items : []
+        onVisibleChanged: if (visible) window.history.refresh()
         onCreateRequested: (w,h,fps) => window.newProject(w,h,fps)
         onOpenRequested: window.openProject()
         onImportRequested: importDialog.open()
         onReturnRequested: window.enterEditor()
         onRecentRequested: path => window.controller.open(window.history.local(path))
         onRevealRequested: path => window.history.reveal(path)
-        onClearRequested: { window.history.clear(); recents = Qt.binding(() => visible ? window.history.list() : []) }
+        onClearRequested: window.history.clear()
         onTabRequested: index => { window.controller.activateTab(index); window.enterEditor() }
     }
 }

@@ -274,6 +274,46 @@ private slots:
         }
         QVERIFY(std::abs(meter.integrated() + 20.0) < 0.2);
     }
+
+    void loudnessDetectsPeaksBetweenSamplesAcrossChunks()
+    {
+        std::vector<float> stereo(4800 * 2, 0);
+        for (int i = 0; i < 4800; ++i) {
+            const double window = 0.5 - 0.5 * std::cos(2 * kPi * i / 4799);
+            stereo[size_t(i) * 2 + 1] = float(window * std::sin(kPi * (0.5 * i + 0.25)));
+        }
+        LoudnessMeter whole, split;
+        whole.push(stereo.data(), 4800);
+        split.push(stereo.data(), 4797);
+        split.push(stereo.data() + 4797 * 2, 3);
+        QVERIFY(std::abs(whole.samplePeak() - std::sqrt(0.5)) < 0.001);
+        QVERIFY(std::abs(whole.truePeak() - 1.0) < 0.005);
+        QCOMPARE(split.truePeak(), whole.truePeak());
+    }
+
+    void limiterDelaysAndPreservesQuietSamplesAroundAHotBurst()
+    {
+        constexpr int count = 19200;
+        constexpr int burst = 4800;
+        constexpr int end = 9600;
+        std::vector<float> data((count + PeakLimiter::kLatency) * 2, 0);
+        for (int i = 0; i < count; ++i) {
+            data[size_t(i) * 2] = i >= burst && i < end
+                ? float(1.2 * std::sin(kPi * (0.5 * i + 0.25)))
+                : 0.2f;
+        }
+        PeakLimiter limiter(-1);
+        limiter.process(data.data(), 5013);
+        limiter.process(data.data() + 5013 * 2, count + PeakLimiter::kLatency - 5013);
+        for (int i = 0; i < PeakLimiter::kLatency; ++i)
+            QCOMPARE(data[size_t(i) * 2], 0.f);
+        const float *output = data.data() + PeakLimiter::kLatency * 2;
+        QCOMPARE(output[0], 0.2f);
+        QVERIFY(output[(count - 1) * 2] > 0.19f);
+        LoudnessMeter meter;
+        meter.push(output, count);
+        QVERIFY(meter.truePeak() < std::pow(10.0, -0.9 / 20.0));
+    }
 };
 
 QTEST_GUILESS_MAIN(TstTracking)

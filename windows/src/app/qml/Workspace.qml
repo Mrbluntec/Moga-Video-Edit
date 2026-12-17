@@ -21,6 +21,8 @@ Item {
     property string current: "editing"
     property var layout: ({left: ["media", "effects", "textShape", "color"], center: ["program", "source"], right: ["inspector", "info"]})
     property bool dual: false
+    readonly property bool compactWidth: width < 830
+    readonly property bool compactHeight: height < 450
 
     // Per preset: panels per dock (WorkspaceLayout.apply), and library width, inspector width and timeline
     // height in pixels (WorkspaceLayout.sizes).
@@ -161,40 +163,44 @@ Item {
         handle: SplitHandleLine { vertical: true }
         SplitView {
             SplitView.fillHeight: true
-            SplitView.minimumHeight: 240
+            SplitView.minimumHeight: root.compactHeight ? Math.min(180, Math.round(root.height * 0.46)) : 240
             handle: SplitHandleLine {}
             Dock {
                 id: leftDock
+                objectName: "mediaDock"
                 side: "left"
                 current: "media"
                 visible: root.host.mediaShown && !root.host.viewerOnly
                 SplitView.preferredWidth: 270
-                SplitView.minimumWidth: 190
+                SplitView.minimumWidth: root.compactWidth ? Math.min(190, Math.round(root.width * 0.23)) : 190
                 SplitView.maximumWidth: 440
             }
             Dock {
                 id: center
+                objectName: "programDock"
                 side: "center"
                 current: "program"
                 bare: root.host.viewerOnly
                 SplitView.fillWidth: true
-                SplitView.minimumWidth: 360
+                SplitView.minimumWidth: root.compactWidth ? Math.min(360, Math.round(root.width * 0.34)) : 360
             }
             Dock {
                 id: rightDock
+                objectName: "inspectorDock"
                 side: "right"
                 current: "inspector"
                 visible: root.host.inspectorShown && !root.host.viewerOnly
                 SplitView.preferredWidth: 300
-                SplitView.minimumWidth: 250
+                SplitView.minimumWidth: root.compactWidth ? Math.min(250, Math.round(root.width * 0.34)) : 250
                 SplitView.maximumWidth: 500
             }
         }
         TimelinePanel {
             id: timeline
             SplitView.preferredHeight: Math.min(430, Math.round(root.host.height * 0.44))
-            SplitView.minimumHeight: 170
-            SplitView.maximumHeight: Math.max(170, root.host.height - 300)
+            SplitView.minimumHeight: root.compactHeight ? Math.min(150, Math.round(root.height * 0.40)) : 170
+            SplitView.maximumHeight: root.compactHeight ? Math.max(0, Math.round(root.height * 0.54))
+                                                        : Math.max(170, root.host.height - 300)
             visible: !root.host.viewerOnly
             controller: root.host.controller
             penActive: root.host.penTool

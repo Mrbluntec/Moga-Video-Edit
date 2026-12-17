@@ -5,6 +5,7 @@
 #include "mcpserver.h"
 #include "transcripts.h"
 #include "projectcontroller.h"
+#include "recentprojects.h"
 
 #include <QXmlStreamReader>
 #include <QElapsedTimer>
@@ -16,8 +17,10 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSet>
+#include <QSignalSpy>
 #include <QPainter>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -69,6 +72,7 @@ class TestMcp : public QObject {
     Q_OBJECT
 
     ProjectController *c = nullptr;
+    RecentProjects history{true};
     Tools *tools = nullptr;
     Server *server = nullptr;
 
@@ -111,8 +115,9 @@ private slots:
     void initTestCase()
     {
         QStandardPaths::setTestModeEnabled(true); // caches and downloads stay out of the person's folders
+        QCoreApplication::setOrganizationName(QStringLiteral("MogaVideoEditTests"));
         c = new ProjectController;
-        tools = new Tools(c);
+        tools = new Tools(c, history);
         server = new Server(tools);
         QVERIFY2(server->listen(0), qPrintable(server->errorString()));
     }
@@ -497,11 +502,21 @@ private slots:
         }
         QFile::remove(warmPath);
 
-        // Auto edit: a cut made from the library, replacing the timeline in one undo step.
+        const auto beforeMagic = call("get_project", {}).value("clips").toArray();
+        const auto revision = c->session().revision();
+        QVERIFY(!call("magic", {{"action", "status"}}).value("running").toBool());
+        c->startMagic();
+        QVERIFY(call("magic", {{"action", "status"}}).value("running").toBool());
+        call("magic", {{"action", "stop"}});
+        QTRY_VERIFY(!c->magicRunning());
+        QCOMPARE(c->session().revision(), revision);
+        QCOMPARE(call("get_project", {}).value("clips").toArray(), beforeMagic);
+
         const QJsonObject cut = call("auto_edit", {});
         QVERIFY2(cut.value("shots").toInt() >= 1, qPrintable(QString::fromUtf8(QJsonDocument(cut).toJson())));
         QVERIFY(cut.value("duration").toDouble() > 0);
         QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool());
+        QCOMPARE(call("get_project", {}).value("clips").toArray(), beforeMagic);
 
         // title, markers, range, tracks
         const QJsonObject title = call("add_title", {{"text", "Hello MCP"}, {"start", 0}, {"duration", 1}});
@@ -510,12 +525,34 @@ private slots:
         QVERIFY(call("set_title_style", {{"clip_id", titleId}, {"text", "Styled"}, {"size", 90}, {"bold", true}, {"color", "#FF8800"},
                                          {"outline", true}, {"shadow", true}, {"animation", QJsonObject{{"preset", "rise"}}}}).value("ok").toBool());
         QCOMPARE(call("get_project", {}).value("clips").toArray().first().toObject().value("name").toString().isEmpty(), false);
-        QVERIFY(call("set_marker", {{"time", 3}, {"name", "beat"}}).value("ok").toBool());
+        const QJsonObject marker = call("set_marker", {{"time", 3}, {"name", "beat"}});
+        QVERIFY(marker.value("ok").toBool());
         QCOMPARE(call("get_project", {}).value("markers").toArray().size(), 1);
+        const QString markerId = marker.value("marker").toObject().value("id").toString();
+        const auto updatedMarker = call("set_marker", {{"marker_id", markerId}, {"time", 2},
+                                              {"name", "intro"}, {"color", "blue"}}).value("marker").toObject();
+        QCOMPARE(updatedMarker.value("id").toString(), markerId);
+        QCOMPARE(updatedMarker.value("time").toDouble(), 2.0);
+        QCOMPARE(updatedMarker.value("name").toString(), QStringLiteral("intro"));
+        QCOMPARE(updatedMarker.value("color").toString(), QStringLiteral("blue"));
+        QVERIFY(!errorOf("set_marker", {{"marker_id", markerId}, {"time", 1}, {"color", "invalid"}}).isEmpty());
+        QCOMPARE(call("get_project", {}).value("markers").toArray().first().toObject(), updatedMarker);
+        QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool());
+        QCOMPARE(call("get_project", {}).value("markers").toArray().first().toObject().value("time").toDouble(), 3.0);
         QVERIFY(call("set_in_out", {{"in", 1}, {"out", 3}}).value("in").toDouble() > 0.9);
         QVERIFY(call("add_track", {{"kind", "video"}}).value("track").toString().startsWith('V'));
         QVERIFY(call("set_track", {{"track", "V1"}, {"hidden", true}}).value("ok").toBool());
         QVERIFY(call("set_track", {{"track", "V1"}, {"hidden", false}}).value("ok").toBool());
+        const auto gain = [&] {
+            return call("get_project", {}).value("tracks").toObject().value("audio")
+                .toArray().first().toObject().value("gain_db").toDouble();
+        };
+        const double originalGain = gain();
+        QVERIFY(!call("set_track", {{"track", "V1"}, {"gain_db", 0}}).value("not_applied").toArray().isEmpty());
+        QVERIFY(call("set_track", {{"track", "A1"}, {"gain_db", -7.5}}).value("ok").toBool());
+        QCOMPARE(gain(), -7.5);
+        QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool());
+        QCOMPARE(gain(), originalGain);
         QVERIFY(call("set_transition", {{"clip_id", titleId}, {"kind", "dissolve"}, {"duration", 0.3}}).value("ok").toBool());
         QVERIFY(errorOf("set_transition", {{"clip_id", titleId}, {"kind", "teleport"}}).contains("not a transition"));
 
@@ -537,6 +574,147 @@ private slots:
     }
 
     // The timeline operations that used to answer "not supported": one case per tool, each one undo step.
+    void previewCacheReusesFramesAndInvalidatesOnEdit()
+    {
+        QVERIFY(call("new_project", {{"width", 640}, {"height", 360}, {"fps", 30}}).value("ok").toBool());
+        c->addSolid();
+        c->setPlayhead(0.25);
+        const double first = c->playhead();
+        QTRY_COMPARE(c->frameTime(), first);
+        const QImage firstFrame = c->frame();
+        QVERIFY(!firstFrame.isNull());
+        c->setPlayhead(0.5);
+        QTRY_COMPARE(c->frameTime(), 0.5);
+        c->setPlayhead(first);
+        QCOMPARE(c->frameTime(), first);
+        QCOMPARE(c->frame(), firstFrame);
+        const auto cache = call("get_ui", {}).value("preview_cache").toObject();
+        QCOMPARE(cache.value("hits").toInt(), 1);
+        QVERIFY(cache.value("frames").toInt() >= 2);
+        QVERIFY(cache.value("bytes").toDouble() >= firstFrame.sizeInBytes() * 2);
+        QVERIFY(cache.value("ranges").toArray().size() >= 2);
+
+        c->addSolid();
+        QCOMPARE(c->previewCache().value("frames").toInt(), 0);
+        QCOMPARE(c->previewCache().value("hits").toInt(), 0);
+    }
+
+    void previewCacheSpillsToDisk()
+    {
+        const QStorageInfo space(QDir::tempPath());
+        if (space.bytesAvailable() < (qint64{10} << 30) + 1024 * 1024)
+            QSKIP("The preview cache preserves a 10 GiB disk reserve.");
+        QVERIFY(call("new_project", {{"width", 64}, {"height", 64}, {"fps", 30}}).value("ok").toBool());
+        c->addSolid();
+        const auto snapshot = std::make_shared<const moga::Project>(c->session().project());
+        const QSize size(64, 64);
+
+        Player small(nullptr, 64 * 64 * 4);
+        QSignalSpy shown(&small, &Player::frameReady);
+        small.setSource(snapshot, {}, 30, 2);
+        small.requestFrame(0, size);
+        QTRY_COMPARE(shown.count(), 1);
+        const auto original = qvariant_cast<QImage>(shown.first().first());
+        QVERIFY(!original.isNull());
+        small.requestFrame(0.5, size);
+        QTRY_COMPARE(shown.count(), 2);
+        QTRY_COMPARE(small.diskCachedFrames(), 1);
+        small.requestFrame(0, size);
+        QTRY_COMPARE(shown.count(), 3);
+        QCOMPARE(small.diskCacheHits(), 1);
+        QCOMPARE(qvariant_cast<QImage>(shown.last().first()), original);
+        small.setTransparent(true);
+        QCOMPARE(small.diskCachedFrames(), 0);
+        QCOMPARE(small.cachedFrames(), 0);
+        QCOMPARE(small.diskCacheHits(), 0);
+    }
+
+    void previewCachePrefetchesWhenIdle()
+    {
+        QVERIFY(call("new_project", {{"width", 64}, {"height", 64}, {"fps", 30}}).value("ok").toBool());
+        c->addSolid();
+        const auto snapshot = std::make_shared<const moga::Project>(c->session().project());
+        Player idle(nullptr, 512 * 1024);
+        QSignalSpy idleShown(&idle, &Player::frameReady);
+        idle.setSource(snapshot, {}, 30, 2);
+        idle.requestFrame(0, QSize(64, 64));
+        QTRY_VERIFY(idle.cachedFrames() >= 2);
+        QCOMPARE(idleShown.count(), 1);
+        QCOMPARE(idle.cachedRanges().size(), 1);
+    }
+
+    void linkedFolderRescansAndRelinksWithoutReplacingIds()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QDir root(temp.path());
+        QVERIFY(root.mkpath("Media/Nested"));
+        const QString oldRoot = root.filePath("Media");
+        QImage picture(64, 64, QImage::Format_RGB32);
+        picture.fill(Qt::darkCyan);
+        QVERIFY(picture.save(root.filePath("Media/Nested/Clip.png")));
+        QVERIFY(call("new_project", {{"width", 640}, {"height", 360}, {"fps", 30}}).value("ok").toBool());
+        QVERIFY(call("import_media", {{"paths", QJsonArray{oldRoot}}}).value("ok").toBool());
+        const auto initial = call("list_media", {});
+        QCOMPARE(initial.value("folders").toArray().size(), 1);
+        const auto items = initial.value("media").toArray();
+        QCOMPARE(items.size(), 1);
+        const auto item = items.first().toObject();
+        QCOMPARE(item.value("folder").toString(), oldRoot);
+        const auto id = item.value("id").toString();
+        QVERIFY(call("add_clip", {{"asset_id", id}, {"track", "V1"}, {"start", 0}}).value("ok").toBool());
+        QVERIFY(picture.save(root.filePath("Media/Extra.png")));
+        QVERIFY(call("reload_media", {{"folders", QJsonArray{oldRoot}}}).value("ok").toBool());
+        QCOMPARE(call("list_media", {}).value("media").toArray().size(), 2);
+        QVERIFY(root.rename("Media", "Moved"));
+        QVERIFY(!errorOf("reload_media", {{"folders", QJsonArray{oldRoot}}}).isEmpty());
+        QVERIFY(c->session().project().asset(id)->isOffline());
+        const QString movedRoot = root.filePath("Moved");
+        QVERIFY(call("relink_media", {{"folder", oldRoot}, {"path", movedRoot}}).value("ok").toBool());
+        const auto *relocated = c->session().project().asset(id);
+        QVERIFY(relocated);
+        QCOMPARE(relocated->resolvedPath, root.filePath("Moved/Nested/Clip.png"));
+        QVERIFY(!errorOf("remove_media", {{"folders", QJsonArray{movedRoot}}}).isEmpty());
+        QVERIFY(c->removeFolder(movedRoot));
+        QCOMPARE(call("list_media", {}).value("folders").toArray().size(), 0);
+        QCOMPARE(call("list_media", {}).value("media").toArray().size(), 2);
+        QVERIFY(QFileInfo::exists(root.filePath("Moved/Nested/Clip.png")));
+    }
+
+    void clearRecentsUpdatesTheSharedModel()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("Recent.mogaproj");
+        writeFile(path, "{}");
+        history.record(QUrl::fromLocalFile(path));
+        QVERIFY(!history.list().isEmpty());
+        const QSignalSpy updates(&history, &RecentProjects::changed);
+        QVERIFY(call("clear_recents", {}).value("ok").toBool());
+        QCOMPARE(updates.count(), 1);
+        QVERIFY(history.list().isEmpty());
+        QVERIFY(QFile::exists(path));
+    }
+
+    void magicRequiresMainComp()
+    {
+        QVERIFY(call("new_project", {{"width", 640}, {"height", 360}, {"fps", 30}}).value("ok").toBool());
+        const auto title = call("add_title", {{"text", "Magic test"}, {"start", 0}, {"duration", 1}});
+        const QString clip = title.value("clips").toArray().first().toObject().value("id").toString();
+        const QString precomp = call("precompose", {{"clip_ids", QJsonArray{clip}}})
+                                    .value("composition").toString();
+        QVERIFY(!precomp.isEmpty());
+        const auto before = call("get_project", {}).value("clips").toArray();
+        QVERIFY(call("switch_composition", {{"target", precomp}}).value("ok").toBool());
+        QVERIFY(errorOf("auto_edit", {}).contains("Main Comp"));
+        QVERIFY(!c->magicRunning());
+        QVERIFY(call("set_track", {{"track", "A1"}, {"gain_db", -8}}).value("ok").toBool());
+        const auto audio = call("get_project", {}).value("tracks").toObject().value("audio").toArray();
+        QCOMPARE(audio.first().toObject().value("gain_db").toDouble(), -8.0);
+        QVERIFY(call("switch_composition", {{"target", "main"}}).value("ok").toBool());
+        QCOMPARE(call("get_project", {}).value("clips").toArray(), before);
+    }
+
     void timelineTools()
     {
         QVERIFY(call("new_project", {{"width", 1280}, {"height", 720}, {"fps", 30}}).value("ok").toBool());
@@ -674,7 +852,9 @@ private slots:
         QVERIFY(!call("get_settings", {}).value("autosave").toBool());
         QCOMPARE(call("get_settings", {}).value("media_layout").toString(), QStringLiteral("list"));
         QVERIFY(call("set_settings", {{"autosave", true}, {"media_layout", "thumbnails"}}).value("ok").toBool());
-        QVERIFY(errorOf("reload_media", {{"folders", QJsonArray{"C:/nowhere"}}}).contains("not supported"));
+        QVERIFY(errorOf("reload_media", {{"folders", QJsonArray{"C:/nowhere"}}}).contains("could not be found"));
+        QVERIFY(call("set_ui", {{"cancel_tracking", true}}).value("ok").toBool());
+        QVERIFY(!call("get_ui", {}).value("tracking").toObject().value("running").toBool());
     }
 
     void readOnlyCatalogues()

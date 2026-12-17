@@ -129,9 +129,11 @@ void registerRead(Registry &r, Context &ctx)
             QJsonObject o = assetJson(a);
             if (const QString note = mediaNote(a); !note.isEmpty())
                 o.insert("notes", note);
+            if (const QString folder = x->c.mediaFolderFor(a); !folder.isEmpty())
+                o.insert("folder", folder);
             media.append(o);
         }
-        return QJsonObject{{"media", media}};
+        return QJsonObject{{"media", media}, {"folders", QJsonArray::fromVariantList(x->c.linkedFolders())}};
     });
 
     r.sync.insert("get_frame", [x](const QJsonObject &a) -> QJsonValue {
@@ -318,10 +320,12 @@ void registerRead(Registry &r, Context &ctx)
                            {"playing", x->c.playing()},
                            {"snapping", x->c.snapping()},
                            {"preview_resolution", QStringList{"full", "half", "third", "quarter"}.value(std::clamp(x->c.previewDivisor(), 1, 4) - 1)},
+                           {"preview_cache", QJsonObject::fromVariantMap(x->c.previewCache())},
                            {"selection", QJsonArray::fromStringList(x->c.selection())},
                            {"active_tab", x->c.activeTab()},
                            {"composition", x->s().activeCompositionId()},
                            {"exporting", x->c.exporting()},
+                           {"tracking", QJsonObject{{"running", x->c.tracking()}, {"progress", x->c.trackingProgress()}}},
                            {"status", x->c.status()}};
     });
 

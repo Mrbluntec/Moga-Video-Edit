@@ -10,13 +10,13 @@ ComboBox {
     focusPolicy: Qt.NoFocus
     leftPadding: 0
     rightPadding: 0
-    indicator: Text {
+    indicator: TransportIcon {
         x: combo.width - width - 7
         anchors.verticalCenter: parent.verticalCenter
-        text: "⌄"
-        color: Theme.dim
-        font.pixelSize: 11
-        bottomPadding: 4
+        name: "chevronDown"
+        tint: Theme.dim
+        width: 12
+        height: 12
     }
     background: Rectangle {
         radius: 6

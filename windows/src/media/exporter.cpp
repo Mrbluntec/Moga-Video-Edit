@@ -104,6 +104,51 @@ struct Settings {
     bool crop;
     double reframeX, reframeY;
     float gain; // linear, applied to the mixed sound
+    std::optional<double> limitDB;
+};
+
+// Used for both loudness analysis and encoding. Prime the limiter with real input before emitting
+// any samples, then feed its zero-padded tail so frame count and output timestamps stay unchanged.
+class ExportAudio {
+public:
+    ExportAudio(const Project &project, const Settings &settings, int64_t total)
+        : m_project(project), m_settings(settings), m_total(total)
+    {
+        if (settings.limitDB)
+            m_limiter.emplace(*settings.limitDB);
+    }
+
+    void read(float *stereo, int count)
+    {
+        if (m_limiter && m_read == 0) {
+            std::array<float, PeakLimiter::kLatency * 2> preroll{};
+            fill(preroll.data(), PeakLimiter::kLatency);
+        }
+        fill(stereo, count);
+    }
+
+private:
+    void fill(float *stereo, int count)
+    {
+        const int real = int(std::clamp<int64_t>(m_total - m_read, 0, count));
+        if (real) {
+            m_mixer.mix(m_project, m_settings.comp, m_settings.start + double(m_read) / AudioMixer::kSampleRate, real, stereo);
+            if (m_settings.gain != 1.f)
+                for (int i = 0; i < real * 2; ++i)
+                    stereo[i] *= m_settings.gain;
+        }
+        std::fill(stereo + real * 2, stereo + count * 2, 0.f);
+        m_read += count;
+        if (m_limiter)
+            m_limiter->process(stereo, count);
+    }
+
+    const Project &m_project;
+    const Settings &m_settings;
+    int64_t m_total;
+    int64_t m_read = 0;
+    AudioMixer m_mixer;
+    std::optional<PeakLimiter> m_limiter;
 };
 
 enum class Result { Done, Cancelled, Failed, EncoderFailed };
@@ -323,19 +368,16 @@ Result writeMovie(const Project &project, const Settings &s, const char *encoder
     }
 
     FrameRenderer renderer;
-    AudioMixer mixer;
     std::vector<float> mixed(size_t(samples) * 2);
     const double fps = av_q2d(s.rate);
     const int64_t totalSamples = audio ? std::llround(double(s.frames) / fps * AudioMixer::kSampleRate) : 0;
+    ExportAudio mix(project, s, totalSamples);
     int64_t written = 0;
 
     const auto writeSound = [&](int64_t until) -> int {
         while (written < until) {
             const int count = int(std::min<int64_t>(samples, totalSamples - written));
-            mixer.mix(project, s.comp, s.start + double(written) / AudioMixer::kSampleRate, count, mixed.data());
-            if (s.gain != 1.f)
-                for (int i = 0; i < count * 2; ++i)
-                    mixed[size_t(i)] *= s.gain;
+            mix.read(mixed.data(), count);
             if (const int r = av_frame_make_writable(sound.get()); r < 0)
                 return r;
             sound->nb_samples = count;
@@ -660,31 +702,49 @@ bool exportMovie(const Project &project, const QString &compId, const ExportOpti
     if (options.loudness < 0 && s.sound != AV_CODEC_ID_NONE) {
         base = 0.1;
         const int64_t total = std::llround(double(s.frames) / av_q2d(s.rate) * AudioMixer::kSampleRate);
-        AudioMixer mixer;
-        LoudnessMeter meter;
         std::vector<float> block(size_t(4800) * 2);
-        for (int64_t at = 0; at < total;) {
-            if (report && !report(0.1 * double(at) / double(std::max<int64_t>(1, total))))
-                return fail(QStringLiteral("Export cancelled"));
-            const int n = int(std::min<int64_t>(4800, total - at));
-            mixer.mix(project, s.comp, s.start + double(at) / AudioMixer::kSampleRate, n, block.data());
-            meter.push(block.data(), n);
-            at += n;
-        }
-        const double measured = meter.integrated();
-        double gainDB = 0;
-        bool limited = false;
-        if (std::isfinite(measured)) {
-            gainDB = options.loudness - measured;
-            const double ceiling = std::pow(10.0, -1.0 / 20.0); // -1 dBFS, a stand-in for -1 dBTP
-            if (meter.samplePeak() > 0 && std::pow(10.0, gainDB / 20.0) * meter.samplePeak() > ceiling) {
-                gainDB = 20 * std::log10(ceiling / meter.samplePeak());
-                limited = true;
+        const auto measure = [&](int pass) -> std::optional<LoudnessMeter> {
+            ExportAudio mix(project, s, total);
+            LoudnessMeter meter;
+            for (int64_t at = 0; at < total;) {
+                if (report && !report(0.02 * (pass + double(at) / double(total))))
+                    return std::nullopt;
+                const int n = int(std::min<int64_t>(4800, total - at));
+                mix.read(block.data(), n);
+                meter.push(block.data(), n);
+                at += n;
             }
+            return meter;
+        };
+        const auto first = measure(0);
+        if (!first)
+            return fail(QStringLiteral("Export cancelled"));
+        const double measured = first->integrated();
+        double normalized = measured;
+        double gainDB = 0;
+        if (std::isfinite(measured)) {
+            gainDB = std::min(options.loudness - measured, 40.0);
             s.gain = float(std::pow(10.0, gainDB / 20.0));
+            normalized = measured + gainDB;
+            constexpr double ceiling = -1.0;
+            if (s.gain * first->truePeak() > std::pow(10.0, ceiling / 20.0)) {
+                s.limitDB = ceiling;
+                for (int pass = 1; pass <= 4; ++pass) {
+                    const auto limited = measure(pass);
+                    if (!limited)
+                        return fail(QStringLiteral("Export cancelled"));
+                    normalized = limited->integrated();
+                    const double shortfall = options.loudness - normalized;
+                    const double nextGain = std::min(gainDB + shortfall, 40.0);
+                    if (pass == 4 || !std::isfinite(normalized) || std::abs(shortfall) < 0.1 || gainDB == nextGain)
+                        break;
+                    gainDB = nextGain;
+                    s.gain = float(std::pow(10.0, gainDB / 20.0));
+                }
+            }
         }
         if (options.report)
-            *options.report = {measured, gainDB, std::isfinite(measured) ? measured + gainDB : measured, limited};
+            *options.report = {measured, gainDB, normalized, s.limitDB.has_value()};
     }
     const std::function<bool(double)> scaled = report ? std::function<bool(double)>([&](double v) {
         return report(base + (1 - base) * v);

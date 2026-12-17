@@ -264,7 +264,8 @@ QString finish(EditSession &session, const QString &clipId, const Measurement &m
 
 } // namespace
 
-QJsonObject measureClip(const Project &project, const QString &clipId, bool planar, QString *note, QString *error)
+QJsonObject measureClip(const Project &project, const QString &clipId, bool planar, QString *note, QString *error,
+                        const std::function<bool(int, int)> &progress)
 {
     QJsonObject existing;
     for (const Clip &c : project.clips)
@@ -287,8 +288,24 @@ QJsonObject measureClip(const Project &project, const QString &clipId, bool plan
     used.y = existing.value("y").toDouble(0.5);
     used.size = std::clamp(existing.value("size").toDouble(0.12), 0.03, 0.5);
     const int anchor = planar ? 0 : frameAt(*p, existing.value("anchor").toDouble());
-    const Measurement m = planar ? measurePlanar(p->local, decoder(*p, video))
-                                 : measurePoint(p->local, anchor, used, decoder(*p, video));
+    const auto decode = decoder(*p, video);
+    int processed = 0;
+    const int total = int(p->local.size());
+    bool cancelled = false;
+    const FrameSource frames = [&](int index) -> GrayImage {
+        if (cancelled || (progress && !progress(processed, total))) {
+            cancelled = true;
+            return {};
+        }
+        ++processed;
+        return decode(index);
+    };
+    const Measurement m = planar ? measurePlanar(p->local, frames)
+                                 : measurePoint(p->local, anchor, used, frames);
+    if (cancelled || (progress && !progress(processed, total))) {
+        if (error) *error = QStringLiteral("Tracking cancelled.");
+        return {};
+    }
     if (!m.ok()) {
         if (error) *error = QStringLiteral("The target is outside the picture, or it was lost at once.");
         return {};

@@ -45,7 +45,8 @@ Measurement measurePlanar(const std::vector<double> &times, const FrameSource &f
 // Measures a clip of a project copy without touching any session (safe on a worker thread): the point
 // of the clip's own target, or the camera motion when `planar`. Returns the fields to store in the clip's
 // "track" object; empty with `*error` set means it failed.
-QJsonObject measureClip(const Project &project, const QString &clipId, bool planar, QString *note, QString *error);
+QJsonObject measureClip(const Project &project, const QString &clipId, bool planar, QString *note, QString *error,
+                        const std::function<bool(int processed, int total)> &progress = {});
 
 // Clip level. `from`/`to` are seconds from the clip start (to < 0 is the end). They decode the clip's
 // footage, store the measurement and, when `region` is given, the new target, as one undo step.

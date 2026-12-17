@@ -1,6 +1,6 @@
 # Windows code signing: what is needed (nothing is signed yet)
 
-Status: `MogaVideoEdit-1.0.0-Setup.exe` and `moga_video_edit.exe` are **unsigned**. Windows SmartScreen shows
+Status: `MogaVideoEdit-1.1.0-Setup.exe` and `moga_video_edit.exe` are **unsigned**. Windows SmartScreen shows
 "Windows protected your PC / Unknown publisher" and the UAC prompt reads "Unknown publisher". This page says what to
 buy, how to sign, and where the signing steps plug into `windows/tools/`. No certificate exists and no signing was run.
 Prices and policies below are from general knowledge, not checked against a vendor today: confirm them before buying.
@@ -47,7 +47,7 @@ Order matters: sign the binaries first, then build the installer, then sign the 
 4. Check the result:
 
    ```
-   signtool verify /pa /v windows\dist\installer\MogaVideoEdit-1.0.0-Setup.exe
+   signtool verify /pa /v windows\dist\installer\MogaVideoEdit-1.1.0-Setup.exe
    ```
 
    Also look at file Properties > Digital Signatures, and install once on a clean PC to see the SmartScreen text.

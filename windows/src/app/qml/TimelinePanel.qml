@@ -323,6 +323,7 @@ Rectangle {
     // Toolbar
     Row {
         id: leftTools
+        objectName: "timelineEditTools"
         x: 8
         y: timeline.toolbarY + (timeline.toolbarHeight - height) / 2
         height: 24
@@ -356,7 +357,7 @@ Rectangle {
             active: timeline.penActive
             onClicked: timeline.penToggled()
         }
-        Item { width: 8; height: 1 }
+        Item { visible: timeline.width >= 520; width: 8; height: 1 }
         ToolButton {
             text: "Split"
             tip: "Split at Playhead"
@@ -364,40 +365,44 @@ Rectangle {
         }
         ToolButton {
             text: "Pre-comp"
+            visible: timeline.width >= 520
             enabled: timeline.controller.selection.length > 0
             onClicked: timeline.controller.precomposeSelection()
         }
         ToolButton {
             text: "Delete"
+            visible: timeline.width >= 520
             enabled: timeline.controller.selection.length > 0
             onClicked: timeline.controller.deleteSelection(false)
         }
-        Item { width: 8; height: 1 }
+        Item { visible: timeline.width >= 620; width: 8; height: 1 }
         ToolButton {
             text: "T  Text"
+            visible: timeline.width >= 620
             onClicked: timeline.controller.addTitle()
         }
         ToolButton {
             text: "■  Solid"
+            visible: timeline.width >= 620
             onClicked: timeline.controller.addSolid()
         }
         ToolButton {
             objectName: "camChip"
-            visible: timeline.width >= 900
+            visible: timeline.width >= 1050
             text: "Cam"
             tip: "New 3D Camera (50 mm)"
             onClicked: timeline.controller.addCamera3D(50)
         }
         ToolButton {
             objectName: "lightChip"
-            visible: timeline.width >= 900
+            visible: timeline.width >= 1050
             text: "Light"
             tip: "New 3D Light (point)"
             onClicked: timeline.controller.addLight3D("point")
         }
         ToolButton {
             objectName: "nullChip"
-            visible: timeline.width >= 900
+            visible: timeline.width >= 1050
             text: "Null"
             tip: "New 3D Null Object"
             onClicked: timeline.controller.addNull3D()
@@ -430,17 +435,18 @@ Rectangle {
     Row {
         anchors.right: parent.right
         id: viewTools
+        objectName: "timelineViewTools"
         anchors.rightMargin: 8
         y: timeline.toolbarY + (timeline.toolbarHeight - 24) / 2
         spacing: 4
         ToolButton {
-            visible: timeline.width >= 900 // narrower, the "+ Video" / "+ Audio" rows under the tracks do this
+            visible: timeline.width >= 1050
             text: "+ V"
             tip: "Add Video Track"
             onClicked: timeline.controller.addTrack("video")
         }
         ToolButton {
-            visible: timeline.width >= 900 // narrower, the "+ Video" / "+ Audio" rows under the tracks do this
+            visible: timeline.width >= 1050
             text: "+ A"
             tip: "Add Audio Track"
             onClicked: timeline.controller.addTrack("audio")
@@ -453,6 +459,7 @@ Rectangle {
         }
         ToolButton {
             objectName: "stickyChip"
+            visible: timeline.width >= 800
             text: "Sticky"
             tip: "Sticky Edges (Shift+R)"
             active: timeline.sticky
@@ -460,6 +467,7 @@ Rectangle {
         }
         ToolButton {
             objectName: "stripChip"
+            visible: timeline.width >= 800
             text: "Strip"
             tip: "Filmstrips"
             active: timeline.filmstrips
@@ -467,6 +475,7 @@ Rectangle {
         }
         ToolButton {
             objectName: "audioChip"
+            visible: timeline.width >= 800
             text: "Audio"
             tip: "Audio Scrubbing (Shift+S): hear sound while dragging the playhead or skimming"
             active: timeline.audioScrub
@@ -474,6 +483,7 @@ Rectangle {
         }
         ToolButton {
             text: "Skim"
+            visible: timeline.width >= 800
             tip: "Skimming (K)"
             active: timeline.skimming
             onClicked: timeline.toggleSkimming()
@@ -494,6 +504,7 @@ Rectangle {
             onClicked: timeline.fit()
         }
         Text {
+            visible: timeline.width >= 620
             anchors.verticalCenter: parent.verticalCenter
             leftPadding: 6
             text: timeline.controller.playheadTimecode
@@ -532,6 +543,29 @@ Rectangle {
             width: timeline.laneWidth
             height: parent.height
             clip: true
+
+            Repeater {
+                model: timeline.controller.diskPreviewRanges
+                delegate: Rectangle {
+                    required property var modelData
+                    x: modelData[0] * timeline.pps - timeline.scrollX
+                    width: Math.max(1, (modelData[1] - modelData[0]) * timeline.pps)
+                    anchors.bottom: parent.bottom
+                    height: 2
+                    color: "#5697d5"
+                }
+            }
+            Repeater {
+                model: timeline.controller.cachedPreviewRanges
+                delegate: Rectangle {
+                    required property var modelData
+                    x: modelData[0] * timeline.pps - timeline.scrollX
+                    width: Math.max(1, (modelData[1] - modelData[0]) * timeline.pps)
+                    anchors.bottom: parent.bottom
+                    height: 2
+                    color: "#56b875"
+                }
+            }
 
             Rectangle {
                 visible: timeline.limits.hasIn || timeline.limits.hasOut
@@ -1299,7 +1333,7 @@ Rectangle {
         Repeater {
             model: timeline.propList
             delegate: Item {
-                id: strip
+                id: propertyStrip
                 required property var modelData
                 z: 1
                 y: timeline.propTop(modelData)
@@ -1307,12 +1341,12 @@ Rectangle {
                 height: timeline.propHeight
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border; opacity: 0.4 }
                 Repeater {
-                    model: strip.modelData.keys
+                    model: propertyStrip.modelData.keys
                     delegate: Item {
                         id: dot
                         required property var modelData
                         property real shift: 0
-                        objectName: "propDot_" + strip.modelData.key
+                        objectName: "propDot_" + propertyStrip.modelData.key
                         x: modelData.time * timeline.pps - timeline.scrollX + shift - 7
                         y: 5
                         width: 14
@@ -1325,7 +1359,7 @@ Rectangle {
                             onPressed: mouse => from = mapToItem(lanes, mouse.x, 0).x
                             onPositionChanged: mouse => dot.shift = mapToItem(lanes, mouse.x, 0).x - from
                             onReleased: {
-                                const controller = timeline.controller, key = strip.modelData.key
+                                const controller = timeline.controller, key = propertyStrip.modelData.key
                                 const k = dot.modelData, moved = dot.shift / timeline.pps
                                 if (Math.abs(dot.shift) < 3) {
                                     dot.shift = 0
@@ -1689,7 +1723,7 @@ Rectangle {
                 Repeater {
                     model: ["white", "yellow", "green", "blue", "purple", "red"]
                     delegate: Rectangle {
-                        id: dot
+                        id: tintDot
                         required property string modelData
                         objectName: "markerTint_" + modelData
                         readonly property bool on: markerPanel.marker?.tint === modelData
@@ -1697,8 +1731,8 @@ Rectangle {
                         color: "transparent"
                         border.width: on ? 1.5 : 0
                         border.color: Theme.text
-                        Rectangle { anchors.centerIn: parent; width: 15; height: 15; radius: 8; color: timeline.tintColors[dot.modelData] }
-                        TapHandler { onTapped: timeline.controller.setMarkerTint(markerPanel.markerId, dot.modelData) }
+                        Rectangle { anchors.centerIn: parent; width: 15; height: 15; radius: 8; color: timeline.tintColors[tintDot.modelData] }
+                        TapHandler { onTapped: timeline.controller.setMarkerTint(markerPanel.markerId, tintDot.modelData) }
                         ToolTip.visible: dotHover.hovered
                         ToolTip.text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
                         HoverHandler { id: dotHover }

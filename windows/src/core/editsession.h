@@ -97,6 +97,7 @@ public:
     bool removeAssets(const QStringList &assetIds); // the same for several, as one undo step
     // Points an existing asset at another file (or re-reads it). Like importing, not an undo step.
     bool updateAsset(const MediaAsset &asset);
+    void setLinkedFolders(const QJsonArray &folders);
 
     // --- Clips ----------------------------------------------------------------------------------
     // An empty trackId picks a free track (creating one if needed). Returns the new clip's id; a

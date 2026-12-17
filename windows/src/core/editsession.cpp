@@ -1358,6 +1358,8 @@ void EditSession::pushUndo(Project before, quint64 revision, const QString &name
 void EditSession::restore(Project project)
 {
     const Project &now = m_document.project;
+    if (now.raw.contains("folders"))
+        project.raw.insert("folders", now.raw.value("folders"));
     QHash<QString, MediaAsset> current;
     QSet<QString> earlier;
     for (const MediaAsset &a : now.assets)
@@ -1649,6 +1651,15 @@ bool EditSession::removeAssets(const QStringList &assetIds)
         removeEverywhere(p, [&](const Clip &c) { return c.assetId && assetIds.contains(*c.assetId); });
         return true;
     });
+}
+
+void EditSession::setLinkedFolders(const QJsonArray &folders)
+{
+    auto &raw = m_document.project.raw;
+    if (raw.value("folders").toArray() == folders)
+        return;
+    raw.insert("folders", folders);
+    m_libraryRevision = ++m_counter;
 }
 
 bool EditSession::updateAsset(const MediaAsset &asset)

@@ -99,6 +99,17 @@ private slots:
         QVERIFY(tracking::measureClip(s.project(), id, false, &note, &error).isEmpty()); // no target yet
         QVERIFY(error.contains("target"));
         QVERIFY(s.setTrackTarget(id, 0.5, 0.5, 0.2));
+        for (const bool planar : {false, true}) {
+            int last = -1;
+            const auto stopAfterFirst = [&](int processed, int total) {
+                if (total > 1)
+                    last = processed;
+                return processed < 1;
+            };
+            QVERIFY(tracking::measureClip(s.project(), id, planar, &note, &error, stopAfterFirst).isEmpty());
+            QCOMPARE(last, 1);
+            QCOMPARE(error, QStringLiteral("Tracking cancelled."));
+        }
         const QJsonObject point = tracking::measureClip(s.project(), id, false, &note, &error);
         QVERIFY2(point.value("samples").toArray().size() >= 2, qPrintable(error));
         QVERIFY(!note.isEmpty());

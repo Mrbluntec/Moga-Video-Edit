@@ -18,6 +18,7 @@
 #include <QMouseEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QTemporaryDir>
 
 #include <cmath>
 #include <cstdio>
@@ -1434,6 +1435,23 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         c.addAssetToTimeline(footage, 0);
         spin(150);
         check(shown("trackCamera"), "inspector offers tracking on video");
+        check(item("matchColorButton"), "inspector offers AI Color Match on video");
+        QImage warmReference(96, 64, QImage::Format_RGB32);
+        for (int y = 0; y < warmReference.height(); ++y)
+            for (int x = 0; x < warmReference.width(); ++x)
+                warmReference.setPixel(x, y, qRgb(80 + x, 40 + x / 2, 20 + y / 3));
+        const QString warmReferencePath = out.filePath("color-match-reference.png");
+        if (check(warmReference.save(warmReferencePath), "save the color reference")) {
+            c.matchColor(c.selection(), QString(), QUrl::fromLocalFile(warmReferencePath));
+            const QString bakedLook = c.selected().value("grade").toMap().value("look").toString();
+            if (check(!c.statusIsError() && bakedLook.endsWith(".cube") && QFileInfo::exists(bakedLook),
+                      "inspector reference applies a baked look")) {
+                check(c.undoName() == QStringLiteral("Color Match"), "color match has one named undo step");
+                c.undo();
+                check(c.selected().value("grade").toMap().value("look").toString().isEmpty(),
+                      "one undo restores the color grade");
+            }
+        }
 
         // The midtones wheel, dragged with the mouse: find it, open only the Color section and scroll to it.
         if (QQuickItem *wheel = item("wheel_midtones"); check(wheel, "color wheel")) {
@@ -1471,6 +1489,12 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
 
         c.setClipValue("track.size", 0.2);
         check(near(c.selected().value("track").toMap().value("size").toDouble(), 0.2), "track target set");
+        const auto beforeTracking = c.session().revision();
+        c.runTracking(false);
+        check(c.tracking() && shown("trackCancel") && shown("trackProgress"), "tracking offers cancel and progress");
+        c.cancelTracking();
+        check(waitFor([&] { return !c.tracking(); }, 60'000) && c.session().revision() == beforeTracking,
+              "cancelling tracking preserves the edit");
         c.runTracking(false);
         check(c.tracking() && waitFor([&] { return !c.tracking(); }, 60'000), "point tracking finishes");
         const auto samples = [&] { return c.selected().value("track").toMap().value("samples").toInt(); };
@@ -1528,6 +1552,15 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     check(window->grabWindow().save(out.filePath("home.png")), "home screenshot");
     window->setProperty("showHome", false);
     QObject *workspace = window->findChild<QObject *>("editingWorkspace");
+    auto *magicButton = window->findChild<QQuickItem *>("magicButton");
+    QObject *magicPopup = window->findChild<QObject *>("magicPopup");
+    if (check(magicButton && magicPopup, "Magic button and popup exist")) {
+        spin(50);
+        input.click(magicButton->mapToScene(QPointF(magicButton->width() / 2, magicButton->height() / 2)));
+        spin(100);
+        check(magicPopup->property("visible").toBool(), "Magic opens from the toolbar");
+        QMetaObject::invokeMethod(magicPopup, "close");
+    }
     for (const QString &preset : {QStringLiteral("premiere"), QStringLiteral("audio"), QStringLiteral("editing")}) {
         const bool applied = workspace && QMetaObject::invokeMethod(workspace, "applyPreset", Q_ARG(QVariant, QVariant(preset)));
         spin(150);
@@ -1760,6 +1793,54 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     effectChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
     audioChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")));
     captionChecks(c, window, input, QUrl::fromLocalFile(media.filePath("a_clip.mp4")), out.filePath("transcripts"));
+
+    QTemporaryDir folder;
+    if (check(folder.isValid(), "linked media test folder exists")) {
+        const QString file = QDir(folder.path()).filePath(QStringLiteral("linked-clip.mp4"));
+        if (check(QFile::copy(media.filePath("a_clip.mp4"), file), "linked media fixture copied")) {
+            c.newProject(640, 360, 30);
+            window->setProperty("showHome", false);
+            auto *workspace = window->findChild<QObject *>("editingWorkspace");
+            if (workspace)
+                QMetaObject::invokeMethod(workspace, "applyPreset", Q_ARG(QVariant, QVariant(QStringLiteral("editing"))));
+            check(c.linkFolder(QUrl::fromLocalFile(folder.path())), "link folder in the editor");
+            spin(120);
+            QQuickItem *picker = find(window->contentItem(), QStringLiteral("linkedFolderPicker"));
+            check(picker && picker->isVisible() && c.media().size() == 1, "Media panel shows linked folders and contents");
+
+            const QSize original = window->size();
+            const QSize minSize = window->minimumSize();
+            window->setMinimumSize(QSize(1, 1));
+            window->resize(760, 440);
+            spin(200);
+            for (const QString &name : {QStringLiteral("mediaDock"), QStringLiteral("programDock"),
+                                        QStringLiteral("inspectorDock"), QStringLiteral("timeline")}) {
+                const QQuickItem *pane = find(window->contentItem(), name);
+                const auto bounds = pane ? pane->mapRectToScene(QRectF(0, 0, pane->width(), pane->height())) : QRectF();
+                check(pane && pane->isVisible() && bounds.width() > 0 && bounds.height() > 0
+                      && bounds.left() >= -1 && bounds.right() <= window->width() + 1
+                      && bounds.top() >= -1 && bounds.bottom() <= window->height() + 1,
+                      qPrintable(QStringLiteral("compact workspace fits %1").arg(name)));
+            }
+            const auto controlsFit = [window](const QString &leftName, const QString &rightName) {
+                const auto *left = find(window->contentItem(), leftName);
+                const auto *right = find(window->contentItem(), rightName);
+                return left && right && left->mapToScene(QPointF(left->width(), 0)).x()
+                    < right->mapToScene(QPointF()).x();
+            };
+            check(controlsFit("timelineEditTools", "timelineViewTools"), "compact timeline controls do not overlap");
+            check(controlsFit("viewerTimeControls", "viewerOptions"), "compact timecode and viewer options do not overlap");
+            const auto *stage = find(window->contentItem(), QStringLiteral("previewStage"));
+            const auto *importButton = find(window->contentItem(), QStringLiteral("viewerImport"));
+            check(stage && importButton && importButton->isVisible()
+                  && stage->mapRectToScene(QRectF(0, 0, stage->width(), stage->height()))
+                         .contains(importButton->mapRectToScene(QRectF(0, 0, importButton->width(), importButton->height()))),
+                  "compact viewer keeps its import action inside the preview");
+            check(window->grabWindow().save(out.filePath("compact-workspace.png")), "compact workspace screenshot");
+            window->setMinimumSize(minSize);
+            window->resize(original);
+        }
+    }
     for (const QString &warning : warnings)
         std::printf("     %s\n", qPrintable(warning));
     check(warnings.isEmpty(), "no QML warnings");

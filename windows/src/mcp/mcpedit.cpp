@@ -1,5 +1,4 @@
-#include "colormatch.h"
-#include "thumbnail.h"
+#include <QDir>
 #include "motiontools.h"
 #include "exporter.h"
 #include "mcpinternal.h"
@@ -12,12 +11,8 @@
 #include "particles.h"
 #include "levels.h"
 
-#include <QImageReader>
-#include <QStandardPaths>
-#include <QDirIterator>
 #include <QJsonDocument>
 #include <QFileInfo>
-#include <QStandardPaths>
 #include <QUrl>
 
 #include <algorithm>
@@ -176,22 +171,6 @@ QJsonArray applyKeyframes(Context &x, const QString &clipId, const QJsonArray &i
     return results;
 }
 
-QJsonArray expandFolder(const QString &path, QList<QUrl> &urls)
-{
-    QJsonArray skipped;
-    const QFileInfo info(path);
-    if (info.isDir()) {
-        QDirIterator it(path, QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext() && urls.size() < 5000)
-            urls << QUrl::fromLocalFile(it.next());
-    } else if (info.isFile()) {
-        urls << QUrl::fromLocalFile(info.absoluteFilePath());
-    } else {
-        skipped.append(path);
-    }
-    return skipped;
-}
-
 const QStringList &matteModes()
 {
     static const QStringList modes{"alpha", "alphaInverted", "luma", "lumaInverted"};
@@ -211,13 +190,22 @@ void registerEdit(Registry &r, Context &ctx)
             throw ToolError{QStringLiteral("paths is needed.")};
         QList<QUrl> urls;
         QJsonArray missing;
-        for (const QString &p : paths)
-            for (const QJsonValue &m : expandFolder(p, urls))
-                missing.append(m);
         QStringList before;
         for (const MediaAsset &asset : x->s().project().assets)
             before << asset.id;
-        x->c.importUrls(urls);
+        for (const QString &path : paths) {
+            const QFileInfo item(path);
+            if (item.isDir()) {
+                if (!x->c.linkFolder(QUrl::fromLocalFile(item.absoluteFilePath())))
+                    missing.append(path);
+            } else if (item.isFile()) {
+                urls.append(QUrl::fromLocalFile(item.absoluteFilePath()));
+            } else {
+                missing.append(path);
+            }
+        }
+        if (!urls.isEmpty())
+            x->c.importUrls(urls);
         QJsonArray imported;
         for (const MediaAsset &asset : x->s().project().assets)
             if (!before.contains(asset.id))
@@ -229,22 +217,45 @@ void registerEdit(Registry &r, Context &ctx)
     });
 
     r.sync.insert("remove_media", [x](const QJsonObject &a) -> QJsonValue {
-        const QStringList ids = stringList(a, "asset_ids");
-        if (ids.isEmpty())
-            throw ToolError{QStringLiteral("asset_ids is needed (folders are not supported on Windows yet).")};
+        const QStringList folders = stringList(a, "folders");
+        QStringList ids = stringList(a, "asset_ids");
+        if (ids.isEmpty() && folders.isEmpty())
+            throw ToolError{QStringLiteral("Supply asset_ids or linked folders.")};
+        const auto linked = x->c.linkedFolders();
+        for (const auto &folder : folders) {
+            if (std::none_of(linked.cbegin(), linked.cend(), [&folder](const QVariant &entry) {
+                    return QDir::cleanPath(QDir::fromNativeSeparators(folder)).compare(
+                        entry.toMap().value("path").toString(), Qt::CaseInsensitive) == 0;
+                }))
+                throw ToolError{QStringLiteral("No linked folder at %1.").arg(folder)};
+        }
+        for (const auto &asset : x->s().project().assets) {
+            const auto root = x->c.mediaFolderFor(asset);
+            if (std::any_of(folders.cbegin(), folders.cend(), [&root](const QString &folder) {
+                    return root.compare(QDir::cleanPath(QDir::fromNativeSeparators(folder)), Qt::CaseInsensitive) == 0;
+                }))
+                ids.append(asset.id);
+        }
+        ids.removeDuplicates();
         for (const QString &id : ids)
             if (!x->s().project().asset(id))
                 throw ToolError{QStringLiteral("%1 is not a library item.").arg(id)};
         const int used = x->c.clipsUsing(ids);
         if (used > 0 && !a.value("remove_clips").toBool())
             throw ToolError{QStringLiteral("%1 clip(s) use these items: pass remove_clips: true to delete them too.").arg(used)};
-        x->c.removeAssets(ids);
-        return ok({{"removed", ids.size()}, {"clips_removed", used}});
+        for (const QString &folder : folders)
+            x->c.removeFolder(folder);
+        if (!ids.isEmpty())
+            x->c.removeAssets(ids);
+        return ok({{"removed", ids.size()}, {"clips_removed", used}, {"folders_removed", folders.size()}});
     });
 
     r.sync.insert("relink_media", [x](const QJsonObject &a) -> QJsonValue {
-        if (a.contains("folder"))
-            throw ToolError{QStringLiteral("not supported on Windows yet: relinking a folder")};
+        if (const auto folder = optString(a, "folder")) {
+            if (!x->c.relinkFolder(*folder, QUrl::fromLocalFile(requiredString(a, "path"))))
+                throw ToolError{x->c.status()};
+            return ok();
+        }
         const QString id = requiredString(a, "asset_id"), path = requiredString(a, "path");
         if (!x->s().project().asset(id))
             throw ToolError{QStringLiteral("%1 is not a library item.").arg(id)};
@@ -787,13 +798,15 @@ void registerEdit(Registry &r, Context &ctx)
     });
 
     r.sync.insert("reload_media", [x](const QJsonObject &a) -> QJsonValue {
-        if (!stringList(a, "folders").isEmpty())
-            throw ToolError{QStringLiteral("not supported on Windows yet: linked folders")};
+        const auto folders = stringList(a, "folders");
         QStringList ids = stringList(a, "asset_ids");
         for (const QString &id : ids)
             if (!x->s().project().asset(id))
                 throw ToolError{QStringLiteral("%1 is not a library item.").arg(id)};
-        if (ids.isEmpty())
+        for (const QString &folder : folders)
+            if (!x->c.reloadFolder(folder))
+                throw ToolError{x->c.status()};
+        if (ids.isEmpty() && folders.isEmpty())
             for (const MediaAsset &asset : x->s().project().assets)
                 ids << asset.id;
         x->c.reloadAssets(ids);
@@ -1137,122 +1150,14 @@ void registerEdit(Registry &r, Context &ctx)
         const QStringList ids = requireClips(*x, stringList(a, "clip_ids"), "clip_ids");
         if (ids.isEmpty())
             throw ToolError{QStringLiteral("clip_ids is needed.")};
-        EditSession &m = mut(*x);
-        const Project &p = m.project();
-        const auto clipOf = [&p](const QString &id) -> const Clip * {
-            for (const Clip &c : p.clips)
-                if (c.id == id)
-                    return &c;
-            return nullptr;
-        };
-        const auto pictured = [](const Clip &c) { return c.kind == "video" || c.kind == "image"; };
-        const auto at = optNumber(a, "reference_time", 0, 1.0e6);
-        const auto frameOf = [](const MediaAsset &asset, double seconds) {
-            if (asset.isOffline())
-                return QImage();
-            if (asset.kind == "image") {
-                QImageReader reader(asset.resolvedPath);
-                reader.setAutoTransform(true);
-                return reader.read();
-            }
-            if (asset.kind != "video")
-                return QImage();
-            return mediaFrameAt(asset.resolvedPath, std::clamp(seconds, 0.0, std::max(0.0, asset.duration - 0.05)),
-                                QSize(256, 256));
-        };
-        // The frame a clip shows at a timeline time (its middle by default).
-        const auto clipSamples = [&](const Clip &c, std::optional<double> time) {
-            const MediaAsset *asset = c.assetId ? p.asset(*c.assetId) : nullptr;
-            if (!asset)
-                return colormatch::Samples();
-            const double t = std::clamp(time.value_or(c.start + c.duration / 2), c.start, c.end());
-            const double file = c.raw.value("freeze").toBool() ? c.sourceStart : c.sourceStart + (t - c.start) * c.speed;
-            return colormatch::samples(frameOf(*asset, file));
-        };
-
-        colormatch::Samples reference;
-        QString referenceClip;
-        if (const auto id = optString(a, "reference_clip_id")) {
-            const Clip *c = clipOf(*id);
-            if (!c)
-                throw ToolError{QStringLiteral("No clip with id %1.").arg(*id)};
-            if (!pictured(*c))
-                throw ToolError{QStringLiteral("%1 has no picture to match.").arg(p.clipName(*c))};
-            referenceClip = *id;
-            reference = colormatch::graded(clipSamples(*c, at), c->raw.value("grade").toObject());
-        } else if (const auto id = optString(a, "reference_asset_id")) {
-            const MediaAsset *asset = p.asset(*id);
-            if (!asset)
-                throw ToolError{QStringLiteral("No library item with id %1.").arg(*id)};
-            reference = colormatch::samples(frameOf(*asset, at.value_or(asset->duration / 2)));
-        } else if (const auto path = optString(a, "reference_path")) {
-            if (!QFileInfo(*path).isFile())
-                throw ToolError{QStringLiteral("No file at %1.").arg(*path)};
-            QImageReader reader(*path);
-            reader.setAutoTransform(true);
-            reference = colormatch::samples(reader.read());
-        } else {
-            throw ToolError{QStringLiteral("Give reference_clip_id, reference_asset_id or reference_path.")};
-        }
-        if (reference.isEmpty())
-            throw ToolError{QStringLiteral("Couldn't read a frame of the reference.")};
-
-        const double strength = number(a, "strength", 1, 0, 1);
-        const bool sliders = a.value("sliders").toBool();
-        const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/ColorMatch";
-        const auto locked = [&p](const QString &trackId) {
-            for (const Track &t : p.videoTracks)
-                if (t.id == trackId)
-                    return t.locked;
-            return false;
-        };
-        QHash<QString, QJsonObject> grades;
-        QJsonArray matched;
-        const auto round3 = [](double v) { return std::round(v * 1000) / 1000; };
-        for (const QString &id : ids) {
-            const Clip *c = clipOf(id);
-            if (!c || !pictured(*c) || id == referenceClip || locked(c->trackId))
-                continue;
-            const colormatch::Samples source = clipSamples(*c, std::nullopt);
-            if (source.isEmpty())
-                continue;
-            const QJsonObject base = c->raw.value("grade").toObject();
-            const colormatch::Result result =
-                sliders ? colormatch::solve(source, reference, base, strength)
-                        : colormatch::solveFull(source, reference, base, strength, folder);
-            if (!result.error.isEmpty())
-                throw ToolError{result.error};
-            grades.insert(id, result.grade);
-            QJsonObject row{{"clip_id", id},
-                            {"look", result.grade.value("look").toString(QStringLiteral("none"))},
-                            {"difference_before", round3(result.before)},
-                            {"difference_after", round3(result.after)}};
-            for (const char *key : {"exposure", "contrast", "saturation", "temperature", "tint"})
-                row.insert(QLatin1String(key), round3(result.grade.value(QLatin1String(key)).toDouble()));
-            for (const char *key : {"shadows", "midtones", "highlights"}) {
-                const QJsonObject w = result.grade.value(QLatin1String(key)).toObject();
-                row.insert(QLatin1String(key), QJsonArray{w.value("x").toDouble(), w.value("y").toDouble()});
-            }
-            matched.append(row);
-        }
-        if (grades.isEmpty())
-            throw ToolError{QStringLiteral("No video or photo clip to match (titles, solids and sound have no color, "
-                                           "and locked tracks can't change).")};
-        m.change(QStringLiteral("Color Match"), [&grades](Project &project) {
-            bool changed = false;
-            for (Clip &c : project.clips) {
-                if (!grades.contains(c.id) || c.raw.value("grade").toObject() == grades.value(c.id))
-                    continue;
-                if (grades.value(c.id).isEmpty())
-                    c.raw.remove("grade");
-                else
-                    c.raw.insert("grade", grades.value(c.id));
-                changed = true;
-            }
-            return changed;
-        });
-        refresh(*x);
-        return QJsonObject{{"matched", matched}};
+        QString error;
+        const QJsonObject result = x->c.applyColorMatch(ids, optString(a, "reference_clip_id"),
+            optString(a, "reference_asset_id"), optString(a, "reference_path"),
+            optNumber(a, "reference_time", 0, 1.0e6), number(a, "strength", 1, 0, 1),
+            a.value("sliders").toBool(), error);
+        if (!error.isEmpty())
+            throw ToolError{error};
+        return result;
     });
 
     r.sync.insert("motion_depth", [x](const QJsonObject &a) -> QJsonValue {
@@ -1579,8 +1484,12 @@ void registerEdit(Registry &r, Context &ctx)
             if (const auto v = optBool(a, f.key))
                 if (*v != f.current)
                     m.setTrackFlag(id, f.flag, *v);
-        if (a.contains("gain_db"))
-            notApplied.append(QStringLiteral("gain_db: track level is not editable on Windows yet"));
+        if (const auto gain = optNumber(a, "gain_db", -60, 12)) {
+            if (track->kind != QLatin1String("audio"))
+                notApplied.append(QStringLiteral("gain_db: choose an audio track"));
+            else if (*gain != track->gainDB)
+                m.setTrackGain(id, *gain);
+        }
         if (a.contains("duck_under") || a.contains("duck_db")) {
             QString voice;
             if (const auto label = optString(a, "duck_under"); label && !label->isEmpty()) {
@@ -1599,13 +1508,50 @@ void registerEdit(Registry &r, Context &ctx)
     });
 
     r.sync.insert("set_marker", [x](const QJsonObject &a) -> QJsonValue {
-        if (a.contains("marker_id"))
-            throw ToolError{QStringLiteral("not supported on Windows yet: changing a marker (delete_markers, then set_marker again)")};
         const auto time = optNumber(a, "time", 0, 1.0e6);
+        const auto color = optString(a, "color");
+        const auto name = optString(a, "name");
+        if (const auto id = optString(a, "marker_id")) {
+            auto &session = mut(*x);
+            const auto &project = session.project();
+            const auto &markers = project.markers;
+            const auto matches = [&id](const Marker &marker) { return marker.id == *id; };
+            if (!markers)
+                throw ToolError{QStringLiteral("No marker %1 in the active composition.").arg(*id)};
+            const auto found = std::find_if(markers->cbegin(), markers->cend(), matches);
+            if (found == markers->cend())
+                throw ToolError{QStringLiteral("No marker %1 in the active composition.").arg(*id)};
+
+            Marker updated = *found;
+            if (time) {
+                const double snapped = std::round(*time * project.fps) / project.fps;
+                for (const Marker &other : *markers)
+                    if (other.id != *id && std::abs(other.time - snapped) < 0.5 / project.fps)
+                        throw ToolError{QStringLiteral("That frame already has a marker.")};
+                updated.time = snapped;
+            }
+            if (name) {
+                updated.name = name->trimmed();
+                if (updated.name.isEmpty() || updated.name.size() > 200)
+                    throw ToolError{QStringLiteral("The marker name must have 1 to 200 characters.")};
+            }
+            if (color) {
+                static const QStringList colors{"white", "yellow", "green", "blue", "purple", "red"};
+                if (!colors.contains(*color))
+                    throw ToolError{QStringLiteral("Color must be white, yellow, green, blue, purple or red.")};
+                updated.tint = *color;
+            }
+            session.change(QStringLiteral("Edit Marker"), [&](Project &p) {
+                *std::find_if(p.markers->begin(), p.markers->end(), matches) = updated;
+                return true;
+            });
+            refresh(*x);
+            return ok({{"marker", QJsonObject{{"id", updated.id}, {"time", updated.time},
+                                              {"name", updated.name}, {"color", updated.tint}}}});
+        }
         if (!time)
             throw ToolError{QStringLiteral("time is needed for a new marker.")};
-        const QString color = optString(a, "color").value_or(QStringLiteral("yellow"));
-        const QString id = mut(*x).addMarker(*time, optString(a, "name").value_or(QString()), color);
+        const QString id = mut(*x).addMarker(*time, name.value_or(QString()), color.value_or(QStringLiteral("yellow")));
         if (id.isEmpty())
             throw ToolError{QStringLiteral("The marker could not be added (color is white, yellow, green, blue, purple or red).")};
         refresh(*x);
@@ -1761,8 +1707,10 @@ void registerEdit(Registry &r, Context &ctx)
         }
         if (a.contains("select"))
             selectOnly(*x, requireClips(*x, stringList(a, "select")));
+        if (a.value("cancel_tracking").toBool())
+            x->c.cancelTracking();
         for (const QString &k : a.keys())
-            if (!QStringList{"snapping", "preview_resolution", "select"}.contains(k))
+            if (!QStringList{"snapping", "preview_resolution", "select", "cancel_tracking"}.contains(k))
                 notApplied.append(QStringLiteral("%1: this window setting is not driven by MCP on Windows yet").arg(k));
         QJsonObject o = ok();
         if (!notApplied.isEmpty())

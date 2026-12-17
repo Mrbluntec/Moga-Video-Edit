@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(moga_video_edit VERSION 1.0.0 LANGUAGES CXX)
+project(moga_video_edit VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,7 +73,7 @@ endif()
 if(MOGA_BUILD_APP)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Multimedia Qml Quick QuickControls2 QuickDialogs2 Network)
     # MCP server (HTTP on 127.0.0.1:47920): compiled into the app and, with the controller, into tst_mcp.
-    file(GLOB moga_mcp_sources CONFIGURE_DEPENDS src/mcp/*.cpp src/mcp/*.h)
+    file(GLOB moga_mcp_sources CONFIGURE_DEPENDS src/mcp/[a-z]*.cpp src/mcp/[a-z]*.h)
 
     qt_add_executable(moga_video_edit
         src/app/main.cpp src/app/recentprojects.h
@@ -133,7 +133,7 @@ if(MOGA_BUILD_TESTS)
         endif()
         qt_add_executable(${name} ${source})
         if(name STREQUAL "tst_mcp")
-            target_sources(${name} PRIVATE ${moga_mcp_sources} src/app/projectcontroller.h src/app/projectcontroller.cpp
+            target_sources(${name} PRIVATE ${moga_mcp_sources} src/app/projectcontroller.h src/app/projectcontroller.cpp src/app/recentprojects.h
                 src/app/captioncontroller.cpp src/app/player.h src/app/player.cpp)
             qt_add_resources(${name} mcp_catalog_test PREFIX /mcp BASE src/mcp FILES src/mcp/tools.json)
             target_include_directories(${name} PRIVATE src/app src/mcp)

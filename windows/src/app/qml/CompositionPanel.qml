@@ -95,6 +95,7 @@ PanelFrame {
 
         Item {
             id: stage
+            objectName: "previewStage"
             anchors.fill: parent
             anchors.margins: 16
             anchors.bottomMargin: transport.height + 16
@@ -192,6 +193,7 @@ PanelFrame {
                 spacing: 8
                 Canvas {
                     anchors.horizontalCenter: parent.horizontalCenter
+                    visible: stage.height >= 105
                     width: 44
                     height: 36
                     onPaint: {
@@ -211,6 +213,7 @@ PanelFrame {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
+                    visible: stage.height >= 76
                     text: "Start with your media"
                     color: Theme.text
                     font.pixelSize: 15
@@ -218,7 +221,8 @@ PanelFrame {
                 }
                 Text {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: 260
+                    visible: stage.height >= 150
+                    width: Math.min(260, Math.max(0, stage.width - 16))
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     text: "Import video, audio, images, or 3D models to begin editing."
@@ -226,7 +230,9 @@ PanelFrame {
                     font.pixelSize: 12
                 }
                 MogaButton {
+                    objectName: "viewerImport"
                     anchors.horizontalCenter: parent.horizontalCenter
+                    visible: stage.height >= implicitHeight
                     primary: true
                     implicitHeight: 30
                     text: "Import media"
@@ -242,7 +248,7 @@ PanelFrame {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: 76
+            height: width < 310 ? 64 : 76
             color: Theme.transport
 
             Rectangle {
@@ -252,11 +258,12 @@ PanelFrame {
             }
 
             Column {
+                objectName: "viewerTimeControls"
                 x: 14
                 y: transport.wide ? (transport.height - height) / 2 : transport.height - height - 2
                 spacing: 0
                 Item {
-                    width: Math.max(timecode.implicitWidth, typing.visible ? 130 : 0)
+                    width: Math.max(timecode.implicitWidth, typing.visible ? (transport.width < 320 ? 104 : 130) : 0)
                     height: timecode.implicitHeight
                     Text {
                         id: timecode
@@ -324,8 +331,8 @@ PanelFrame {
                     id: play
                     objectName: "playButton"
                     focusPolicy: Qt.NoFocus
-                    implicitWidth: 46
-                    implicitHeight: 46
+                    implicitWidth: transport.width < 310 ? 36 : 46
+                    implicitHeight: implicitWidth
                     padding: 0
                     onClicked: panel.controller.togglePlay()
                     contentItem: Item {
@@ -338,7 +345,7 @@ PanelFrame {
                         }
                     }
                     background: Rectangle {
-                        radius: 23
+                        radius: width / 2
                         color: play.down ? Qt.darker(Theme.text, 1.25) : Theme.text
                         border.width: 5
                         border.color: play.hovered ? Theme.control : Theme.button
@@ -359,11 +366,13 @@ PanelFrame {
             }
 
             Row {
+                objectName: "viewerOptions"
                 anchors.right: parent.right
                 anchors.rightMargin: 10
                 y: transport.wide ? (transport.height - height) / 2 : transport.height - height - 4
                 spacing: 6
                 Row {
+                    visible: transport.width >= 310
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
                     Repeater {
@@ -380,6 +389,7 @@ PanelFrame {
                 }
                 IconButton {
                     id: guidesButton
+                    visible: transport.width >= 245
                     objectName: "guidesButton"
                     anchors.verticalCenter: parent.verticalCenter
                     implicitWidth: 24
@@ -486,7 +496,8 @@ PanelFrame {
                 }
                 MogaCombo {
                     anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: 92
+                    visible: transport.width >= 208
+                    implicitWidth: transport.width >= 320 ? 92 : 64
                     implicitHeight: 22
                     objectName: "previewQuality"
                     model: ["Full", "Half", "Third", "Quarter"]
@@ -543,6 +554,7 @@ PanelFrame {
                     implicitWidth: 24
                     implicitHeight: 22
                     glyph: "loop"
+                    visible: transport.width >= 245
                     tip: "Loop playback (L)"
                     checked: panel.loop
                     onClicked: panel.loop = !panel.loop

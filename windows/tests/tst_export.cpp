@@ -105,7 +105,7 @@ QString writeSine(const QString &path, double seconds, double dbfs, double spike
 }
 
 // Integrated loudness of a 16-bit stereo WAV written by the exporter.
-double wavLoudness(const QString &path, double *peak = nullptr)
+double wavLoudness(const QString &path, double *peak = nullptr, double *truePeak = nullptr, int *sampleFrames = nullptr)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
@@ -123,6 +123,10 @@ double wavLoudness(const QString &path, double *peak = nullptr)
     m.push(v.data(), frames);
     if (peak)
         *peak = m.samplePeak();
+    if (truePeak)
+        *truePeak = m.truePeak();
+    if (sampleFrames)
+        *sampleFrames = frames;
     return m.integrated();
 }
 
@@ -424,7 +428,7 @@ private slots:
         QVERIFY(std::abs(video.report->reachedLUFS + 16.0) < 0.1);
         QVERIFY(facts(video.path).hasAudio);
 
-        // A peaky source cannot reach a high target without clipping: the gain is held back.
+        // A peaky source needs lookahead limiting to get near the loudness target without clipping.
         const QString hot = writeSine(dir.filePath("hot.wav"), 4, -30, 0.9);
         Project q = solidProject(hot);
         q.clips.last().duration = 4;
@@ -435,9 +439,12 @@ private slots:
         o.report = std::make_shared<ExportReport>();
         QVERIFY2(exportMovie(q, {}, o, {}, &error), qPrintable(error));
         QVERIFY(o.report->peakLimited);
-        double peak = 0;
-        wavLoudness(o.path, &peak);
-        QVERIFY2(peak <= std::pow(10.0, -0.9 / 20), qPrintable(QString::number(peak)));
+        double truePeak = 0;
+        int frames = 0;
+        const double reached = wavLoudness(o.path, nullptr, &truePeak, &frames);
+        QVERIFY2(truePeak <= std::pow(10.0, -0.9 / 20), qPrintable(QString::number(truePeak)));
+        QVERIFY(std::abs(reached - o.report->reachedLUFS) < 0.1);
+        QCOMPARE(frames, 4 * LoudnessMeter::kSampleRate);
     }
 
     void captionsAsSrt()

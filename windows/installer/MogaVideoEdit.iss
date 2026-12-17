@@ -1,7 +1,7 @@
 ; Moga Video Edit - Inno Setup 6 script
-; Build: ISCC.exe /DAppVersion=1.0.0 MogaVideoEdit.iss
+; Build: ISCC.exe /DAppVersion=1.1.0 MogaVideoEdit.iss
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #define AppName "Moga Video Edit"
 #define AppExe "moga_video_edit.exe"

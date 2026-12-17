@@ -13,11 +13,13 @@
 #include <QColor>
 #include <QHash>
 #include <QThread>
+#include <QThreadPool>
 #include <QImage>
 #include <QLockFile>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
+#include <QtMath>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -30,6 +32,11 @@
 // Bridge between the editing session, the player and the QML panels.
 class ProjectController : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantList linkedFolders READ linkedFolders NOTIFY documentChanged)
+    Q_PROPERTY(bool magicRunning READ magicRunning NOTIFY magicChanged)
+    Q_PROPERTY(QVariantList cachedPreviewRanges READ cachedPreviewRanges NOTIFY cachedPreviewRangesChanged)
+    Q_PROPERTY(QVariantList diskPreviewRanges READ diskPreviewRanges NOTIFY cachedPreviewRangesChanged)
+    Q_PROPERTY(QString magicStatus READ magicStatus NOTIFY magicChanged)
     Q_PROPERTY(QUrl projectUrl READ projectUrl NOTIFY documentChanged)
     Q_PROPERTY(QStringList tabs READ tabs NOTIFY documentChanged)
     Q_PROPERTY(int activeTab READ activeTab NOTIFY documentChanged)
@@ -51,6 +58,7 @@ class ProjectController : public QObject {
     Q_PROPERTY(QStringList selection READ selection NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap selected READ selected NOTIFY selectedChanged)
     Q_PROPERTY(bool tracking READ tracking NOTIFY trackingChanged)
+    Q_PROPERTY(int trackingProgress READ trackingProgress NOTIFY trackingChanged)
     Q_PROPERTY(double playhead READ playhead WRITE setPlayhead NOTIFY playheadChanged)
     Q_PROPERTY(QString playheadTimecode READ currentTimecode NOTIFY playheadChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
@@ -159,7 +167,23 @@ public:
 
     bool openFile(const QString &path);
     bool saveFile(const QString &path);
+    bool magicRunning() const { return m_magicRunning; }
+    QString magicStatus() const { return m_magicStatus; }
+    Q_INVOKABLE void startMagic();
+    Q_INVOKABLE void stopMagic();
+    using MagicReply = std::function<void(const QVariantMap &, const QString &)>;
+    void autoEdit(MagicReply reply);
+
     const moga::EditSession &session() const { return m_session; }
+    QVariantMap previewCache() const {
+        return {{"frames", m_player.cachedFrames()}, {"bytes", m_player.cachedBytes()},
+                {"hits", m_player.previewCacheHits()}, {"ranges", cachedPreviewRanges()},
+                {"total_frames", qCeil(m_view.duration() * m_view.fps)},
+                {"disk_frames", m_player.diskCachedFrames()}, {"disk_ranges", diskPreviewRanges()},
+                {"disk_hits", m_player.diskCacheHits()}};
+    }
+    QVariantList cachedPreviewRanges() const { return m_player.cachedRanges(); }
+    QVariantList diskPreviewRanges() const { return m_player.diskCachedRanges(); }
     Player &player() { return m_player; }
     double frameTime() const { return m_frameTime; }
 
@@ -215,6 +239,12 @@ public:
     int clipboardCount() const;
 
     // --- Media and clips ---
+    QVariantList linkedFolders() const;
+    QString mediaFolderFor(const moga::MediaAsset &asset) const;
+    Q_INVOKABLE bool linkFolder(const QUrl &folder);
+    Q_INVOKABLE bool reloadFolder(const QString &path);
+    Q_INVOKABLE bool relinkFolder(const QString &path, const QUrl &destination);
+    Q_INVOKABLE bool removeFolder(const QString &path);
     Q_INVOKABLE void importUrls(const QList<QUrl> &urls);
     bool setAssetNote(const QString &assetId, const QJsonObject &note); // note_media; saved in the project
     // Clip > Cut Silences: takes the quiet stretches out of the main video track's shots (the selected ones,
@@ -239,6 +269,8 @@ public:
     // Inspector > Track, on the primary clip. The measurement runs on a worker thread; its result, the
     // keys of stabilize / attach and the removal are one undo step each. targetClipId empty = stabilize.
     bool tracking() const { return m_trackThread != nullptr; }
+    int trackingProgress() const { return m_trackProgress; }
+    Q_INVOKABLE void cancelTracking();
     Q_INVOKABLE void runTracking(bool planar);
     Q_INVOKABLE void applyTracking(const QString &targetClipId);
     Q_INVOKABLE void removeTracking();
@@ -284,6 +316,11 @@ public:
     Q_INVOKABLE bool hasGapAt(const QString &trackId, double time) const;
     Q_INVOKABLE void deleteGap(const QString &trackId, double time);
     Q_INVOKABLE void closeTrackGaps(const QString &trackId);
+    QJsonObject applyColorMatch(const QStringList &ids, const std::optional<QString> &referenceClipId,
+                                const std::optional<QString> &referenceAssetId, const std::optional<QString> &referencePath,
+                                std::optional<double> referenceTime, double strength, bool sliders, QString &error);
+    Q_INVOKABLE void matchColor(const QStringList &ids, const QString &clipId, const QUrl &picture);
+    Q_INVOKABLE QString documentContext() const { return QString::number(m_documentGeneration); }
     Q_INVOKABLE void notify(const QString &message) { setStatus(message, false); } // a line in the status bar
     Q_INVOKABLE void evenOutLevels();
     Q_INVOKABLE void createComposition(); // Clip > New Composition: empty, sequence-sized, opened
@@ -503,6 +540,8 @@ public:
     Q_INVOKABLE void cancelExport();
 
 signals:
+    void magicChanged();
+    void cachedPreviewRangesChanged();
     void trackingChanged();
     void documentChanged();
     void projectActivated();
@@ -563,6 +602,12 @@ private:
     QVariantMap m_captionTrack;
     QVariantList m_captionList;
 
+    QThreadPool m_magicPool;
+    std::shared_ptr<std::atomic_bool> m_magicCancel;
+    bool m_magicRunning = false;
+    QString m_magicStatus;
+    quint64 m_documentGeneration = 0;
+
     struct Tab {
         moga::EditSession session;
         QStringList selection;
@@ -618,6 +663,8 @@ private:
 
     QThread *m_exportThread = nullptr;
     QThread *m_trackThread = nullptr;
+    std::shared_ptr<std::atomic_bool> m_trackCancel;
+    int m_trackProgress = 0;
     std::shared_ptr<std::atomic<bool>> m_cancelExport;
     double m_exportProgress = 0;
 

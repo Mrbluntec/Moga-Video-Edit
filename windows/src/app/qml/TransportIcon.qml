@@ -33,6 +33,8 @@ Canvas {
             g.stroke()
         }
         switch (name) {
+        case "chevronDown": path([3.5, 6, 8, 10.5, 12.5, 6]); break
+        case "chevronRight": path([6, 3.5, 10.5, 8, 6, 12.5]); break
         case "play": triangle(4.5, 13); break
         case "pause": g.fillRect(4, 3.5, 3, 9); g.fillRect(9, 3.5, 3, 9); break
         case "stepBack": triangle(12, 5.5); g.fillRect(3, 3.5, 1.6, 9); break

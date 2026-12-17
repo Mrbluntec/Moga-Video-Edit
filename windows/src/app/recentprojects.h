@@ -7,6 +7,7 @@
 
 class RecentProjects final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantList items READ list NOTIFY changed)
 public:
     explicit RecentProjects(bool enabled) : enabled_(enabled) {}
     Q_INVOKABLE QVariantList list() const {
@@ -24,15 +25,26 @@ public:
         if (!enabled_ || !url.isLocalFile()) return;
         QSettings settings;
         auto paths = settings.value("recentProjects").toStringList();
+        if (!paths.isEmpty() && paths.first() == url.toLocalFile())
+            return;
         paths.removeAll(url.toLocalFile());
         paths.prepend(url.toLocalFile());
         settings.setValue("recentProjects", paths.mid(0, 20));
+        emit changed();
     }
     Q_INVOKABLE QUrl local(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE void reveal(const QString &path) const {
         QDesktopServices::openUrl(local(QFileInfo(path).absolutePath()));
     }
-    Q_INVOKABLE void clear() { if (enabled_) QSettings().remove("recentProjects"); }
+    Q_INVOKABLE void clear() {
+        if (enabled_) {
+            QSettings().remove("recentProjects");
+            emit changed();
+        }
+    }
+    Q_INVOKABLE void refresh() { emit changed(); }
+signals:
+    void changed();
 private:
     const bool enabled_;
 };

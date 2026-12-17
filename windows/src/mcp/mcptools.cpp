@@ -1,4 +1,5 @@
 #include "mcpinternal.h"
+#include "recentprojects.h"
 
 #include <QFile>
 #include <QJsonDocument>
@@ -16,9 +17,7 @@ namespace {
 const QMap<QString, QString> &unsupported()
 {
     static const QMap<QString, QString> table{
-        {"magic", "Magic (its AI agent runs, and their status) is not ported yet"},
         {"add_primitive", "3D primitives are not implemented (parity phase 7)"},
-        {"clear_recents", "the recent projects list is owned by the window, not the editor"},
     };
     return table;
 }
@@ -113,7 +112,8 @@ struct Tools::Impl {
     QHash<QString, QJsonObject> definitions;
 };
 
-Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), d(std::make_unique<Impl>(*controller))
+Tools::Tools(ProjectController *controller, RecentProjects &history, QObject *parent)
+    : QObject(parent), d(std::make_unique<Impl>(*controller))
 {
     QFile file(QStringLiteral(":/mcp/tools.json"));
     if (file.open(QIODevice::ReadOnly)) {
@@ -132,7 +132,7 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
             }
             // Supported, but with less than the Mac: said in the description an agent reads.
             static const QMap<QString, QString> partial{
-                {"list_media", "On Windows: no folders or picture tags."},
+                {"list_media", "On Windows: linked folders refresh on request. Picture tags are unavailable."},
                 {"search_media", "On Windows there is no picture tagging: shows matches only file names and saved notes; said searches the transcripts."},
                 {"get_transcript", "On Windows it is heard with a local whisper.cpp model; not transcribed on import, but the first time you ask."},
                 {"analyze_media", "On Windows faces and aesthetics are not measured."},
@@ -140,6 +140,14 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
             };
             if (const auto note = partial.constFind(name); note != partial.constEnd())
                 def.insert("description", def.value("description").toString() + QLatin1Char(' ') + *note);
+            if (name == QLatin1String("set_ui")) {
+                auto schema = def.value("inputSchema").toObject();
+                auto properties = schema.value("properties").toObject();
+                properties.insert("cancel_tracking", QJsonObject{{"type", "boolean"},
+                    {"description", "Cancel tracking started in the Windows Inspector."}});
+                schema.insert("properties", properties);
+                def.insert("inputSchema", schema);
+            }
             d->definitions.insert(name, def);
             m_definitions.append(def);
         }
@@ -147,6 +155,10 @@ Tools::Tools(ProjectController *controller, QObject *parent) : QObject(parent), 
     registerRead(d->registry, d->ctx);
     registerEdit(d->registry, d->ctx);
     registerFiles(d->registry, d->ctx);
+    d->registry.sync.insert("clear_recents", [&history](const QJsonObject &) {
+        history.clear();
+        return QJsonObject{{"ok", true}};
+    });
     registerMedia(d->registry, d->ctx);
     registerSpeech(d->registry, d->ctx);
     QObject::connect(controller, &ProjectController::exportFinished, this, [this](bool okay) {

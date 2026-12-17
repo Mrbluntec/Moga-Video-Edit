@@ -76,7 +76,7 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("Moga Video Edit"));
     QGuiApplication::setOrganizationName(QStringLiteral("MogaGod"));
-    QGuiApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+    QGuiApplication::setApplicationVersion(QStringLiteral("1.1.0"));
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/MogaVideoEdit-256.png")));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
@@ -122,10 +122,11 @@ int main(int argc, char *argv[])
 
     ProjectController controller;
     // The MCP server (same tools as the Mac app) listens on 127.0.0.1 only; never in the capture and test modes.
+    RecentProjects history(!testing && !capture);
     std::unique_ptr<moga::mcp::Tools> mcpTools;
     std::unique_ptr<moga::mcp::Server> mcpServer;
     if (!testing && !capture && !parser.isSet(noMcp)) {
-        mcpTools = std::make_unique<moga::mcp::Tools>(&controller);
+        mcpTools = std::make_unique<moga::mcp::Tools>(&controller, history);
         mcpServer = std::make_unique<moga::mcp::Server>(mcpTools.get());
         if (!mcpServer->listen())
             printError(QStringLiteral("MCP server not started: %1").arg(mcpServer->errorString()));
@@ -150,7 +151,6 @@ int main(int argc, char *argv[])
         controller.enablePrefs();
     }
 
-    RecentProjects history(!testing && !capture);
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
     engine.addImageProvider(QStringLiteral("wave"), new WaveformProvider);

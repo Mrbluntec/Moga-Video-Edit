@@ -31,11 +31,13 @@ PanelFrame {
     property var picked: ({})
     property int anchorIndex: -1
     property var menuAsset: null
+    property string folderFilter: ""
+    readonly property var activeFolder: controller.linkedFolders.find(folder => folder.path === folderFilter) || null
 
     readonly property var shown: {
         const needle = search.text.trim().toLowerCase()
-        const items = needle === "" ? controller.media.slice()
-                                    : controller.media.filter(m => m.name.toLowerCase().includes(needle))
+        const items = controller.media.filter(m => (!activeFolder || m.folder === activeFolder.path)
+                                                   && (!needle || m.name.toLowerCase().includes(needle)))
         if (!grid && sortKey !== "") {
             const value = m => sortKey === "name" ? m.name.toLowerCase()
                              : sortKey === "duration" ? m.duration
@@ -213,10 +215,10 @@ PanelFrame {
     Item {
         id: header
         width: parent.width
-        height: 44
+        height: folderPicker.visible ? 76 : 44
         Text {
             x: 10
-            anchors.verticalCenter: parent.verticalCenter
+            y: (44 - height) / 2
             text: "MEDIA"
             color: Theme.faint
             font.pixelSize: 10
@@ -226,12 +228,63 @@ PanelFrame {
         Row {
             anchors.right: parent.right
             anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
+            y: (44 - height) / 2
             spacing: 4
             IconButton { glyph: panel.grid ? "list" : "grid"; tip: panel.grid ? "View as List" : "View as Thumbnails"; onClicked: panel.grid = !panel.grid }
             IconButton { glyph: "textT"; tip: "Add Text"; onClicked: panel.controller.addTitle() }
             IconButton { glyph: "solid"; tip: "Add Solid"; onClicked: panel.controller.addSolid() }
             IconButton { glyph: "import"; tip: "Import Media (Ctrl+I)"; onClicked: panel.importRequested() }
+        }
+        MogaButton {
+            id: folderPicker
+            objectName: "linkedFolderPicker"
+            x: 8
+            y: 42
+            width: parent.width - 16
+            visible: panel.controller.linkedFolders.length > 0
+            text: panel.activeFolder ? panel.activeFolder.name : "All Media"
+            contentItem: Text {
+                text: folderPicker.text
+                color: Theme.text
+                font: folderPicker.font
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
+            ToolTip.visible: hovered && !!panel.activeFolder
+            ToolTip.text: panel.activeFolder ? panel.activeFolder.path : ""
+            onClicked: foldersMenu.popup(0, height + 2)
+            MogaMenu {
+                id: foldersMenu
+                MogaMenuItem { text: "All Media"; onTriggered: panel.folderFilter = "" }
+                Repeater {
+                    model: panel.controller.linkedFolders
+                    delegate: MogaMenuItem {
+                        required property var modelData
+                        text: modelData.name.replace(/&/g, "&&") + (modelData.missing ? " (Offline)" : "")
+                        checkable: true
+                        checked: panel.folderFilter === modelData.path
+                        onTriggered: panel.folderFilter = modelData.path
+                    }
+                }
+                MogaSeparator {}
+                MogaMenuItem { text: "Link Folder…"; onTriggered: panel.chooseFolder("") }
+                MogaMenuItem {
+                    text: "Reload Folder"
+                    enabled: !!panel.activeFolder
+                    onTriggered: panel.controller.reloadFolder(panel.activeFolder.path)
+                }
+                MogaMenuItem {
+                    text: "Relink Folder…"
+                    enabled: !!panel.activeFolder
+                    onTriggered: panel.chooseFolder(panel.activeFolder.path)
+                }
+                MogaMenuItem {
+                    text: "Unlink Folder"
+                    enabled: !!panel.activeFolder
+                    onTriggered: panel.controller.removeFolder(panel.activeFolder.path)
+                }
+            }
         }
     }
 
@@ -320,6 +373,7 @@ PanelFrame {
         MogaMenuItem { text: "Add Text"; onTriggered: panel.controller.addTitle() }
         MogaMenuItem { text: "Add Solid"; onTriggered: panel.controller.addSolid() }
         MogaMenuItem { text: "Import Media…"; keys: "Ctrl+I"; onTriggered: panel.importRequested() }
+        MogaMenuItem { text: "Link Folder…"; onTriggered: panel.chooseFolder("") }
         MogaSeparator {}
         MogaMenuItem { text: "View as Thumbnails"; checkable: true; checked: panel.grid; onTriggered: panel.grid = true }
         MogaMenuItem { text: "View as List"; checkable: true; checked: !panel.grid; onTriggered: panel.grid = false }
@@ -368,6 +422,26 @@ PanelFrame {
         MogaMenuItem {
             text: panel.pickedCount > 1 ? "Delete (" + panel.pickedCount + " Items)" : "Delete"
             onTriggered: panel.removeTargets()
+        }
+    }
+    function chooseFolder(path) {
+        linkedFolderDialog.previousPath = path
+        linkedFolderDialog.context = panel.controller.documentContext()
+        linkedFolderDialog.open()
+    }
+    FolderDialog {
+        id: linkedFolderDialog
+        property string previousPath: ""
+        property string context: ""
+        title: previousPath ? "Relink Media Folder" : "Link Media Folder"
+        currentFolder: panel.controller.folderUrl
+        onAccepted: {
+            if (context !== panel.controller.documentContext())
+                return
+            if (previousPath)
+                panel.controller.relinkFolder(previousPath, selectedFolder)
+            else
+                panel.controller.linkFolder(selectedFolder)
         }
     }
     FileDialog {
@@ -448,6 +522,18 @@ PanelFrame {
         }
     }
 
+    Label {
+        anchors.centerIn: parent
+        width: Math.max(0, parent.width - 24)
+        visible: panel.controller.media.length > 0 && panel.shown.length === 0
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
+        color: Theme.faint
+        text: search.text.trim() ? "No matching media"
+              : panel.activeFolder && panel.activeFolder.missing ? "This folder is offline"
+              : "No media in this folder"
+    }
+
     // Thumbnails: tiles of at least 88 points, 16:9 pictures.
     GridView {
         id: tiles
@@ -479,7 +565,7 @@ PanelFrame {
                 border.color: panel.picked[tile.modelData.id] ? Theme.accent : "transparent"
             }
             Thumb {
-                id: picture
+                id: tileThumb
                 x: 4
                 y: 4
                 width: parent.width - 8
@@ -505,7 +591,7 @@ PanelFrame {
             }
             Text {
                 x: 6
-                y: picture.y + picture.height + 3
+                y: tileThumb.y + tileThumb.height + 3
                 width: parent.width - 12
                 text: tile.modelData.name
                 textFormat: Text.PlainText
@@ -541,7 +627,7 @@ PanelFrame {
             color: panel.picked[modelData.id] ? Theme.tabSelected
                  : area.containsMouse ? Theme.raised : index % 2 ? Theme.panel : Theme.lane
             Thumb {
-                id: picture
+                id: listThumb
                 x: 8
                 anchors.verticalCenter: parent.verticalCenter
                 width: item.thumbWidth
@@ -549,7 +635,7 @@ PanelFrame {
                 asset: item.modelData
             }
             Column {
-                x: picture.x + picture.width + 8
+                x: listThumb.x + listThumb.width + 8
                 width: parent.width - x - 8 - (panel.showDuration ? 56 : 0) - (panel.showSize ? 84 : 0)
                        - (panel.showFps ? 44 : 0)
                 anchors.verticalCenter: parent.verticalCenter
