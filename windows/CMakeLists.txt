@@ -72,6 +72,10 @@ file(GLOB moga_media_sources CONFIGURE_DEPENDS src/media/[a-z]*.cpp src/media/[a
 qt_add_library(moga_media STATIC ${moga_media_sources})
 target_include_directories(moga_media PUBLIC src/media PRIVATE ${FFMPEG_INCLUDE_DIR})
 target_link_libraries(moga_media PUBLIC moga_core Qt6::Gui PRIVATE ${moga_ffmpeg_libs})
+if(WIN32)
+    # GPU pipeline (media/gpu.cpp): Direct3D 11 device, HLSL shaders compiled at startup.
+    target_link_libraries(moga_media PRIVATE d3d11 d3dcompiler dxgi)
+endif()
 if(WHISPER_DIR)
     target_link_libraries(moga_media PRIVATE whisper)
     target_compile_definitions(moga_media PRIVATE MOGA_HAS_WHISPER)
@@ -101,7 +105,7 @@ if(MOGA_BUILD_APP)
         ScrubValue MogaCombo MogaMenu MogaMenuItem MogaSeparator SplitHandleLine
         TransportIcon IconButton HomeScreen DockArea SourceMonitor ExportSheet Workspace ProjectTabs
         SettingsDialog AboutDialog ShortcutsDialog DialogFooter ToolPanel
-        SafeMarginsOverlay ViewerLayerControls PenOverlay MaskBoxOverlay)
+        MoveGraph LevelsHistogram SafeMarginsOverlay ViewerLayerControls PenOverlay MaskBoxOverlay)
     set(moga_qml_files)
     foreach(name IN LISTS moga_qml)
         set_source_files_properties(src/app/qml/${name}.qml PROPERTIES QT_RESOURCE_ALIAS ${name}.qml)
@@ -143,10 +147,10 @@ if(MOGA_BUILD_TESTS)
         qt_add_executable(${name} ${source})
         if(name STREQUAL "tst_mcp")
             target_sources(${name} PRIVATE ${moga_mcp_sources} src/app/projectcontroller.h src/app/projectcontroller.cpp src/app/recentprojects.h
-                src/app/captioncontroller.cpp src/app/player.h src/app/player.cpp)
+                src/app/captioncontroller.cpp src/app/player.h src/app/player.cpp src/app/magicagent.h src/app/magicagent.cpp)
             qt_add_resources(${name} mcp_catalog_test PREFIX /mcp BASE src/mcp FILES src/mcp/tools.json)
-            target_include_directories(${name} PRIVATE src/app src/mcp)
-            target_link_libraries(${name} PRIVATE Qt6::Network Qt6::Multimedia)
+            target_include_directories(${name} PRIVATE src/app src/mcp src/magic)
+            target_link_libraries(${name} PRIVATE Qt6::Network Qt6::Multimedia moga_magic)
         endif()
         if(name STREQUAL "tst_mentions")
             target_link_libraries(${name} PRIVATE moga_magic)

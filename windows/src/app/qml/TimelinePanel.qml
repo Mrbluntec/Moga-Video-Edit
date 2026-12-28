@@ -1546,6 +1546,7 @@ Rectangle {
                     if (found) {
                         if (timeline.controller.selection.indexOf(found.clip.id) < 0)
                             timeline.controller.select(found.clip.id, false)
+                        clipMenu.ends = timeline.controller.transitionEnds()
                         clipMenu.popup()
                     } else {
                         const rows = timeline.controller.rows
@@ -1867,8 +1868,30 @@ Rectangle {
         }
     }
 
+    // The transition at one end of a clip (Mac transitionMenu); off where no clip touches it.
+    component TransitionMenu: MogaMenu {
+        id: transitionMenu
+        property var end // {clip, kind} of the clip the transition leads into
+        enabled: end !== undefined
+        height: Math.min(implicitHeight, 420)
+        Repeater {
+            model: ["None"].concat(Theme.transitionNames)
+            delegate: MogaMenuItem {
+                required property string modelData
+                required property int index
+                readonly property string kind: index === 0 ? "" : Theme.transitionKinds[index - 1]
+                text: modelData
+                checkable: true
+                checked: transitionMenu.end !== undefined && transitionMenu.end.kind === kind
+                onTriggered: timeline.controller.setTransitionInto(transitionMenu.end.clip, kind)
+            }
+        }
+    }
+
     Menu {
         id: clipMenu
+        objectName: "clipMenu"
+        property var ends: ({}) // the cuts of the clip it opened on
         MenuItem {
             text: "Split at Playhead"
             onTriggered: timeline.controller.splitAtPlayhead()
@@ -1882,13 +1905,15 @@ Rectangle {
             onTriggered: timeline.controller.precomposeSelection()
         }
         MenuSeparator {}
-        MenuItem {
-            text: "Add Dissolve"
-            onTriggered: timeline.controller.setTransitionKind("dissolve")
+        TransitionMenu {
+            objectName: "transitionInMenu"
+            title: "Transition In"
+            end: clipMenu.ends.in
         }
-        MenuItem {
-            text: "Remove Transition"
-            onTriggered: timeline.controller.setTransitionKind("")
+        TransitionMenu {
+            objectName: "transitionOutMenu"
+            title: "Transition Out"
+            end: clipMenu.ends.out
         }
         MenuSeparator {}
         MenuItem {

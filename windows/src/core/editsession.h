@@ -126,6 +126,9 @@ public:
     bool trimSticky(const QString &clipId, double to, bool left);
     // The stretch of the timeline the clip's incoming transition covers (Project.transitionSpan).
     std::optional<std::pair<double, double>> transitionSpan(const QString &clipId) const;
+    // The picture clips that end where this one starts, and start where it ends, on its track; "" when none.
+    QString touchingBefore(const QString &clipId) const;
+    QString touchingAfter(const QString &clipId) const;
     QStringList splitAt(double time, const QStringList &clipIds = {}); // empty = all under `time`
     bool deleteClips(const QStringList &clipIds, bool ripple = false);
     // Takes these stretches out of the unlocked tracks named (splitting what crosses an edge) and closes each
@@ -251,6 +254,21 @@ public:
     // shutterPhase (-360..360), samples (2..64). One undo step.
     bool setSequenceMotionBlur(const QString &field, const QVariant &value);
     QJsonObject sequenceMotionBlur() const; // {} when the sequence never had one
+
+    // --- Zoom and X/Y moves (ZoomMove.swift) -------------------------------------------------------
+    // which: zoom, xMove or yMove. toggleMoves turns the move on for all the clips (each fitted to its own
+    // length) or off when they all have it. setMove writes `move`, measured on a clip `length` long, to every clip
+    // at the same points of its own length ({} removes it); `target` also sets the Scale, X or Y it moves to.
+    bool toggleMoves(const QStringList &clipIds, const QString &which);
+    bool setMove(const QStringList &clipIds, const QString &which, const QJsonObject &move, double length,
+                 std::optional<double> target = std::nullopt);
+
+    // --- Inspector sections (SectionMenu) ----------------------------------------------------------
+    // Gives the clips one section's values copied from another clip; {} puts the section back to how it starts.
+    // section: transform, layer3D, grade, hueSaturation, levels, greenScreen, mask, stylize or dropShadow.
+    static const QStringList &sections();
+    static QJsonObject sectionValues(const Clip &clip, const QString &section); // what Copy takes
+    bool pasteSection(const QStringList &clipIds, const QString &section, const QJsonObject &values);
 
     // --- Vector masks (VectorMask.swift) -----------------------------------------------------------
     // shape: rectangle, ellipse, star, polygon. Returns the new mask's index, or -1.

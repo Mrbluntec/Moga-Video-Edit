@@ -1,4 +1,5 @@
 ﻿#include "fxkernels.h"
+#include "gpu.h"
 
 #include <QColor>
 #include <algorithm>
@@ -39,6 +40,11 @@ template<class F> void map(QImage &im, F fn)
 void box(QImage &im, QImage &tmp, int radius, bool vertical)
 {
     if (!radius) return;
+    // One separable box pass on the GPU (media/gpu.cpp) when a Direct3D 11 device is alive.
+    if (gpu::boxPass(im, tmp, radius, vertical, true)) {
+        im.swap(tmp);
+        return;
+    }
     const int w = im.width(), h = im.height();
     const int length = vertical ? h : w;
     const int stride = vertical ? w : 1;
@@ -150,9 +156,21 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         const double distance = linear ? pct("length")*w*0.06 :
                                 rays ? radius*side*0.09 : pct("amount")*side*0.055;
         if ((!rays && distance < 0.1) || (rays && strength <= 0)) return true;
+        const int n = std::clamp(int(std::ceil(distance)),1,20);
+        if (gpu::available()) {
+            QImage src = image;
+            if (rays) {
+                if (!gpu::highlights(src, 1./3, 1.8))
+                    highlights(src, 1./3, 1.8);
+                if (gpu::rays(src, linear, dx, dy, cx, cy, side, distance, n, 0.0, false)
+                    && gpu::bloomScreen(image, src, strength * 1.15, 0))
+                    return true;
+            } else if (gpu::rays(image, linear, dx, dy, cx, cy, side, distance, n, 0.0, false)) {
+                return true;
+            }
+        }
         QImage src = image;
         if (rays) highlights(src,1./3,1.8);
-        const int n = std::clamp(int(std::ceil(distance)),1,20);
         map(image,[&](Pixel p,int x,int y) {
             const double k = distance/n;
             const double ux = k*(linear ? dx : (cx-x)*2/side);
@@ -170,6 +188,8 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         const bool lens = kind == "lensBlur";
         const QImage soft = blur(image,std::min(100.,side*0.04*(lens ? pct("blur") : radius)));
         const double focus = pct("focus")*side*0.5, glow = pct("glow")*0.45;
+        if (!lens && gpu::dreamBlur(image, soft, glow)) return true;
+        if (lens && gpu::lensBlur(image, soft, focus, 0.4 * side)) return true;
         map(image,[&](Pixel p,int x,int y) {
             const Pixel b = read(row(soft,y)[x]);
             if (!lens) return screen(p*0.45+b*0.55,b*glow);
@@ -187,6 +207,7 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         const double amount = brush ? 1.1 : sharpen ? pct("strength")*2.2 : strength;
         const QImage soft = blur(image,sigma);
         const double levels = brush && pct("flatten") > 0.03 ? 32 - pct("flatten")*26 : 0;
+        if (gpu::sharpen(image, soft, amount, levels)) return true;
         map(image,[&](Pixel p,int x,int y) {
             Pixel out = p+(p-read(row(soft,y)[x]))*amount;
             out.a = p.a;
@@ -199,19 +220,25 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
             return out;
         });
     } else if (kind == "glow") {
-        bloom(image,blur(image,std::max(0.5,radius*side*0.06)),strength*2);
+        if (!gpu::bloomScreen(image, blur(image, std::max(0.5, radius * side * 0.06)), strength * 2, 0))
+            bloom(image, blur(image, std::max(0.5, radius * side * 0.06)), strength * 2);
     } else if (kind == "deepGlow") {
         const double exposure = pct("exposure");
         if (exposure <= 0.005) return true;
         QImage bright = image;
         const double threshold = std::clamp(pct("threshold"),0.,0.95);
-        highlights(bright,threshold,1/(1-threshold));
+        if (!gpu::highlights(bright, threshold, 1 / (1 - threshold)))
+            highlights(bright, threshold, 1 / (1 - threshold));
         const double amount = pct("tintAmount");
         const Pixel c = tint(v.value("tint"),0.9);
-        if (amount > 0) map(bright,[&](Pixel p,int,int) {
-            return Pixel{p.r*(1+(c.r/255-1)*amount),p.g*(1+(c.g/255-1)*amount),
-                         p.b*(1+(c.b/255-1)*amount),p.a};
-        });
+        const int tintRGB[3] = {int(c.r), int(c.g), int(c.b)};
+        if (amount > 0) {
+            if (!gpu::tintScale(bright, tintRGB, amount))
+                map(bright,[&](Pixel p,int,int) {
+                    return Pixel{p.r*(1+(c.r/255-1)*amount),p.g*(1+(c.g/255-1)*amount),
+                                 p.b*(1+(c.b/255-1)*amount),p.a};
+                });
+        }
         const double aspect = pct("aspect");
         const double stretch = aspect < 0 ? 1/(1-aspect*2.2) : 1+aspect*2.2;
         const double base = std::max(1.,radius*side*0.032);
@@ -223,14 +250,19 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         for (auto oct : octaves) {
             const double r = std::min(220.,base*oct.scale);
             const QImage layer = blur(bright,r*stretch,r/stretch);
-            map(halo,[&](Pixel p,int x,int y) {
-                return p+read(row(layer,y)[x])*(oct.weight*exposure);
-            });
+            if (!gpu::addScaled(halo, layer, oct.weight * exposure))
+                map(halo,[&](Pixel p,int x,int y) {
+                    return p+read(row(layer,y)[x])*(oct.weight*exposure);
+                });
         }
-        bloom(image,halo,1,std::max(0,int(std::round(pct("chroma")*side*0.012))));
+        const int shift = std::max(0,int(std::round(pct("chroma")*side*0.012)));
+        if (!gpu::bloomScreen(image, halo, 1, shift))
+            bloom(image,halo,1,shift);
     } else if (kind == "lightWrap") {
         const auto soft = blur(image,std::max(1.,pct("width")*side*0.04));
         const Pixel c = tint(v.value("hue"),pct("saturation"));
+        const int cRGB[3] = {int(c.r), int(c.g), int(c.b)};
+        if (gpu::lightWrap(image, soft, cRGB, strength)) return true;
         map(image,[&](Pixel p,int x,int y) {
             const double rim = (1.-qAlpha(row(soft,y)[x])/255.)*strength;
             const Pixel lit = c*rim;
@@ -242,6 +274,7 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         const double dist = v.value("distance")*side/1080;
         const int ox = int(std::round(dx*dist)), oy = int(std::round(-dy*dist));
         const double opacity = pct("opacity");
+        if (gpu::dropShadow(image, soft, ox, oy, opacity)) return true;
         map(image,[&](Pixel p,int x,int y) {
             if (x-ox >= 0 && x-ox < w && y-oy >= 0 && y-oy < h)
                 p.a += (1-p.a/255)*qAlpha(row(soft,y-oy)[x-ox])*opacity;
@@ -251,6 +284,7 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         const double span = std::abs(dx)*w+std::abs(dy)*h;
         const double center = (std::fmod(time*v.value("speed")/40,1.6)-0.8)*span;
         const double width = std::max(4.,pct("width")*span*0.6);
+        if (gpu::lightSweep(image, dx, dy, center, width, strength)) return true;
         map(image,[&](Pixel p,int x,int y) {
             const double d = (x+0.5-w*0.5)*dx+(y+0.5-h*0.5)*dy-center;
             const double gain = std::max(0.,1-std::abs(d)/width)*strength;
@@ -260,6 +294,8 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         const double brightness = pct("brightness");
         const double sun = side*0.045*(0.5+brightness);
         const Pixel c = tint(v.value("hue"),0.45);
+        const int cRGB[3] = {int(c.r), int(c.g), int(c.b)};
+        if (gpu::lensFlare(image, cx, cy, sun, brightness, cRGB)) return true;
         map(image,[&](Pixel p,int x,int y) {
             const double u = (x+0.5-cx)/sun, z = (y+0.5-cy)/sun;
             const double d2 = u*u+z*z;
@@ -273,7 +309,31 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         const bool emboss = kind == "emboss", neon = kind == "neonOutline";
         const Pixel c = tint(v.value("hue"),0.9);
         const double k = neon ? 1+9*pct("edges") : 0.5+9*pct("strength");
+        const int cRGB[3] = {int(c.r), int(c.g), int(c.b)};
         const QImage src = image;
+        if (gpu::embossEdge(image, emboss ? 0 : neon ? 2 : 1, k, strength, cRGB)) {
+            if (!neon) return true;
+            const double glow = pct("glow");
+            const QImage soft = blur(image, std::max(1., glow * side * 0.03));
+            if (!gpu::bloomScreen(image, soft, glow * 2, 0)) {
+                bloom(image, soft, glow * 2);
+                map(image,[&](Pixel p,int x,int y) {
+                    const Pixel original = read(row(src,y)[x])*0.22;
+                    Pixel out = screen(original,p);
+                    out.a = p.a;
+                    return out;
+                });
+                return true;
+            }
+            if (gpu::neonFinal(image, src)) return true;
+            map(image,[&](Pixel p,int x,int y) {
+                const Pixel original = read(row(src,y)[x])*0.22;
+                Pixel out = screen(original,p);
+                out.a = p.a;
+                return out;
+            });
+            return true;
+        }
         map(image,[&](Pixel p,int x,int y) {
             const int l = std::max(0,x-1), r = std::min(w-1,x+1);
             const auto *prev = row(src,std::max(0,y-1)), *next = row(src,std::min(h-1,y+1));
@@ -296,7 +356,9 @@ bool light(QImage &image, const QString &kind, const Values &v, double time)
         });
         if (neon) {
             const double glow = pct("glow");
-            bloom(image,blur(image,std::max(1.,glow*side*0.03)),glow*2);
+            const QImage soft = blur(image, std::max(1., glow * side * 0.03));
+            if (!gpu::bloomScreen(image, soft, glow * 2, 0))
+                bloom(image, soft, glow * 2);
             map(image,[&](Pixel p,int x,int y) {
                 const Pixel original = read(row(src,y)[x])*0.22;
                 Pixel out = screen(original,p);

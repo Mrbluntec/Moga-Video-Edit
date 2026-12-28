@@ -30,7 +30,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 2. ~~Transcripcion + captions~~ **HECHO (batch G)**: whisper.cpp local en hilo propio (progreso, cancelar, auto/es/en), pista de captions, texto y estilo editables, quemado en preview y export, en el `.srt`. Falta: transcribir al importar.
 3. **Interaccion directa en el visor**: titulos, gizmo X/Y/Z y target de tracking **HECHO (batch D)**; vistas/orbita 3D y HUD **HECHOS (2026-12-19, preview only)**. M, M.
 4. **Compositor GPU / tiempo real** (Mac Metal; Windows CPU/QPainter, sin QRhi; **RAM preview y Disk cache HECHOS** el 16-12; el compositor GPU requiere Deathcore, F: desconectado). L, H.
-5. **Panel Effects**: arrastrar sobre clip e Inspector, miniaturas (FX y Looks) y grupo Adjust **HECHO (batch E)**; **falta**: vista galeria, presets Stylize, miniaturas de transiciones. S, L.
+5. **Panel Effects**: arrastrar sobre clip e Inspector, miniaturas (FX y Looks), grupo Adjust (batch E) y presets Stylize en el Inspector (batch AA) **HECHO**; **falta**: vista galeria, miniaturas de transiciones. S, L.
 6. **Gestos del timeline**: marquee, asas de fundido, rubber band de ganancia y borde de transicion **HECHO (batch B)**; **sigue MISSING**: hover-scrub de clip. S, L.
 7. ~~Audio metering y scrub~~ **HECHO (batch F)**: medidores por pista y de salida, Audio Scrubbing (Shift+S), track level en cabecera.
 8. ~~**Editor de Shape y de Particulas en el Inspector**~~ **HECHO (batch C)**.
@@ -39,11 +39,11 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 11. **Tracking UI**: seccion Track (batch C) y target en el visor (batch D) **HECHO**; **sigue MISSING**: progreso/cancelar. S, L.
 12. **Magic + conexion de agentes** (popover Magic, Settings > Magic con Claude/ChatGPT/Antigravity, Magic Local, menciones @). L, H para quien lo usa.
 13. **Sequence editable**: Frame (preset + W/H) y Frame rate **HECHO (batch A)**; Camera/Light On **HECHO**; **sigue MISSING**: Dynamic range SDR/HDR (el renderer es SDR, no se ofrece).
-14. **3D restante**: modelos .usdz/.dae renderizados y sombras (DoF, orbita/vistas, keyframes 3D, **primitivas .moga3d**, **extrusion 3D de imagenes** y **loaders .obj/.stl/.glb/.gltf** HECHOS 2026-12-19). L, H en 3D.
-15. **Color**: ruedas Shadows/Midtones/Highlights y AI Color Match (MCP) **HECHO**; **sigue MISSING**: histograma de Levels, copy/paste/reset por seccion. M.
+14. **3D restante**: sin texturas en los modelos (**sombras**, **.dae** y **.usdz** HECHOS 2026-12-28, lotes AB y AC, probado en Mac con Qt; falta el PC; DoF, orbita/vistas, keyframes 3D, **primitivas .moga3d**, **extrusion 3D de imagenes** y **loaders .obj/.stl/.glb/.gltf** HECHOS 2026-12-19). L, H en 3D.
+15. **Color**: ruedas, AI Color Match, histograma de Levels y copy/paste/reset por seccion **HECHO** (batch AA).
 16. **Voice Isolation / AudioEnhancer** (voz aislada + pulida). L, M.
 17. **Carpetas de medios enlazadas** HECHAS (2026-12-19: link/relink/reload/remove, **arbol anidado** en el menu y **seguimiento automatico** con QFileSystemWatcher); quedan: analisis de medios con caras y busqueda por transcripcion. M-L, M.
-18. **Zoom move y axis move** (graficas ZoomGraph/AxisGraph; el render y MCP existen). M, M.
+18. ~~Zoom move y axis move~~ **HECHO (batch AA)**: graficas y MCP (antes `set_transform` rechazaba `zoom`, `x_move`, `y_move`, `focus_x/y` y `motion_blur`).
 19. ~~Atajos configurables~~ **HECHO (batch L)**.
 20. ~~Ajuste "Show time as"~~ **HECHO (batch A)**: Settings, visor, regla, Inspector, Info, Export.
 21. **Reveal de propiedades en el timeline** (U/P/S/R/T, filas de propiedades bajo cada pista). M, M.
@@ -78,9 +78,9 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Sequence: Frame (preset menu + W x H) | HAS (batch A, `setSequence` deshacible) | `app/qml/InspectorPanel.qml:296-312` | M | M |
 | Inspector | Sequence: Frame rate (menu de fps) | HAS (batch A, mismas 11 tasas que Mac) | `InspectorPanel.qml:313-329` | S | M |
 | Inspector | Sequence: Dynamic range SDR (Rec.709) / HDR (HLG) | MISSING (render lo avisa como SDR; MCP `hdr` no aplicado) | `media/renderer.cpp` (unsupportedFeatures), `mcp/mcpedit.cpp:1442` | L | M |
-| Inspector | Sequence: Camera (On, X/Y/Depth, FOV, DoF focus/aperture) y Light (On, X/Y/Depth, intensidad, ambient, specular, shininess) como controles de secuencia | PARTIAL: interruptores On reales (batch A, deshacibles, el renderer los lee) + botones "Add Animatable ..."; X/Y/Depth/FOV/DoF/intensidad de secuencia sin UI | `InspectorPanel.qml:330-347` | S | L |
+| Inspector | Sequence: Camera (On, X/Y/Depth, FOV, DoF focus/aperture) y Light (On, X/Y/Depth, intensidad, ambient, specular, shininess) como controles de secuencia | PARTIAL: interruptores On reales (batch A, deshacibles, el renderer los lee) + botones "Add Animatable ..."; X/Y/Depth/FOV/DoF e intensidad HECHOS (lote AC, 2026-12-28) | `InspectorPanel.qml:330-347` | S | L |
 | Inspector | Sequence: Motion blur master | HAS | `InspectorPanel.qml:348-381`, `setSequenceMotionBlur` | - | - |
-| Inspector | Cabecera de seccion con menu (copiar/pegar/reset/quitar seccion) y ojo on/off | PARTIAL: Enabled/Disabled + Reset por efecto; sin copy/paste de seccion | `InspectorPanel.qml:28-50` (EffectRow) | S | M |
+| Inspector | Cabecera de seccion con menu (copiar/pegar/reset/quitar seccion) y ojo on/off | HAS (batch AA, 2026-12-28, probado en Mac con Qt; falta compilar en el PC): menu ⋯ con Copy/Paste/Reset en 10 secciones, sobre todos los clips elegidos; y (lote AB) en Text, Animate, Outline, Shadow, posicion del titulo y Vector Masks | `InspectorPanel.qml` (Section), `EditSession::pasteSection` | S | M |
 | Inspector | Texto: contenido, fuente (lista), Regular/Bold, tamano, color | HAS | `InspectorPanel.qml:417-500` (Font, Weight, Size, Color) | - | - |
 | Inspector | Texto: Outline (color/ancho), Shadow (opacidad/blur/distancia) | HAS | `InspectorPanel.qml:557-588` | - | - |
 | Inspector | Texto: Animate (6 presets, unidades, duracion/stagger/distancia) | HAS | `InspectorPanel.qml:506-556`, `media/textanimation.h` | - | - |
@@ -94,11 +94,11 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Transform: Scale, Position X/Y, Rotation, Opacity, Blend mode (17) | HAS | `InspectorPanel.qml:798-841`, `media/blend.h` | - | - |
 | Inspector | Transform: Anchor 2D | HAS (2026-12-16): Inspector, `set_transform`, `motion_anchor` | `InspectorPanel.qml`, `EditSession::moveAnchor` | - | - |
 | Inspector | Transform: botones Frame / Safe 80% / alinear (6 iconos) | HAS (2026-12-19): botones Left/Center H/Right + Top/Center V/Bottom/Center in Frame + Distribute H/V y conmutador Frame/Safe 80% en la seccion Transform (`alignSelection`/`distributeSelection`) | `InspectorPanel.qml` | S | L |
-| Inspector | Transform: Zoom move (graph In/Out/InOut) y X/Y axis move (graphs) | PARTIAL: render + MCP (`zoom`, `zoom_from`...), sin graficas ni controles | `media/timeline.cpp:127,256`, `mcp/mcpedit.cpp:914` | M | M |
+| Inspector | Transform: Zoom move (graph In/Out/InOut) y X/Y axis move (graphs) | HAS (batch AA, 2026-12-28, probado en Mac con Qt; falta compilar en el PC) | `MoveGraph.qml`, `core/motionmove.h`, `mcp/mcpedit.cpp` (setMoves) | M | M |
 | Inspector | 3D Layer (Position Z, Rot X/Y, Anchor Z), enable | HAS | `InspectorPanel.qml:842-893` | - | - |
 | Inspector | Camera 3D (One/Two-Node, FOV, posicion, target, rotacion) | HAS | `InspectorPanel.qml:894-937` | - | - |
 | Inspector | Camera: Depth of Field (focus, aperture) y Point of Interest animable | HAS (2026-12-19): DoF RENDERIZA en el compositor CPU (campo `circleOfConfusion` de Mac) y la seccion Camera tiene Depth of Field On/Off, Focus on POI, Focus Distance, Aperture y Blur; `cam.dofFocus`/`cam.dofAperture` animables (MCP y timeline) | `media/layer3d.h`, `media/renderer.cpp`, `InspectorPanel.qml` | L | M |
-| Inspector | Light 3D (type, intensity, posicion) | HAS (2026-12-19): seccion completa — Type, Intensity, Position, Ambient, Specular, Shininess, Cone Angle/Feather (spot), Target X/Y/Z (spot/parallel), Falloff (None/Smooth/Inverse Square) + Radius/Distance, Shadows (Casts + Shadow Darkness); las sombras siguen sin renderizarse (aviso en `unsupportedFeatures`) y el color de luz queda en el JSON (`light.color`) | `InspectorPanel.qml`, `editsession.cpp setLight` | M | M |
+| Inspector | Light 3D (type, intensity, posicion) | HAS (2026-12-19): seccion completa — Type, Intensity, Position, Ambient, Specular, Shininess, Cone Angle/Feather (spot), Target X/Y/Z (spot/parallel), Falloff (None/Smooth/Inverse Square) + Radius/Distance, Shadows (Casts + Shadow Darkness); las sombras se dibujan (lote AB, `media/shadow3d`; oscuridad 0-100 %, 85 por defecto) y el color de luz queda en el JSON (`light.color`) | `InspectorPanel.qml`, `editsession.cpp setLight` | M | M |
 | Inspector | Matte (None / capa + modo alpha/luma/invertidos) | HAS | `InspectorPanel.qml:976-1017` | - | - |
 | Inspector | Parent (pick-whip como combo) | HAS (combo; sin pick-whip arrastrable) | `InspectorPanel.qml:1018-1050` | - | - |
 | Inspector | Motion blur por capa (Shutter angle/phase/samples) | HAS | `InspectorPanel.qml:1051-1111` | - | - |
@@ -112,7 +112,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Inspector | Color: AI Color Match (a otro clip o imagen) | HAS (2026-12-16): MCP `color_match`, como en Mac | `media/colormatch.cpp` | - | - |
 | Inspector | Color: Look (15) + Load .cube + Intensity | HAS | `InspectorPanel.qml:1435-1448`, `media/looks.cpp` | - | - |
 | Inspector | Hue/Saturation (7 rangos) | HAS | `InspectorPanel.qml:1489-1512` | - | - |
-| Inspector | Levels (black/mid/white) + histograma | PARTIAL: sliders sin histograma | `InspectorPanel.qml:1513-1530` | S | L |
+| Inspector | Levels (black/mid/white) + histograma | HAS (batch AA, 2026-12-28, probado en Mac con Qt; falta compilar en el PC); sin histograma en precomps | `LevelsHistogram.qml`, `media/thumbnail.cpp` | S | L |
 | Inspector | Green Screen (Chroma Key) | HAS | `InspectorPanel.qml:1531-1547` | - | - |
 | Inspector | Drop Shadow | HAS | `InspectorPanel.qml:1589-1618` | - | - |
 | Inspector | Transitions (42 kinds, longitud) + Fade in/out con curva | HAS | `InspectorPanel.qml:1619-1690` | - | - |
@@ -132,7 +132,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Effects | Aplicar FX arrastrando desde el panel al clip/timeline | HAS (batch E: tambien looks, transiciones, Adjust y animaciones de texto, al clip o al Inspector; un paso de deshacer) | `ToolPanel.qml`, `TimelinePanel.qml`, `ProjectController::dropEffect` | - | - |
 | Effects | Miniaturas / vista galeria / grupo Adjust | PARTIAL (batch E: miniaturas de FX y Looks y grupo Adjust sin Blend, que ya esta siempre en el Inspector; **falta** vista galeria) | `ToolPanel.qml`, `thumbnailprovider.h` | S | L |
 | Effects | Grupos Blur&Sharpen, Light&Glow, Distort, Retro, Stylize, Color, Looks | HAS (lista por texto) | `ToolPanel.qml` | - | - |
-| Effects | Presets Stylize (Mirror, Vignette...) de un clic | PARTIAL: solo FX de categoria stylize; presets de `Stylize.presets` no | `ToolPanel.qml` | S | L |
+| Effects | Presets Stylize (Mirror, Vignette...) de un clic | PARTIAL (batch AA): los 6 del Mac en Inspector > Stylize; no en el panel Effects | `InspectorPanel.qml`, `ProjectController::setStylizePreset` | S | L |
 | Effects | Looks integrados + Deathcore (15) | HAS | `media/looks.cpp` | - | - |
 | Effects | Blend modes (17) | HAS | `media/blend.h` | - | - |
 | Effects | FX en tiempo real (GPU) | MISSING (CPU; lento a 4K) | `media/renderer.cpp`, doc fase 4 | L | H |
@@ -147,7 +147,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Transitions | Transicion In/Out por clip + longitud | HAS | `InspectorPanel.qml:1619-1650`, `setTransitionKind/Duration` | - | - |
 | Transitions | Arrastrar el borde de la transicion en el timeline | HAS (batch B: 0.1-5 s, un paso de deshacer, el dip crece a ambos lados) | `TimelinePanel.qml` (`transitionMark`), `EditSession::transitionSpan` | - | - |
 | Transitions | Aplicar desde el panel por drag | HAS (batch E) | ver Effects | - | - |
-| Transitions | Menu contextual Transition In/Out (por clip) | PARTIAL: Add Dissolve / Remove Transition | `TimelinePanel.qml:960-1000` | S | L |
+| Transitions | Menu contextual Transition In/Out (por clip) | HAS (lote AC, 2026-12-28): los dos submenus con las 42 transiciones | `TimelinePanel.qml` (TransitionMenu), `ProjectController::transitionEnds` | S | L |
 
 ### 4. Text / Shapes / Particles / Color panels
 
@@ -156,7 +156,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Text | Add Text (Ctrl+T), Add Solid | HAS | `Main.qml` Clip menu | - | - |
 | Text | 6 animaciones de titulo | HAS | `ToolPanel.qml`, `core/editsession.cpp` | - | - |
 | Text | Titulo arrastrable en el visor (mueve text.x/y) | HAS (batch D: arrastrar en el visor con el titulo seleccionado, un paso de deshacer) | `ViewerLayerControls.qml` | - | - |
-| Text | Lista de fuentes con vista previa (FontPicker) | PARTIAL: combo sin preview | `InspectorPanel.qml:462-480` | S | L |
+| Text | Lista de fuentes con vista previa (FontPicker) | HAS (lote AC): cada nombre en su letra; sin buscador | `InspectorPanel.qml` (fontFamily) | S | L |
 | Shapes | 7 presets (Rect, Rounded, Ellipse, Triangle, Polygon, Star, Line) | HAS | `Main.qml` Add Shape, `renderer.cpp shapeImage` | - | - |
 | Shapes | Editar shape (controles) | HAS (batch C) | ver Inspector | - | - |
 | Particles | 6 presets de emisor | HAS | `media/particles.cpp`, `Main.qml` Add Particles | - | - |
@@ -172,7 +172,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Color | Copy/Paste Grade | HAS | `Main.qml:735-736` | - | - |
 | Color | AI Color Match | HAS (2026-12-16) | `media/colormatch.cpp` | - | - |
 | Color | SourceColor: HDR/Log a Rec.709 (cubos de color por tipo de archivo) | MISSING | sin hits | L | M |
-| Color | Exposicion `2^EV` vs `2^(EV/2.2)` (paridad numerica) | PARTIAL: formula distinta, sin comparar | `docs/WINDOWS-PARITY.md` | S | M |
+| Color | Exposicion `2^EV` (paridad numerica) | HAS (formula identica a `GradeRecipe.apply`, revisada en codigo 2026-12-28; con keyframes el Mac suma filtros Core Image sobre el cubo y Windows sustituye la base) | `media/renderer.cpp` (Grade) | - | - |
 | Color | Scopes (waveform/vector) | MISSING en ambas (no hay en Mac tampoco; solo histograma de Levels) | - | - | L |
 
 ### 6. Keyframes / curves
@@ -255,7 +255,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Audio | Pitch por velocidad (granular, ~1.5 st de desvio) | PARTIAL | `media/pitchshift.h`, doc reservas | M | L |
 | Audio | Even Out Levels | HAS (medicion 50 ms) | `evenOutLevels` | - | - |
 | Audio | Loudness BS.1770 al exportar (-14/-16/-23) | HAS (pico de muestra, no true-peak) | `media/loudness.cpp` | S | L |
-| Audio | True peak limiter | MISSING | sin `limiter` | S | L |
+| Audio | True peak limiter | HAS (ya existia: `PeakLimiter`/`TruePeakDetector` en `media/loudness`, export con objetivo LUFS; fila corregida 2026-12-28) | `media/loudness.*`, `media/exporter.cpp` | - | - |
 | Audio | Medidores de pista y salida (Meters.swift) | HAS (batch F: pico L/R de la mezcla real; en pista se muestra el mayor) | `mixer.cpp`, `player.cpp`, `LevelMeter.qml` | - | - |
 | Audio | Audio Scrubbing (sonar al arrastrar el playhead) | HAS (batch F: rafaga de 80 ms de la mezcla; Shift+S, chip Audio, menu View) | `player.cpp` (`AudioWorker::scrub`) | - | - |
 | Audio | Voice Isolation / AudioEnhancer (3 stems) | MISSING | `renderer.cpp` aviso | L | M |
@@ -304,7 +304,7 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 | Media | Frame grid (`look_at_media`/ContactSheet) | HAS (batch H) | `media/analyze.cpp` | - | - |
 | Media | Descarga de medios (`download_media`) | HAS (batch H): solo https, 200 MB, solo audio, Sources.txt; rechaza hosts locales literales (no resuelve DNS) | `mcp/mcpdownload.cpp` | - | - |
 | Media | Medios prometidos (Photos, Mail) -> copia en "From Photos" | n/a Windows | - | - | - |
-| Media | 3D models (.obj .glb .gltf .usdz .dae .stl): importar | PARTIAL (2026-12-19): `.moga3d`, `.obj`, `.stl` (binario/ASCII), `.glb` y `.gltf` (buffers `.bin` junto al fichero o `data:` URI, `buildGltf` comun) SE DIBUJAN (`primitives::parseModel` + z-buffer); todos normalizados a extension 2.0 (Mac `normalize`) con flip Y-up→Y-down; `.usdz` y `.dae` se importan como asset pero no se dibujan; glb/gltf sin transforms de nodo ni texturas | `media/primitives.{h,cpp}`, `renderer.cpp`, `app/projectcontroller.cpp` | L | M |
+| Media | 3D models (.obj .glb .gltf .usdz .dae .stl): importar | PARTIAL (2026-12-19): `.moga3d`, `.obj`, `.stl` (binario/ASCII), `.glb` y `.gltf` (buffers `.bin` junto al fichero o `data:` URI, `buildGltf` comun) SE DIBUJAN (`primitives::parseModel` + z-buffer); todos normalizados a extension 2.0 (Mac `normalize`) con flip Y-up→Y-down; `.dae` se dibuja (lote AB, `parseDae`); `.usdz` tambien (lote AC, `media/usd`, capas binarias; las `.usda` de texto no); glb/gltf sin transforms de nodo ni texturas | `media/primitives.{h,cpp}`, `renderer.cpp`, `app/projectcontroller.cpp` | L | M |
 | Media | Extrusion 3D de shapes/logos (Silhouette) | HAS (2026-12-19, capas de imagen como en Mac `case .image`): `primitives::outline()` traza el contorno del alfa (loops cerrados, huecos incluidos, tramos rectos comprimidos, sin Vision) y `renderer.cpp extrudeWalls()` empuja el contorno `extrusionDepth` px hacia atras con color medio x0.72 y luces de la escena (`shadeAt`); la imagen queda en la cara frontal. `extrusion_depth` y `mat_*` se aceptan y guardan en `layer3D` (Inspector > 3D Layer > Extrusion y `set_transform`) y los `mat_*` ya SOMBREAN las paredes (ver 3D: PBR) | `media/primitives.{h,cpp}`, `media/renderer.cpp`, `core/editsession.cpp`, `mcp/mcpedit.cpp`, `InspectorPanel.qml` | L | M |
 | Media | Primitivas 3D (`add_primitive`) | HAS (2026-12-19): MCP `add_primitive` (cube/sphere/cylinder/cone/torus/capsule/pyramid, color hex, start/duration/track/add_to_timeline) escribe `%APPDATA%/MogaVideoEdit/Primitives/<shape>-<HEX>.moga3d`, lo importa como `model3D` y lo pone en el timeline con `is_3d`; se dibuja en el compositor CPU (`primitives::rasterize`: z-buffer, sombreado plano por cara con las luces de la escena, unidad h/4 como Mac); `tst_layer3d primitiveMesh`; `tst_mcp unsupportedAnswersClearly` exige la lista de no soportadas VACIA | `media/primitives.{h,cpp}`, `mcp/mcpedit.cpp`, `app/projectcontroller.cpp` | L | L |
 | Media | Reconectar medios faltantes (relink) | HAS | `relinkAsset` | - | - |
@@ -334,10 +334,10 @@ Batches I y L (2026-12-16): export con menu de codec (21 codecs, 41 combinacione
 |---|---|---|---|---|---|
 | 3D | Capas 3D (Z, rot X/Y/Z), camara One/Two-Node, luces point/spot/dir/ambient | HAS (CPU, homografia) | `media/layer3d.h`, `InspectorPanel.qml:842-975` | - | - |
 | 3D | Camara/luz como capas animables, Null 3D | HAS | `Main.qml` | - | - |
-| 3D | Parent de camara/luz en cadena | MISSING | doc reserva 20 | M | L |
-| 3D | Recorte en el plano de camara | MISSING (omite la capa) | doc reserva 19 | M | L |
-| 3D | Sombras, DoF, bloom/AO, PBR | PARTIAL (2026-12-19): **DoF HECHO** (formula Camera3D.circleOfConfusion, blur por capa en `renderer.cpp`, `tst_layer3d circleOfConfusion`); **PBR/materiales HECHOS** (`l3d::Material` + `materialOf`: `matAmbient/matDiffuse/matSpecular/matShininess` como multiplicadores y `matMetal/matRough` como PBR aproximado — difuso ×(1−metal), exponente 2/rough⁴−2, piso de entorno 0.35·metal, `acceptsLights` off = color plano — aplicado a planos 3D, primitivas, paredes extruidas y modelos; `tst_layer3d materialShading`); **sombras** solo existen en el renderer Metal de Mac (sin portar; siguen en `unsupportedFeatures`); **bloom y AO de camara HECHOS** (2026-12-19, aproximados en CPU: `applyBloom` umbral+blur+add sobre capas model3D con `bloom/bloomThreshold`; AO screen-space barato sobre el z-buffer con `ambientOcclusion`; `set_camera`, `setCamera` e Inspector) | `media/layer3d.h`, `media/primitives.cpp`, `media/renderer.cpp` | L | M |
-| 3D | Modelos 3D (Metal/SceneKit/ModelIO) | PARTIAL (2026-12-19): `.moga3d`, `.obj`, `.stl`, `.glb` y `.gltf` dibujados en CPU (z-buffer, sombreado por cara, normalizados a 2.0 como Mac); `.usdz`/`.dae` pendientes | `media/primitives.{h,cpp}`, `media/renderer.cpp` | L | H |
+| 3D | Parent de camara/luz en cadena | HAS (lote AB) | `renderer.cpp` (parentWorld) | M | L |
+| 3D | Recorte en el plano de camara | HAS (lote AB) | `renderer.cpp` (inFront), `primitives.cpp` | M | L |
+| 3D | Sombras, DoF, bloom/AO, PBR | PARTIAL (2026-12-28): **sombras HECHAS** (mapa por luz spot/directional, recorte por alfa, `media/shadow3d`, lote AB); **DoF HECHO** (formula Camera3D.circleOfConfusion, blur por capa en `renderer.cpp`, `tst_layer3d circleOfConfusion`); **PBR/materiales HECHOS** (`l3d::Material` + `materialOf`: `matAmbient/matDiffuse/matSpecular/matShininess` como multiplicadores y `matMetal/matRough` como PBR aproximado — difuso ×(1−metal), exponente 2/rough⁴−2, piso de entorno 0.35·metal, `acceptsLights` off = color plano — aplicado a planos 3D, primitivas, paredes extruidas y modelos; `tst_layer3d materialShading`); **sombras** solo existen en el renderer Metal de Mac (sin portar; siguen en `unsupportedFeatures`); **bloom y AO de camara HECHOS** (2026-12-19, aproximados en CPU: `applyBloom` umbral+blur+add sobre capas model3D con `bloom/bloomThreshold`; AO screen-space barato sobre el z-buffer con `ambientOcclusion`; `set_camera`, `setCamera` e Inspector) | `media/layer3d.h`, `media/primitives.cpp`, `media/renderer.cpp` | L | M |
+| 3D | Modelos 3D (Metal/SceneKit/ModelIO) | PARTIAL (2026-12-19): `.moga3d`, `.obj`, `.stl`, `.glb` y `.gltf` dibujados en CPU (z-buffer, sombreado por cara, normalizados a 2.0 como Mac); `.dae` HECHO y nodos glTF aplicados (lote AB); `.usdz` HECHO (lote AC) | `media/primitives.{h,cpp}`, `media/renderer.cpp` | L | H |
 | 3D | Vista 3D del visor (orbit/Top/Front/Left/Right) | HAS (2026-12-19): ver fila Viewer 3D viewport (preview only) | `media/layer3d.h`, `app/projectcontroller.cpp`, `qml/CompositionPanel.qml` | L | M |
 
 ### 15. Masks

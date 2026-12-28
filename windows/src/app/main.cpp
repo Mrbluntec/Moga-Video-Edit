@@ -1,6 +1,7 @@
 #include <QFontDatabase>
 #include "recentprojects.h"
 #include "thumbnailprovider.h"
+#include "magicagent.h"
 #include "projectcontroller.h"
 #include "selftest.h"
 #include "startup.h"
@@ -159,6 +160,7 @@ int main(int argc, char *argv[])
     engine.addImageProvider(QStringLiteral("wave"), new WaveformProvider);
     engine.addImageProvider(QStringLiteral("skim"), new SkimProvider);
     engine.addImageProvider(QStringLiteral("fxthumb"), new EffectThumbProvider);
+    engine.addImageProvider(QStringLiteral("histogram"), new HistogramProvider);
     engine.setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(&controller)}, {"history", QVariant::fromValue(&history)}, {"showHome", startsOnHome(testing, capture, files, opened)}});
     QStringList loadProblems;
     QObject::connect(&engine, &QQmlApplicationEngine::warnings, &engine, [&loadProblems](const QList<QQmlError> &list) {

@@ -7,9 +7,11 @@
 #include "primitives.h"
 #include "projectio.h"
 #include "renderer.h"
+#include "usd.h"
 
 #include <QDataStream>
 #include <QFile>
+#include <QHash>
 #include <QJsonObject>
 #include <QPainter>
 #include <QTemporaryDir>
@@ -254,9 +256,9 @@ private slots:
     {
         // A .moga3d names its shape and colour; every shape makes a mesh of triangles.
         for (const char *shape : {"cube", "sphere", "cylinder", "cone", "torus", "capsule", "pyramid"}) {
-            const auto mesh = primitives::parse(QByteArray(R"({"shape": ")") + shape + R"(", "color": "E94B3C"})");
+            const auto mesh = primitives::parse(QByteArray("{\"shape\": \"") + shape + "\", \"color\": \"E94B3C\"}");
             QVERIFY(mesh.has_value());
-            QVERIFY(mesh->triangles.size() >= 12);
+            QVERIFY(mesh->triangles.size() >= 6); // the pyramid is 4 sides + 2 base triangles
             QCOMPARE(mesh->color.red(), 0xE9);
             QCOMPARE(mesh->color.green(), 0x4B);
             QCOMPARE(mesh->color.blue(), 0x3C);
@@ -267,7 +269,7 @@ private slots:
         // canvas, through the default camera (a pixel at Z = 0 lands at its own size).
         QImage layer(192, 108, QImage::Format_ARGB32_Premultiplied);
         layer.fill(Qt::transparent);
-        const auto cube = primitives::parse(R"({"shape": "cube", "color": "FFFFFF"})");
+        const auto cube = primitives::parse("{\"shape\": \"cube\", \"color\": \"FFFFFF\"}");
         QVERIFY(cube.has_value());
         primitives::rasterize(layer, *cube, l3d::scaling(27, 27, 27), l3d::defaultCamera(108), {});
         QCOMPARE(qAlpha(layer.pixel(96, 54)), 255); // the middle of the solid
@@ -450,6 +452,267 @@ private slots:
         QCOMPARE(fromData->triangles.size(), size_t(1));
         // Without the .bin beside it the external buffer is not found: not a model.
         QVERIFY(!primitives::parseModel(json, QStringLiteral("gltf"), QString()).has_value());
+    }
+
+    // A card in front of a wall, lit from the left: its shadow falls to the right, where the geometry says.
+    void shadows_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("directional") << "directional";
+        QTest::newRow("spot") << "spot";
+    }
+    void shadows()
+    {
+        QFETCH(QString, kind);
+        std::unique_ptr<EditSession> s(fresh());
+        const QString wall = s->addSolid(0, {1, 1, 1, 1}, 5), card = s->addSolid(0, {1, 0, 0, 1}, 5);
+        QVERIFY(s->setLayer3D(wall, "posZ", 300));
+        QVERIFY(s->setClipProperty(wall, ClipProperty::Scale, 2));
+        QVERIFY(s->set3D(card, true));
+        QVERIFY(s->setClipProperty(card, ClipProperty::Scale, 0.2)); // 384 x 216, at Z = 0
+        const QString light = s->addLightLayer(0, 5, kind, "#FFFFFF", 100);
+        for (const auto &[key, value] : {std::pair{"posX", -500.0}, {"posY", 0.0}, {"posZ", -1000.0}, {"targetX", 0.0},
+                                         {"targetY", 0.0}, {"targetZ", 0.0}, {"ambient", 0.2}, {"specular", 0.0}, {"coneAngle", 100.0}})
+            s->setLight(light, key, value);
+        // World (300, 0) on the wall is behind the card for the light, and world (-300, 0) is not. Both are seen
+        // beside the card: 300 * 1158 / 1458 = 238 px from the centre, 24 on this canvas.
+        const auto shaded = [&] { return qRed(render(*s).pixel(120, 54)); };
+        const auto open = [&] { return qRed(render(*s).pixel(72, 54)); };
+        const int without = shaded(), before = open();
+        QVERIFY(without > 150);
+        QVERIFY(s->setLight(light, "castsShadows", true));
+        const int dark = shaded();
+        QVERIFY2(dark < without / 2, qPrintable(QString("%1 of %2").arg(dark).arg(without)));
+        QCOMPARE(open(), before);                                // no acne where nothing is in the way
+        QVERIFY(qRed(render(*s).pixel(120, 80)) > dark * 3 / 2); // below the card's shadow the wall is lit
+        // Darkness is a percentage of the light (85 when it is not set, as on the Mac).
+        QVERIFY(s->setLight(light, "shadowDarkness", 85));
+        QCOMPARE(shaded(), dark);
+        QVERIFY(s->setLight(light, "shadowDarkness", 40));
+        QVERIFY(shaded() > dark && shaded() < without);
+        QVERIFY(s->setLight(light, "shadowDarkness", 100));
+        QVERIFY(shaded() < dark);
+        QVERIFY(s->setLayer3D(card, "castsShadows", false)); // a layer can step out of the shadows
+        QCOMPARE(shaded(), without);
+        QVERIFY(!unsupportedFeatures(s->project()).contains("3D shadows"));
+    }
+
+    // A picture's transparent part lets the light through, and a point light casts nothing (like the Mac).
+    void shadowOfAlpha()
+    {
+        QTemporaryDir dir;
+        QImage half(400, 200, QImage::Format_ARGB32_Premultiplied);
+        half.fill(Qt::transparent);
+        {
+            QPainter p(&half);
+            p.fillRect(0, 0, 400, 100, Qt::red); // only the top half is opaque
+        }
+        shadow3d::Caster caster;
+        caster.coverage = half;
+        const auto v = [](double x, double y, double u, double w) { return shadow3d::Caster::Vertex{{x, y, 0}, u, w}; };
+        caster.triangles = {v(-100, -100, 0, 0), v(100, -100, 1, 0), v(100, 100, 1, 1),
+                            v(-100, -100, 0, 0), v(100, 100, 1, 1), v(-100, 100, 0, 1)};
+        l3d::Light light;
+        light.kind = QStringLiteral("directional");
+        light.position = {0, 0, -1000};
+        light.castsShadows = true;
+        light.darkness = 1;
+        const auto map = shadow3d::Map::build(light, {caster});
+        QVERIFY(map.has_value());
+        QCOMPARE(map->loss({0, -50, 200}, {0, 0, 1}, -1, false), 1.0);
+        QCOMPARE(map->loss({0, 50, 200}, {0, 0, 1}, -1, false), 0.0);
+        QCOMPARE(map->loss({0, -50, -200}, {0, 0, 1}, -1, false), 0.0); // in front of the caster
+        QCOMPARE(map->loss({500, 0, 200}, {0, 0, 1}, -1, false), 0.0);
+        QCOMPARE(map->loss({0, -50, 0}, {0, 0, 1}, 0, false), 0.0); // it does not shade itself
+        light.kind = QStringLiteral("point");
+        QVERIFY(!shadow3d::Map::build(light, {caster}).has_value());
+    }
+
+    // A smaller canvas (the preview) shows the export's perspective: depths shrink with it.
+    void previewMatchesExport()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {1, 1, 1, 1}, 5);
+        QVERIFY(s->setClipProperty(id, ClipProperty::Scale, 0.5));
+        QVERIFY(s->setLayer3D(id, "posZ", 1158)); // twice the default camera's distance: half the size
+        const auto width = [&](QSize size) {
+            const QImage img = FrameRenderer().render(s->project(), QString(), 0.5, size);
+            int n = 0;
+            for (int x = 0; x < img.width(); ++x)
+                n += lit(img, x, img.height() / 2);
+            return double(n) / img.width();
+        };
+        QVERIFY2(std::abs(width({1920, 1080}) - 0.25) < 0.01, qPrintable(QString::number(width({1920, 1080}))));
+        QVERIFY2(std::abs(width({480, 270}) - 0.25) < 0.01, qPrintable(QString::number(width({480, 270}))));
+        const QString cam = s->addCameraLayer(0, 5, 50);
+        QVERIFY(s->setCamera(cam, "posZ", -2000));
+        QVERIFY(s->setCamera(cam, "posX", 400));
+        QVERIFY(std::abs(width({1920, 1080}) - width({480, 270})) < 0.01);
+    }
+
+    // A layer that crosses the camera's plane keeps the part in front of it.
+    void crossesTheCamera()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {1, 1, 1, 1}, 5);
+        QVERIFY(s->setClipProperty(id, ClipProperty::Scale, 3)); // 5760 px wide, the camera 1158 away
+        QVERIFY(s->setLayer3D(id, "rotY", 60));
+        const QImage img = render(*s);
+        // rotY 60: x = lx / 2, z = -0.866 lx. The side with lx > 0 comes at the camera and passes it.
+        QVERIFY(lit(img, 96, 54));
+        QVERIFY(lit(img, 190, 54)); // the near side reaches the edge of the frame
+        // The far edge: lx = -2880 -> x = -1440, z = 2494: 1440 * 1158 / 3652 = 457 px, 46 on this canvas.
+        QVERIFY(lit(img, 96 - 43, 54));
+        QVERIFY(!lit(img, 96 - 49, 54));
+        // A solid cut by the camera's plane is drawn too: a face half in front, half behind.
+        primitives::Mesh mesh;
+        mesh.color = Qt::white;
+        mesh.vertices = {{-50, 20, 500}, {50, 20, 500}, {0, 20, -500}};
+        mesh.triangles = {{0, 1, 2}};
+        l3d::Camera cam;
+        QImage layer(192, 108, QImage::Format_ARGB32_Premultiplied);
+        layer.fill(Qt::transparent);
+        primitives::rasterize(layer, mesh, {}, cam, {});
+        QCOMPARE(qAlpha(layer.pixel(96, 100)), 255); // the floor goes on under the camera
+        QCOMPARE(qAlpha(layer.pixel(96, 30)), 0);
+    }
+
+    // With every track taken, a new camera, light or null still lands at the playhead, on a track of its own.
+    void rigLandsAtThePlayhead()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        for (int i = 0; i < 3; ++i)
+            s->addSolid(0, {1, 1, 1, 1}, 5);
+        for (const QString &id : {s->addCameraLayer(0, 5, 50), s->addLightLayer(0, 5, "point"), s->addNull3D(0, 5)}) {
+            QVERIFY(!id.isEmpty());
+            for (const Clip &c : s->project().clips)
+                if (c.id == id)
+                    QCOMPARE(c.start, 0.0);
+        }
+    }
+
+    // A camera and a light with a parent move with it.
+    void parentsOfCameraAndLight()
+    {
+        std::unique_ptr<EditSession> s(fresh());
+        const QString id = s->addSolid(0, {1, 1, 1, 1}, 5), null = s->addSolid(0, {0, 0, 1, 1}, 5);
+        QVERIFY(s->setClipProperty(id, ClipProperty::Scale, 0.2));
+        QVERIFY(s->set3D(id, true));
+        QVERIFY(s->set3D(null, true));
+        const QString cam = s->addCameraLayer(0, 5, 50), light = s->addLightLayer(0, 5, "point", "#FFFFFF", 100);
+        for (const char *key : {"posX", "posY", "poiX", "poiY", "poiZ"})
+            s->setCamera(cam, key, 0);
+        s->setCamera(cam, "posZ", -1158);
+        QVERIFY(s->setCamera(cam, "fov", 50)); // a 50 mm lens is 22.9 degrees
+        for (const auto &[key, value] : {std::pair{"posX", 0.0}, {"posY", 0.0}, {"posZ", -800.0}})
+            s->setLight(light, key, value);
+        QVERIFY(s->setParent(cam, null));
+        QVERIFY(s->setParent(light, null));
+        QVERIFY(s->setClipProperty(null, ClipProperty::X, 0.25)); // 480 px to the right
+        const auto at = FrameRenderer::gizmo(s->activeComposition(), id, 1.0);
+        QVERIFY(at.has_value());
+        QVERIFY2(std::abs(at->origin.x() - 0.25) < 0.002, qPrintable(QString::number(at->origin.x()))); // the camera went right
+        const auto lamp = FrameRenderer::gizmo(s->activeComposition(), light, 1.0);
+        QVERIFY(lamp.has_value());
+        QVERIFY(std::abs(lamp->origin.x() - 0.5) < 0.002); // it moves with the camera: same place on screen
+        QCOMPARE(lamp->position[0], 0.0);                  // its own numbers stay in the parent's space
+        QVERIFY(s->setParent(light, QString()));
+        QVERIFY(std::abs(FrameRenderer::gizmo(s->activeComposition(), light, 1.0)->origin.x() - 0.5) > 0.2);
+    }
+
+    void colladaAndNodes()
+    {
+        // Two instances of one unit square, one of them moved, turned and scaled; Z up; two colours.
+        const QByteArray dae("<?xml version=\"1.0\"?>\n"
+            "<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\n"
+            "<asset><up_axis>Z_UP</up_axis></asset>\n"
+            "<library_effects><effect id=\"fx\"><profile_COMMON><technique sid=\"c\"><lambert><diffuse><color>1 0 0 1</color></diffuse></lambert></technique></profile_COMMON></effect></library_effects>\n"
+            "<library_materials><material id=\"red\"><instance_effect url=\"#fx\"/></material></library_materials>\n"
+            "<library_geometries><geometry id=\"g\"><mesh>\n"
+            "<source id=\"p\"><float_array id=\"pa\" count=\"12\">0 0 0  1 0 0  1 0 1  0 0 1</float_array><technique_common><accessor source=\"#pa\" count=\"4\" stride=\"3\"/></technique_common></source>\n"
+            "<source id=\"n\"><float_array id=\"na\" count=\"3\">0 1 0</float_array></source>\n"
+            "<vertices id=\"v\"><input semantic=\"POSITION\" source=\"#p\"/></vertices>\n"
+            "<polylist count=\"1\" material=\"M\"><input semantic=\"VERTEX\" source=\"#v\" offset=\"0\"/><input semantic=\"NORMAL\" source=\"#n\" offset=\"1\"/><vcount>4</vcount><p>0 0 1 0 2 0 3 0</p></polylist>\n"
+            "</mesh></geometry></library_geometries>\n"
+            "<library_visual_scenes><visual_scene id=\"s\">\n"
+            "<node id=\"a\"><instance_geometry url=\"#g\"><bind_material><technique_common><instance_material symbol=\"M\" target=\"#red\"/></technique_common></bind_material></instance_geometry></node>\n"
+            "<node id=\"b\"><translate>0 0 3</translate><rotate>0 0 1 180</rotate><node><scale>2 1 1</scale><instance_geometry url=\"#g\"/></node></node>\n"
+            "</visual_scene></library_visual_scenes>\n"
+            "<scene><instance_visual_scene url=\"#s\"/></scene></COLLADA>");
+        const auto m = primitives::parseModel(dae, QStringLiteral("DAE"));
+        QVERIFY(m.has_value());
+        QCOMPARE(m->triangles.size(), size_t(4));
+        QCOMPARE(m->paints.size(), size_t(1));
+        QCOMPARE(m->paints[0], QColor(255, 0, 0));
+        QCOMPARE(m->triangles[0].paint, 0);
+        QCOMPARE(m->triangles[2].paint, -1);
+        // In the file: a is x 0..1, z 0..1; b is x -2..0, z 3..4. Up is 4 long: k = 0.5, centre (-0.5, 2).
+        const auto near = [](l3d::Vec3 v, double x, double y, double z) {
+            return std::abs(v.x - x) < 1e-9 && std::abs(v.y - y) < 1e-9 && std::abs(v.z - z) < 1e-9;
+        };
+        QVERIFY(near(m->vertices[0], 0.25, 1, 0));  // the file's floor is at the bottom (Y down)
+        QVERIFY(near(m->vertices[2], 0.75, 0.5, 0));
+        QVERIFY(near(m->vertices[5], -0.75, -0.5, 0)); // (1, 0, 0) doubled, turned half a circle and raised 3
+        QVERIFY(!primitives::parseDae("<COLLADA").has_value());
+        QVERIFY(!primitives::parseDae("<x/>").has_value());
+
+        // glTF: the scene's nodes place the meshes (translation, rotation, scale, and a child of a parent).
+        QByteArray buffer;
+        {
+            QDataStream ds(&buffer, QIODevice::WriteOnly);
+            ds.setByteOrder(QDataStream::LittleEndian);
+            ds.setFloatingPointPrecision(QDataStream::SinglePrecision);
+            for (const float f : {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f})
+                ds << f;
+        }
+        const QByteArray gltf = QByteArray("{\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,") + buffer.toBase64()
+            + "\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],\n"
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]},{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":1}]}],\n"
+            "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0,0,1]}},{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0,0,1,1]}}],\n"
+            "\"nodes\":[{\"mesh\":0,\"children\":[1]},{\"mesh\":1,\"translation\":[0,3,0],\"rotation\":[0,0,1,0],\"scale\":[2,1,1]},{\"mesh\":0}],\n"
+            "\"scenes\":[{\"nodes\":[0]}]}";
+        const auto g = primitives::parseModel(gltf, QStringLiteral("gltf"));
+        QVERIFY(g.has_value());
+        QCOMPARE(g->triangles.size(), size_t(2)); // node 2 is not in the scene
+        QCOMPARE(g->paints[size_t(g->triangles[0].paint)], QColor(255, 0, 0));
+        QCOMPARE(g->paints[size_t(g->triangles[1].paint)], QColor(0, 0, 255));
+        // a: x 0..1, y 0..1; b: x -2..0, y 2..3. Both sides 3 long: k = 2/3, centre (-0.5, 1.5).
+        QVERIFY(near(g->vertices[0], 1.0 / 3, 1, 0));
+        QVERIFY(near(g->vertices[4], -1, -1, 0)); // (1, 0) -> (-2, 3)
+        // .usdz: written by Apple's usdcat and usdzip; the points below come from the USD library itself (the file
+        // has a Z up axis, a pivot, rotateXYZ, a quaternion, a matrix, a time sample, a hidden mesh, two materials
+        // on one mesh and a displayColor on the other).
+        QFile usdz(QStringLiteral(MOGA_TEST_DATA "/scene.usdz"));
+        QVERIFY(usdz.open(QIODevice::ReadOnly));
+        const QByteArray packed = usdz.readAll();
+        const auto u = usd::parse(packed);
+        QVERIFY(u.has_value());
+        QCOMPARE(u->vertices.size(), size_t(84));
+        QCOMPARE(u->triangles.size(), size_t(129));
+        for (const l3d::Vec3 want : {l3d::Vec3{-0.571765, 2.534245, 0.630795},
+                                   l3d::Vec3{1.385643, 2.988104, -6.014520},
+                                   l3d::Vec3{1.898859, 4.207709, -5.970054},
+                                   l3d::Vec3{2.847047, 4.426114, -5.617460},
+                                   l3d::Vec3{8.622102, -15.635257, 14.789524},
+                                   l3d::Vec3{9.045074, -15.408385, 14.929607},
+                                   l3d::Vec3{7.832291, -14.693997, 15.649889}}) {
+            double best = 1e9;
+            for (const l3d::Vec3 &v : u->vertices)
+                best = std::min(best, l3d::length(l3d::Vec3{want.x, -want.z, want.y} - v));
+            QVERIFY2(best < 1e-5, qPrintable(QString::number(best)));
+        }
+        QHash<QString, int> colours;
+        for (const primitives::Mesh::Tri &t : u->triangles)
+            ++colours[u->paints[size_t(t.paint)].name()];
+        QCOMPARE(colours, (QHash<QString, int>{{"#ff0000", 64}, {"#0000ff", 64}, {"#00ff00", 1}}));
+        QVERIFY(primitives::parseModel(packed, QStringLiteral("usdz")).has_value());
+        for (qsizetype n = 0; n < packed.size(); n += 97) // a cut file is refused, not read past its end
+            (void)usd::parse(packed.left(n));
+
+        // A node that is its own child does not hang.
+        QByteArray loop = gltf;
+        loop.replace("\"children\":[1]", "\"children\":[0]");
+        QVERIFY(primitives::parseModel(loop, QStringLiteral("gltf")).has_value());
     }
 
     void keyframesUndoAndRoundTrip()

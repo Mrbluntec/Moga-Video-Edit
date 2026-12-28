@@ -100,6 +100,34 @@ public:
     }
 };
 
+// Levels' histogram of the clip's own picture: id is "<seconds>/<encoded url>/<ink rrggbb>", with a negative
+// time for a photo.
+class HistogramProvider final : public QQuickImageProvider {
+public:
+    HistogramProvider() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
+
+    QImage requestImage(const QString &id, QSize *size, const QSize &requested) override
+    {
+        Q_UNUSED(requested);
+        QImage frame;
+        const auto fields = id.split(QLatin1Char('/'));
+        if (fields.size() == 3) {
+            const QUrl url(QUrl::fromPercentEncoding(
+                QByteArray::fromBase64(fields.at(1).toLatin1().replace('_', '/'))));
+            bool ok = false;
+            const double seconds = fields.at(0).toDouble(&ok);
+            if (ok && url.isLocalFile())
+                frame = seconds < 0 ? moga::mediaThumbnail(url.toLocalFile(), QStringLiteral("image"), 0)
+                                    : moga::mediaFrameAt(url.toLocalFile(), seconds, QSize(320, 180));
+        }
+        const QImage result = moga::histogramImage(moga::lumaHistogram(frame), QSize(512, 128),
+                                                   QColor(QLatin1Char('#') + fields.last()));
+        if (size)
+            *size = result.size();
+        return result;
+    }
+};
+
 // Effect and look thumbnails of the Effects panel: the real effect on a small sample picture.
 // id is "fx/<kind>" or "look/<encoded name>".
 class EffectThumbProvider final : public QQuickImageProvider {

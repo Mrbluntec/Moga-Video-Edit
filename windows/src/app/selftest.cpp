@@ -10,6 +10,7 @@
 
 #include <QDeadlineTimer>
 #include <QDir>
+#include <cstdio>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -997,6 +998,27 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
     c.undo();
 
     // Transition.
+    {
+        const QVariantMap ends = c.transitionEnds();
+        check(ends.contains("in") || ends.contains("out"), "a clip knows the cuts it touches");
+        const QVariantMap end = ends.value(ends.contains("out") ? "out" : "in").toMap();
+        const QString into = end.value("clip").toString(), was = end.value("kind").toString();
+        c.setTransitionInto(into, "iris");
+        check(clipById(c, into) && clipById(c, into)->transitionIn && clipById(c, into)->transitionIn->kind == "iris",
+              "Transition Out sets the next clip's transition");
+        c.setTransitionInto(into, was);
+        QObject *menu = window->findChild<QObject *>("clipMenu");
+        if (check(menu, "clip menu")) {
+            menu->setProperty("ends", ends);
+            QMetaObject::invokeMethod(menu, "open");
+            spin(150);
+            QObject *out = window->findChild<QObject *>("transitionOutMenu");
+            check(out && out->property("count").toInt() == 43 && out->property("enabled").toBool() == ends.contains("out"),
+                  "Transition Out lists every transition");
+            QMetaObject::invokeMethod(menu, "close");
+            spin(200);
+        }
+    }
     c.setTransitionKind("wipe");
     c.setTransitionDuration(1.0);
     check(clipById(c, second->id)->transitionIn && clipById(c, second->id)->transitionIn->kind == "wipe"
@@ -1032,6 +1054,36 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
               && c.selected().value("textColor").value<QColor>().name() == "#a3e635",
           "title style from the inspector");
     spin(100);
+    for (const char *key : {"titleText", "titleAnimation", "titleOutline", "titleShadow", "titlePosition"}) {
+        QQuickItem *more = find(window->contentItem(), QStringLiteral("sectionMenu_") + QLatin1String(key));
+        check(more && more->isVisible(), qPrintable(QStringLiteral("a title has a menu for %1").arg(QLatin1String(key))));
+    }
+    c.copySection("titleOutline");
+    c.resetSection("titleOutline");
+    check(!c.selected().value("outlineOn").toBool() && c.selected().value("textSize").toDouble() == 140,
+          "resetting a title's outline leaves the rest of its style");
+    c.pasteSection("titleOutline");
+    check(c.selected().value("outlineOn").toBool(), "a title's outline pastes back");
+    window->grabWindow().save(out.filePath("title-sections.png"));
+    {
+        const QStringList chosen = c.selection();
+        c.addLight3D("spot");
+        const QString lamp = c.selection().value(0);
+        check(clipById(c, lamp) && std::abs(clipById(c, lamp)->start - c.playhead()) < 0.05, "a light lands at the playhead");
+        check(near(c.selected().value("light.posX").toDouble(), 400, 1e-6) && near(c.selected().value("light.posZ").toDouble(), -800, 1e-6),
+              "a new light shows where it stands");
+        c.setClipValue("light.castsShadows", true);
+        c.setClipValue("light.shadowDarkness", 40);
+        spin(80);
+        check(near(c.session().lightData(lamp).value("shadowDarkness").toDouble(), 40, 1e-6)
+                  && c.session().lightData(lamp).value("castsShadows").toBool(), "a light's shadows from the inspector");
+        window->grabWindow().save(out.filePath("light-shadows.png"));
+        for (int i = 0; i < 3; ++i)
+            c.undo();
+        check(!clipById(c, lamp), "undo takes the light away");
+        c.selectClips(chosen);
+        spin(50);
+    }
     const auto scaleState = [&] { return c.selected().value("animation").toMap().value("scale").toMap(); };
     c.toggleKey("scale");
     check(scaleState().value("onKey").toBool(), "keyframe added at the playhead");
@@ -1119,6 +1171,19 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         check(near(c.composition().value("fps").toDouble(), 24, 0.001), "sequence rate");
         c.setSequenceCamera("enabled", true);
         check(c.composition().value("cameraOn").toBool(), "sequence camera on");
+        spin(60);
+        if (QQuickItem *field = find(window->contentItem(), QStringLiteral("scrub_sequence_camera_posX")); check(field && field->isVisible(), "the sequence camera shows its numbers")) {
+            c.beginEdit("Camera");
+            for (const double x : {40.0, 80.0, 120.0})
+                c.dragSequence("camera", "posX", x);
+            c.endEdit();
+            spin(60);
+            check(near(field->property("value").toDouble(), 120, 1e-6), "the sequence camera moves");
+            window->grabWindow().save(out.filePath("sequence-camera.png"));
+            c.undo();
+            check(c.composition().value("cameraOn").toBool() && !c.composition().value("camera").toMap().contains("posX"),
+                  "a drag of the sequence camera is one undo step");
+        }
         c.undo();
         c.undo();
         c.undo();
@@ -1487,6 +1552,92 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
             }
         }
 
+        // Zoom on Scale, its graph dragged with the mouse, the Levels histogram and a section's copy and paste.
+        if (QQuickItem *button = item("move_scale"); check(button && button->isVisible(), "scale offers a zoom")) {
+            QQuickItem *flick = nullptr, *panel = button;
+            for (; panel && !panel->property("collapsed").isValid(); panel = panel->parentItem())
+                if (!flick && panel->property("contentY").isValid())
+                    flick = panel;
+            const auto reveal = [&](QQuickItem *what) {
+                const double y = what->mapToItem(flick, QPointF()).y() + flick->property("contentY").toDouble();
+                flick->setProperty("contentY", std::max(0.0, y - 60));
+                spin(80);
+            };
+            if (check(flick && panel, "inspector scroller for the zoom")) {
+                QVariantMap closed;
+                for (const char *title : {"Fill", "Playback", "3D Layer", "Matte", "Parent", "Track", "Motion Blur",
+                                          "Masks", "Effects", "Stylize", "Color", "Hue / Saturation"})
+                    closed.insert(QLatin1String(title), true);
+                panel->setProperty("collapsed", closed);
+                spin(100);
+                reveal(button);
+                const auto zoom = [&] { return c.selected().value("zoom").toMap(); };
+                input.click(button->mapToScene(QPointF(button->width() / 2, button->height() / 2)));
+                check(zoom().value("mode").toString() == QLatin1String("in") && near(c.selected().value("scale").toDouble(), 2),
+                      "the zoom button zooms to 200%");
+                QQuickItem *graph = item("moveGraph_zoom");
+                if (check(graph && graph->isVisible() && !item("moveGraph_xMove")->isVisible(), "the zoom shows its graph")) {
+                    const double wide = graph->width() - 16, length = c.selected().value("length").toDouble();
+                    const double p2 = zoom().value("p2").toDouble(), before = c.playhead();
+                    // 200% in a graph from 100% to 300%, log scale.
+                    const double y = 8 + 6 + 64 * (1 - std::log(2.0) / std::log(3.0));
+                    const QPointF dot = graph->mapToScene(QPointF(8 + p2 / length * wide, y));
+                    input.drag(dot, dot + QPointF(wide * 0.3, 0));
+                    check(near(zoom().value("p2").toDouble(), p2 + length * 0.3, 0.1), "dragging the dot retimes the zoom");
+                    check(near(c.selected().value("scale").toDouble(), 2), "a sideways drag keeps the scale");
+                    check(near(c.playhead(), before, 0.001), "the playhead comes back after the drag");
+                    window->grabWindow().save(out.filePath("zoom-graph.png"));
+                    QQuickItem *lastMode = item("moveMode_zoom_out"), *from = item("moveFrom_zoom");
+                    check(lastMode && from && lastMode->mapToScene(QPointF(lastMode->width(), 0)).x() < from->mapToScene(QPointF()).x(),
+                          "the graph's controls fit a narrow Inspector");
+                    c.undo();
+                    check(near(zoom().value("p2").toDouble(), p2, 0.001), "one undo reverts the graph drag");
+                    if (QQuickItem *both = item("moveMode_zoom_inOut"); check(both, "zoom modes")) {
+                        input.click(both->mapToScene(QPointF(8, 9)));
+                        check(zoom().value("mode").toString() == QLatin1String("inOut"), "In/Out picks its mode");
+                    }
+                }
+                c.toggleMove("yMove");
+                spin(80);
+                check(item("moveGraph_yMove")->isVisible(), "the Y move shows its graph");
+                c.copySection("transform");
+                c.resetSection("transform");
+                check(zoom().isEmpty() && near(c.selected().value("scale").toDouble(), 1), "a section resets");
+                c.pasteSection("transform");
+                check(zoom().value("mode").toString() == QLatin1String("inOut"), "a section pastes what was copied");
+                if (QQuickItem *more = item("sectionMenu_levels"); check(more, "sections have a menu")) {
+                    reveal(more);
+                    input.click(more->mapToScene(QPointF(12, 10)));
+                    QObject *menu = window->findChild<QObject *>("sectionMenu");
+                    check(menu && menu->property("visible").toBool() && menu->property("key").toString() == QLatin1String("levels"),
+                          "the section menu opens");
+                    if (menu)
+                        QMetaObject::invokeMethod(menu, "close");
+                    spin(200);
+                }
+                QQuickItem *histogram = item("levelsHistogram"), *picture = item("levelsHistogramPicture");
+                if (check(histogram && picture, "levels histogram")) {
+                    check(waitFor([&] { return picture->property("status").toInt() == 1 && picture->implicitWidth() > 100; }, 5000),
+                          "the histogram of the frame arrives");
+                    const QPointF line = histogram->mapToScene(QPointF(histogram->width() / 2, 30));
+                    input.drag(line, line - QPointF(histogram->width() * 0.2, 0));
+                    check(near(c.selected().value("levelsMid").toDouble(), 127.5 - 51, 3), "dragging the middle line moves the midtones");
+                    const QPointF dark = histogram->mapToScene(QPointF(1, 30));
+                    input.drag(dark, dark + QPointF(histogram->width() * 0.1, 0));
+                    check(near(c.selected().value("levels").toMap().value("black").toDouble(), 25.5, 3), "dragging the black line sets Black");
+                    window->grabWindow().save(out.filePath("levels-histogram.png"));
+                }
+                c.setStylizePreset("Glitch");
+                check(c.selected().value("stylizePreset").toString() == QLatin1String("Glitch")
+                          && near(c.selected().value("stylize").toMap().value("glitch").toDouble(), 70), "a Stylize preset applies");
+                for (const char *section : {"stylize", "levels", "transform"})
+                    c.resetSection(section);
+                panel->setProperty("collapsed", QVariantMap());
+                flick->setProperty("contentY", 0.0);
+                spin(100);
+            }
+        }
+
         c.setClipValue("track.size", 0.2);
         check(near(c.selected().value("track").toMap().value("size").toDouble(), 0.2), "track target set");
         const auto beforeTracking = c.session().revision();
@@ -1845,6 +1996,7 @@ int runSelfTest(ProjectController &c, QQuickWindow *window, const QString &outDi
         std::printf("     %s\n", qPrintable(warning));
     check(warnings.isEmpty(), "no QML warnings");
     std::printf("%d failure(s)\n", failures);
+    std::fflush(stdout);
     return failures;
 }
 

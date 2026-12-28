@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
 #include <QThreadPool>
 #include <QUuid>
 
@@ -440,7 +441,7 @@ MagicAgent::MagicAgent(ProjectController &controller, QObject *parent)
         m_stopped = true;
         m_failure = tr("%1 ran out of time: %2 seconds.").arg(m_agentName).arg(timeout);
         note(m_failure);
-        agentcli::killJob(m_job); // the whole tree, not the shell alone
+        moga::agentcli::killJob(m_job); // the whole tree, not the shell alone
         m_job = 0;
         if (m_process)
             m_process->kill();
@@ -448,18 +449,27 @@ MagicAgent::MagicAgent(ProjectController &controller, QObject *parent)
 
     // Fill the CLIs cache off the interface thread (nothing probes from the UI: each candidate is
     // verified by really running --version): the Magic tabs read it through state().
-    QThreadPool::globalInstance()->start([this] {
-        agentcli::find(agentcli::Kind::Claude);
-        agentcli::find(agentcli::Kind::Codex);
-        agentcli::find(agentcli::Kind::Antigravity);
-        QMetaObject::invokeMethod(this, [this] { emit stateChanged(); }, Qt::QueuedConnection);
-    });
+    // Drafts (controllers with a parent, MagicAgent::openDraft) never prime: they are short-lived
+    // copies and the probe would outlive them.
+    if (!controller.parent()) {
+        QPointer<MagicAgent> self(this);
+        QThreadPool::globalInstance()->start([self] {
+            moga::agentcli::find(moga::agentcli::Kind::Claude);
+            moga::agentcli::find(moga::agentcli::Kind::Codex);
+            moga::agentcli::find(moga::agentcli::Kind::Antigravity);
+            if (self)
+                QMetaObject::invokeMethod(self, [self] {
+                    if (self)
+                        emit self->stateChanged();
+                }, Qt::QueuedConnection);
+        });
+    }
 }
 
 MagicAgent::~MagicAgent()
 {
     m_timeoutTimer.stop();
-    agentcli::killJob(m_job);
+    moga::agentcli::killJob(m_job);
     m_job = 0;
     if (m_process && m_process->state() != QProcess::NotRunning) {
         m_process->kill();
@@ -509,9 +519,9 @@ QVariantMap MagicAgent::state() const
     if (!m_status.isEmpty())
         s.insert("status", m_status);
     QVariantMap installed;
-    installed.insert("claude", agentcli::available(agentcli::Kind::Claude));
-    installed.insert("codex", agentcli::available(agentcli::Kind::Codex));
-    installed.insert("agy", agentcli::available(agentcli::Kind::Antigravity));
+    installed.insert("claude", moga::agentcli::available(moga::agentcli::Kind::Claude));
+    installed.insert("codex", moga::agentcli::available(moga::agentcli::Kind::Codex));
+    installed.insert("agy", moga::agentcli::available(moga::agentcli::Kind::Antigravity));
     s.insert("installed", installed);
     return s;
 }
@@ -591,7 +601,7 @@ bool MagicAgent::applyDraft(const QString &undoName)
 bool MagicAgent::start(const QString &agentId, const QString &request, const QString &model,
                        const QString &effort)
 {
-    const std::optional<agentcli::Kind> kind = agentcli::kindOf(agentId);
+    const std::optional<moga::agentcli::Kind> kind = moga::agentcli::kindOf(agentId);
     if (!kind) {
         note(tr("Unknown agent: %1.").arg(agentId));
         return false;
@@ -615,11 +625,11 @@ bool MagicAgent::start(const QString &agentId, const QString &request, const QSt
     // The CLI search walks PATH and the known routes and verifies each candidate with its own
     // --version; results are cached for the run of the computer. A miss is "not installed", not an
     // error.
-    const auto found = agentcli::find(*kind);
+    const auto found = moga::agentcli::find(*kind);
     if (!found) {
         // The copy is not needed for a run that cannot happen: the token dies here too.
         discardDraft();
-        m_status = tr("%1 is not installed on this computer.").arg(agentcli::displayName(*kind));
+        m_status = tr("%1 is not installed on this computer.").arg(moga::agentcli::displayName(*kind));
         emit stateChanged();
         return false;
     }
@@ -633,8 +643,8 @@ bool MagicAgent::start(const QString &agentId, const QString &request, const QSt
         note(tr("Magic cannot start while the project is being edited."));
         return false;
     }
-    m_agentId = agentcli::kindId(*kind);
-    m_agentName = agentcli::displayName(*kind);
+    m_agentId = moga::agentcli::kindId(*kind);
+    m_agentName = moga::agentcli::displayName(*kind);
     m_model = model;
     m_effort = effort;
     m_request = request.trimmed();
@@ -670,28 +680,28 @@ bool MagicAgent::start(const QString &agentId, const QString &request, const QSt
     process->setProcessEnvironment(environment);
     process->setProcessChannelMode(QProcess::SeparateChannels);
     switch (*kind) {
-    case agentcli::Kind::Claude: {
+    case moga::agentcli::Kind::Claude: {
         const QString config = QStringLiteral(
             "{\"mcpServers\":{\"mogavideoedit\":{\"type\":\"http\",\"url\":\"%1\"}}}")
             .arg(url);
         process->setProgram(found->path);
-        process->setArguments(agentcli::claudeArgs(config, m_model, m_effort));
+        process->setArguments(moga::agentcli::claudeArgs(config, m_model, m_effort));
         break;
     }
-    case agentcli::Kind::Codex:
+    case moga::agentcli::Kind::Codex:
         process->setProgram(found->path);
-        process->setArguments(agentcli::codexArgs(url, m_folder->path(), m_model, m_effort));
+        process->setArguments(moga::agentcli::codexArgs(url, m_folder->path(), m_model, m_effort));
         break;
-    case agentcli::Kind::Antigravity:
+    case moga::agentcli::Kind::Antigravity:
         // The endpoint the agent had goes back in after the run; the run point mogavideoedit at this
         // draft now (Mac MagicAgent.launch).
         m_agyPath = found->path;
         m_agySavedUrl = QStringLiteral("http://127.0.0.1:%1/mcp").arg(m_server->port());
-        agentcli::runSync(found->path, {QStringLiteral("mcp"), QStringLiteral("add"),
+        moga::agentcli::runSync(found->path, {QStringLiteral("mcp"), QStringLiteral("add"),
                                         QStringLiteral("--type"), QStringLiteral("http"),
                                         QStringLiteral("mogavideoedit"), url});
         process->setProgram(found->path);
-        process->setArguments(agentcli::agyArgs(m_model, m_brief));
+        process->setArguments(moga::agentcli::agyArgs(m_model, m_brief));
         break;
     }
     connect(process.get(), &QProcess::readyReadStandardOutput, this, &MagicAgent::readStream);
@@ -709,12 +719,12 @@ bool MagicAgent::start(const QString &agentId, const QString &request, const QSt
         cleanup();
         return false;
     }
-    m_job = agentcli::assignJob(*m_process);
+    m_job = moga::agentcli::assignJob(*m_process);
     if (m_job == 0)
         note(tr("%1 is starting (its stop will be to the program only).").arg(m_agentName));
     m_timeoutTimer.start();
     // The brief rides in stdin for Claude and Codex, inside the argument line for Antigravity.
-    if (*kind != agentcli::Kind::Antigravity) {
+    if (*kind != moga::agentcli::Kind::Antigravity) {
         m_process->write(m_brief.toUtf8());
         m_process->closeWriteChannel();
     }
@@ -731,7 +741,7 @@ void MagicAgent::stop()
     m_stopped = true;
     note(tr("Stopping…"));
     if (m_process) {
-        agentcli::killJob(m_job); // the whole tree dies; the Job also ends on close
+        moga::agentcli::killJob(m_job); // the whole tree dies; the Job also ends on close
         m_job = 0;
         m_process->terminate();
         return;
@@ -769,7 +779,7 @@ void MagicAgent::readStream()
 
 void MagicAgent::toolCalled(const QString &tool)
 {
-    note(QStringLiteral("%1 is %2").arg(m_agentName, agentcli::doingWord(tool)));
+    note(QStringLiteral("%1 is %2").arg(m_agentName, moga::agentcli::doingWord(tool)));
 }
 
 void MagicAgent::readClaude(const QJsonObject &json)
@@ -917,7 +927,7 @@ void MagicAgent::cleanup()
         m_agySavedUrl.clear();
         if (!url.isEmpty()) {
             QThreadPool::globalInstance()->start([path, url] {
-                agentcli::runSync(path, {QStringLiteral("mcp"), QStringLiteral("add"),
+                moga::agentcli::runSync(path, {QStringLiteral("mcp"), QStringLiteral("add"),
                                          QStringLiteral("--type"), QStringLiteral("http"),
                                          QStringLiteral("mogavideoedit"), url});
             });
@@ -936,8 +946,8 @@ void MagicAgent::finish(int code)
         emit stateChanged();
         return;
     }
-    const QString stderr = QString::fromUtf8(m_errorText).trimmed();
-    const QString trouble = m_failure.isEmpty() ? stderr : m_failure;
+    const QString errText = QString::fromUtf8(m_errorText).trimmed();
+    const QString trouble = m_failure.isEmpty() ? errText : m_failure;
     if (code != 0 || !trouble.isEmpty()) {
         if (signInExpired(trouble)) {
             note(tr("%1 signed out of its account. Run \"%2\", sign in, and ask Magic again.")

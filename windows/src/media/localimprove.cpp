@@ -184,14 +184,14 @@ struct Context {
     }
 };
 
-double paced(const Clip &c, Recipe::Pace pace, bool focused)
+double paced(const Clip &c, Pace pace, bool focused)
 {
     switch (pace) {
-    case Recipe::Pace::Calm:
+    case Pace::Calm:
         return c.duration > 6 ? std::max(4.0, c.duration * 0.8) : c.duration;
-    case Recipe::Pace::Fast:
+    case Pace::Fast:
         return c.duration > 2 ? std::max(1.2, std::min(2.5, c.duration * 0.5)) : c.duration;
-    case Recipe::Pace::Unchanged:
+    case Pace::Unchanged:
         if (focused)
             return c.duration;
         return c.duration > 3.5
@@ -441,13 +441,13 @@ std::optional<Outcome> plan(const Project &p, const QHash<QString, analyze::Clip
             && (!held || a->duration > held->duration))
             songOnTimeline = c;
     }
-    const std::optional<Clip> song = recipe.music == Recipe::Music::Off ? std::nullopt : songOnTimeline;
+    const std::optional<Clip> song = recipe.music == Music::Off ? std::nullopt : songOnTimeline;
 
     const double firstStart = shots.first().start; // where the edit starts, even if its first shot is gone
     QList<double> cuts{firstStart};                // where each kept shot starts, then where the last one ends
     QList<double> lengths;
     // Cut to the beat, unless it's a focused request that didn't ask for a length or pace.
-    const bool snap = !focused || recipe.seconds.has_value() || recipe.pace != Recipe::Pace::Unchanged;
+    const bool snap = !focused || recipe.seconds.has_value() || recipe.pace != Pace::Unchanged;
     if (snap && song && music && music->beats.size() > 8) {
         // Beats on the timeline, each carrying its own index in the song's list (bar starts need it).
         QList<std::pair<int, double>> beats;
@@ -516,10 +516,10 @@ std::optional<Outcome> plan(const Project &p, const QHash<QString, analyze::Clip
 
     // 4. The edits, in an order that's always safe: the frame shape first; repeats and weak shots out;
     // then each shot trimmed to its moment and slid left into place, left to right.
-    if (recipe.frame != Recipe::Frame::Unchanged) {
+    if (recipe.frame != Frame::Unchanged) {
         const std::pair<int, int> sizes =
-            recipe.frame == Recipe::Frame::Vertical ? std::pair<int, int>{1080, 1920}
-            : recipe.frame == Recipe::Frame::Horizontal ? std::pair<int, int>{1920, 1080}
+            recipe.frame == Frame::Vertical ? std::pair<int, int>{1080, 1920}
+            : recipe.frame == Frame::Horizontal ? std::pair<int, int>{1920, 1080}
                                                         : std::pair<int, int>{1080, 1080};
         if (p.width != sizes.first || p.height != sizes.second) {
             Step *step = add(Step::Kind::SetSize);
@@ -699,7 +699,7 @@ std::optional<Outcome> plan(const Project &p, const QHash<QString, analyze::Clip
                 break;
             }
     }
-    const auto musicGoes = recipe.music == Recipe::Music::Off
+    const auto musicGoes = recipe.music == Music::Off
         || (recipe.clearRest
             && !(songOnTimeline && songOnTimeline->assetId && recipe.keepOnly.contains(*songOnTimeline->assetId)));
     if (musicGoes && songOnTimeline && !isLocked(p, songOnTimeline->trackId)) {
@@ -970,16 +970,16 @@ std::optional<Outcome> plan(const Project &p, const QHash<QString, analyze::Clip
         parts << QStringLiteral("%1 shot%2 %3")
                      .arg(QString::number(trimmed), plural(trimmed, QString(), QStringLiteral("s")),
                           growing ? QStringLiteral("lengthened") : QStringLiteral("trimmed"));
-    if (songOnTimeline && recipe.music == Recipe::Music::Off)
+    if (songOnTimeline && recipe.music == Music::Off)
         parts << QStringLiteral("music out");
     if (snap && !musicGoes && song && music)
         parts << QStringLiteral("cut to the beat");
     if (graded > 0)
         parts << (common == QLatin1String("none") ? QStringLiteral("looks off")
                                                   : QStringLiteral("one look (%1)").arg(common));
-    if (recipe.frame != Recipe::Frame::Unchanged)
-        parts << (recipe.frame == Recipe::Frame::Vertical ? QStringLiteral("vertical")
-                                    : recipe.frame == Recipe::Frame::Horizontal ? QStringLiteral("horizontal")
+    if (recipe.frame != Frame::Unchanged)
+        parts << (recipe.frame == Frame::Vertical ? QStringLiteral("vertical")
+                                    : recipe.frame == Frame::Horizontal ? QStringLiteral("horizontal")
                                                                                 : QStringLiteral("square"));
     outcome.summary = parts.join(QStringLiteral(", "));
     return outcome;

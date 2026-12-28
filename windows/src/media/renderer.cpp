@@ -7,8 +7,10 @@
 #include "primitives.h"
 #include "fxstack.h"
 #include "fxcatalog.h"
+#include "gpu.h"
 #include "blend.h"
 #include "layer3d.h"
+#include "shadow3d.h"
 #include "motionblur.h"
 #include "vectormask.h"
 
@@ -244,6 +246,20 @@ struct Grade {
         if (!active)
             return;
         image = image.convertToFormat(QImage::Format_ARGB32);
+        {
+            // The same grade on the GPU (media/gpu.cpp) when a Direct3D 11 device is alive.
+            gpu::GradeParams params;
+            params.gain = gain;
+            params.temperature = temperature;
+            params.tint = tint;
+            params.contrast = contrast;
+            params.saturation = saturation;
+            for (int i = 0; i < 3; ++i)
+                for (int ch = 0; ch < 3; ++ch)
+                    params.range[i][ch] = range[i][ch];
+            if (gpu::grade(image, params))
+                return;
+        }
         for (int y = 0; y < image.height(); ++y) {
             QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
             for (int x = 0; x < image.width(); ++x) {
@@ -314,6 +330,8 @@ QImage blurRGBA(const QImage &input, double radius)
     QImage out(work.size(), QImage::Format_ARGB32_Premultiplied);
     const int w = work.width(), h = work.height();
     const int r = std::clamp(int(std::round(radius)), 1, 160);
+    if (gpu::blurBox(work, r))
+        return work;
     const int size = 2 * r + 1;
     const auto pass = [&](bool horizontal) {
         const int lines = horizontal ? h : w, count = horizontal ? w : h;
@@ -569,19 +587,21 @@ struct FrameRenderer::Impl {
     // The viewer's 3D inspection camera (preview only): when it is not Active the 3D layers are drawn
     // through it instead of the composition's camera (Mac TimelineCompositor viewportOverride).
     const l3d::InspectState *inspect = nullptr;
+    // What the shadow-casting lights of the composition being drawn see, and each caster's number in it.
+    const std::vector<shadow3d::Map> *shadows = nullptr;
+    QHash<QString, int> casterIds;
 
     // The parents of a clip, nearest first. A clip is never its own ancestor, and a parent that is
     // gone ends the chain (ParentChain.of).
-    QList<const Clip *> ancestors(const Clip &clip) const
+    QList<const Clip *> ancestors(const Clip &clip) const { return current ? ancestorsIn(*current, clip) : QList<const Clip *>{}; }
+    static QList<const Clip *> ancestorsIn(const Composition &comp, const Clip &clip)
     {
         QList<const Clip *> out;
-        if (!current)
-            return out;
         QSet<QString> seen{clip.id};
         QString id = clip.raw.value(QLatin1String("layer3D")).toObject().value(QLatin1String("parentID")).toString();
         while (!id.isEmpty() && !seen.contains(id)) {
             const Clip *parent = nullptr;
-            for (const Clip &c : current->clips)
+            for (const Clip &c : comp.clips)
                 if (c.id == id)
                     parent = &c;
             if (!parent)
@@ -686,13 +706,22 @@ struct FrameRenderer::Impl {
     // Draws a composition at `time` over `target` (the canvas).
     void compose(const Project &project, const Composition &comp, double time, QImage &target, int depth)
     {
-        const Composition *outer = current;
-        current = &comp;
+        // A nested composition has its own scene: the outer one's parents and shadows come back after it.
         struct Restore {
-            const Composition *&slot;
-            const Composition *value;
-            ~Restore() { slot = value; }
-        } restore{current, outer};
+            Impl &impl;
+            const Composition *comp;
+            const std::vector<shadow3d::Map> *shadows;
+            QHash<QString, int> casters;
+            ~Restore()
+            {
+                impl.current = comp;
+                impl.shadows = shadows;
+                impl.casterIds = casters;
+            }
+        } restore{*this, current, shadows, casterIds};
+        current = &comp;
+        shadows = nullptr;
+        casterIds.clear();
         QList<QString> mattes;
         QHash<QString, QImage> matteImages;
         for (const Clip &c : comp.clips) {
@@ -749,7 +778,7 @@ struct FrameRenderer::Impl {
                     continue;
                 const bool threeD = isThreeD(clip);
                 items.push_back({&clip, plan, threeD,
-                                 threeD ? l3d::depthOf(camera, l3d::point(worldModel(clip, ancestors(clip), time, target.size()),
+                                 threeD ? l3d::depthOf(camera, l3d::point(worldModel(clip, ancestors(clip), time, target.size(), unitOf(target.size())),
                                                                           {0, 0, 0}))
                                         : 0.0});
             }
@@ -767,6 +796,24 @@ struct FrameRenderer::Impl {
                              [](const Item &a, const Item &b) { return a.depth > b.depth; });
             i = j;
         }
+        std::vector<shadow3d::Map> maps;
+        {
+            std::vector<l3d::Light> casting;
+            for (const l3d::Light &l : lightsAt(comp, time, target.size()))
+                if (l.castsShadows && (l.kind == QLatin1String("spot") || l.kind == QLatin1String("directional")))
+                    casting.push_back(l);
+            std::vector<shadow3d::Caster> casters;
+            if (!casting.empty())
+                for (const Item &item : items)
+                    if (item.threeD || item.clip->kind == QLatin1String("model3D"))
+                        addCaster(project, *item.clip, time, target.size(), depth, casters);
+            if (!casters.empty())
+                for (const l3d::Light &l : casting)
+                    if (auto map = shadow3d::Map::build(l, casters))
+                        maps.push_back(std::move(*map));
+        }
+        if (!maps.empty())
+            shadows = &maps;
         for (const Item &item : items)
             drawClip(project, *item.clip, item.plan, time, target, depth,
                      matteImages.isEmpty() ? nullptr : &matteImages);
@@ -788,7 +835,11 @@ struct FrameRenderer::Impl {
 
     // One step of a layer's chain at timeline time `tt`. Only a layer with its 3D switch on turns
     // in 3D or leaves Z = 0; the others stay flat.
-    static l3d::Local localOf(const Clip &c, double tt)
+    // Depths are stored in project pixels: on a smaller canvas (the preview) they shrink with it, so it shows
+    // the export's perspective (Mac unitScale).
+    static double unitOf(const Composition &comp, QSize canvas) { return double(canvas.height()) / std::max(1, comp.height); }
+    double unitOf(QSize canvas) const { return current ? unitOf(*current, canvas) : 1.0; }
+    static l3d::Local localOf(const Clip &c, double tt, double unit)
     {
         const double u = std::clamp(tt, c.start, c.end()) - c.start;
         const timeline::Framing g = timeline::framing(c, u);
@@ -801,10 +852,10 @@ struct FrameRenderer::Impl {
         l.rotZ = g.rotation;
         if (isThreeD(c)) {
             const QJsonObject o = c.raw.value(QLatin1String("layer3D")).toObject();
-            l.z = layerValue(c, "posZ", u, o.value("posZ").toDouble());
+            l.z = layerValue(c, "posZ", u, o.value("posZ").toDouble()) * unit;
             l.rotX = layerValue(c, "rotX", u, o.value("rotX").toDouble());
             l.rotY = layerValue(c, "rotY", u, o.value("rotY").toDouble());
-            l.anchorZ = o.value("anchorZ").toDouble();
+            l.anchorZ = o.value("anchorZ").toDouble() * unit;
             if (!timeline::animValue(c, QStringLiteral("rotation"), u))
                 l.rotZ = o.value("rotZ").toDouble();
         }
@@ -812,30 +863,54 @@ struct FrameRenderer::Impl {
     }
 
     // The layer's place in the world: its parents' steps from the farthest, then its own.
-    static l3d::Mat4 worldModel(const Clip &clip, const QList<const Clip *> &parents, double tt, QSize canvas)
+    static l3d::Mat4 worldModel(const Clip &clip, const QList<const Clip *> &parents, double tt, QSize canvas, double unit)
     {
         l3d::Mat4 m;
         for (qsizetype i = parents.size() - 1; i >= 0; --i)
-            m = m * l3d::localMatrix(localOf(*parents.at(i), tt), canvas.width(), canvas.height());
-        return m * l3d::localMatrix(localOf(clip, tt), canvas.width(), canvas.height());
+            m = m * l3d::localMatrix(localOf(*parents.at(i), tt, unit), canvas.width(), canvas.height());
+        return m * l3d::localMatrix(localOf(clip, tt, unit), canvas.width(), canvas.height());
     }
 
     // The world matrix of a .moga3d solid: its own step scales the unit solid uniformly (Mac: the
     // model node's scale is uniform) at a quarter of the frame per unit, placed like the plane
     // layers (parents included).
-    static l3d::Mat4 meshWorld(const Clip &clip, const QList<const Clip *> &parents, double tt, QSize canvas)
+    static l3d::Mat4 meshWorld(const Clip &clip, const QList<const Clip *> &parents, double tt, QSize canvas, double unit)
     {
         l3d::Mat4 m;
         for (qsizetype i = parents.size() - 1; i >= 0; --i)
-            m = m * l3d::localMatrix(localOf(*parents.at(i), tt), canvas.width(), canvas.height());
-        const l3d::Local l = localOf(clip, tt);
+            m = m * l3d::localMatrix(localOf(*parents.at(i), tt, unit), canvas.width(), canvas.height());
+        const l3d::Local l = localOf(clip, tt, unit);
         const double ax = l.anchorX * canvas.width(), ay = l.anchorY * canvas.height();
-        const double unit = std::max(1.0, canvas.height() / 4.0);
+        const double solid = std::max(1.0, canvas.height() / 4.0);
         const l3d::Mat4 own = l3d::translation(l.x * canvas.width() + ax, l.y * canvas.height() + ay, l.z + l.anchorZ)
             * l3d::euler(l.rotX, l.rotY, l.rotZ)
-            * l3d::scaling(l.scale * unit, l.scale * unit, l.scale * unit)
+            * l3d::scaling(l.scale * solid, l.scale * solid, l.scale * solid)
             * l3d::translation(-ax, -ay, -l.anchorZ);
         return m * own;
+    }
+
+    // A camera or a light with a parent moves with it: its points are measured in the parent's space
+    // (Mac transformPoint). `keys` are the x, y and z of one point of `o`, already in canvas pixels.
+    static std::optional<l3d::Mat4> parentWorld(const Composition &comp, const QJsonObject &o, double tt, QSize canvas)
+    {
+        const QString id = o.value(QLatin1String("parentID")).toString();
+        if (id.isEmpty())
+            return std::nullopt;
+        for (const Clip &c : comp.clips)
+            if (c.id == id)
+                return worldModel(c, ancestorsIn(comp, c), tt, canvas, unitOf(comp, canvas));
+        return std::nullopt;
+    }
+    static void movePoint(QJsonObject &o, const l3d::Mat4 &world, std::initializer_list<const char *> keys)
+    {
+        double v[3];
+        int i = 0;
+        for (const char *key : keys)
+            v[i++] = o.value(QLatin1String(key)).toDouble();
+        const l3d::Vec3 p = l3d::point(world, {v[0], v[1], v[2]});
+        i = 0;
+        for (const char *key : keys)
+            o.insert(QLatin1String(key), i == 0 ? p.x : i == 1 ? p.y : p.z), ++i;
     }
 
     // The camera of the composition at `tt`: the topmost camera layer under the playhead, else the
@@ -864,11 +939,20 @@ struct FrameRenderer::Impl {
                                     "dofFocus", "dofAperture"})
                 if (const auto v = timeline::animValue(*best, QStringLiteral("cam.") + QLatin1String(key), u))
                     o.insert(QLatin1String(key), *v);
-            return l3d::cameraFrom(o, canvas.height());
+            if (const auto parent = parentWorld(comp, o, tt, canvas)) {
+                // Into canvas pixels, through the parent, and back to project pixels for scaled().
+                const double unit = unitOf(comp, canvas);
+                if (!o.contains(QLatin1String("posZ")))
+                    o.insert(QLatin1String("posZ"), -1000.0);
+                const l3d::Mat4 world = l3d::scaling(1 / unit, 1 / unit, 1 / unit) * *parent * l3d::scaling(unit, unit, unit);
+                movePoint(o, world, {"posX", "posY", "posZ"});
+                movePoint(o, world, {"poiX", "poiY", "poiZ"});
+            }
+            return l3d::scaled(l3d::cameraFrom(o, canvas.height()), unitOf(comp, canvas));
         }
         const QJsonObject global = comp.raw.value(QLatin1String("camera3D")).toObject();
         if (global.value("enabled").toBool())
-            return l3d::cameraFrom(global, canvas.height());
+            return l3d::scaled(l3d::cameraFrom(global, canvas.height()), unitOf(comp, canvas));
         return l3d::defaultCamera(canvas.height(), global.value("fov").toDouble(50));
     }
 
@@ -877,14 +961,17 @@ struct FrameRenderer::Impl {
     l3d::Camera cameraFor(const Composition &comp, double tt, QSize canvas) const
     {
         if (inspect && inspect->view != l3d::Inspect::Active)
-            return l3d::inspectionCamera(*inspect, canvas.height());
+            return l3d::scaled(l3d::inspectionCamera(*inspect, canvas.height()), unitOf(comp, canvas));
         return cameraAt(comp, tt, canvas);
     }
 
-    static std::vector<l3d::Light> lightsAt(const Composition &comp, double tt)
+    // The light layers under the playhead; the composition's own light only counts when there is none (Mac
+    // activeLights).
+    static std::vector<l3d::Light> lightsAt(const Composition &comp, double tt, QSize canvas)
     {
         std::vector<l3d::Light> out;
-        const auto read = [](const QJsonObject &o) {
+        const double unit = unitOf(comp, canvas);
+        const auto read = [unit](const QJsonObject &o) {
             l3d::Light l;
             l.kind = o.value("kind").toString(QStringLiteral("point"));
             l.position = {o.value("posX").toDouble(400), o.value("posY").toDouble(-400), o.value("posZ").toDouble(-800)};
@@ -901,7 +988,12 @@ struct FrameRenderer::Impl {
             l.feather = o.value("coneFeather").toDouble(50);
             l.falloff = o.value("falloff").toString(QStringLiteral("none"));
             l.falloffRadius = o.value("falloffRadius").toDouble(500);
-            l.falloffDistance = o.value("falloffDistance").toDouble(1000);
+            l.falloffDistance = o.value("falloffDistance").toDouble(1000) * unit;
+            l.falloffRadius *= unit;
+            l.position = l.position * unit;
+            l.target = l.target * unit;
+            l.castsShadows = o.value("castsShadows").toBool();
+            l.darkness = std::clamp(o.value("shadowDarkness").toDouble(85) / 100, 0.0, 1.0);
             return l;
         };
         for (const Clip &c : comp.clips) {
@@ -914,9 +1006,17 @@ struct FrameRenderer::Impl {
             for (const char *key : {"posX", "posY", "posZ", "intensity"})
                 if (const auto v = timeline::animValue(c, QStringLiteral("light.") + QLatin1String(key), u))
                     o.insert(QLatin1String(key), *v);
-            out.push_back(read(o));
+            l3d::Light l = read(o);
+            l.id = c.id;
+            if (const auto parent = parentWorld(comp, o, tt, canvas)) {
+                l.position = l3d::point(*parent, l.position);
+                if (l.kind == QLatin1String("spot") || l.kind == QLatin1String("directional"))
+                    l.target = l3d::point(*parent, l.target);
+            }
+            out.push_back(l);
         }
-        if (const QJsonObject global = comp.raw.value(QLatin1String("light3D")).toObject(); global.value("enabled").toBool())
+        if (const QJsonObject global = comp.raw.value(QLatin1String("light3D")).toObject();
+            out.empty() && global.value("enabled").toBool())
             out.push_back(read(global));
         return out;
     }
@@ -943,6 +1043,109 @@ struct FrameRenderer::Impl {
         }
     }
 
+    // The same for a layer that shadows may fall on: `rect` is where the picture lies in the layer's plane.
+    static void light(QImage &image, const shadow3d::Lit &lit, const l3d::Mat4 &model, const QRectF &rect, QSize canvas, int self)
+    {
+        if (lit.parts.empty()) {
+            light(image, lit.base);
+            return;
+        }
+        if (image.isNull())
+            return;
+        if (image.format() != QImage::Format_ARGB32_Premultiplied)
+            image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        const l3d::Vec3 right = l3d::direction(model, {rect.width() / image.width(), 0, 0});
+        const l3d::Vec3 down = l3d::direction(model, {0, rect.height() / image.height(), 0});
+        const l3d::Vec3 corner = l3d::point(model, {rect.x() - canvas.width() / 2.0, rect.y() - canvas.height() / 2.0, 0});
+        const l3d::Vec3 normal = l3d::cross(right, down);
+        for (int y = 0; y < image.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                const QRgb c = line[x];
+                const int a = qAlpha(c);
+                if (!a)
+                    continue;
+                const l3d::Shading s = lit.at(corner + right * (x + 0.5) + down * (y + 0.5), normal, self, false);
+                const auto mix = [a](int v, double d, double sp) { return std::clamp(int(v * d + sp * a + 0.5), 0, a); };
+                line[x] = qRgba(mix(qRed(c), s.dr, s.sr), mix(qGreen(c), s.dg, s.sg), mix(qBlue(c), s.db, s.sb), a);
+            }
+        }
+    }
+
+    // A 3D layer as the lights see it. A flat one is its own picture without place, light or effects, whose
+    // alpha cuts the shadow; an extruded one adds its sides and back; a model is its mesh.
+    void addCaster(const Project &project, const Clip &clip, double time, QSize canvas, int depth,
+                   std::vector<shadow3d::Caster> &casters)
+    {
+        const QJsonObject layer = clip.raw.value(QLatin1String("layer3D")).toObject();
+        if (!layer.value(QLatin1String("castsShadows")).toBool(true))
+            return;
+        const double held = std::clamp(time, clip.start, clip.end());
+        shadow3d::Caster caster;
+        caster.id = int(casters.size());
+        caster.strength = timeline::fadeGain(clip, held)
+            * std::clamp(timeline::animValue(clip, QStringLiteral("opacity"), held - clip.start).value_or(1), 0.0, 1.0);
+        if (caster.strength <= 0.005)
+            return;
+        const auto addMesh = [&caster](const primitives::Mesh &mesh, const l3d::Mat4 &world) {
+            std::vector<l3d::Vec3> points;
+            points.reserve(mesh.vertices.size());
+            for (const l3d::Vec3 &v : mesh.vertices)
+                points.push_back(l3d::point(world, v));
+            for (const primitives::Mesh::Tri &t : mesh.triangles)
+                for (const int i : {t.a, t.b, t.c})
+                    caster.triangles.push_back({points[size_t(i)]});
+        };
+        if (clip.kind == QLatin1String("model3D")) {
+            const MediaAsset *asset = clip.assetId ? project.asset(*clip.assetId) : nullptr;
+            const primitives::Mesh *mesh = asset && !asset->isOffline() ? model(asset->resolvedPath) : nullptr;
+            if (!mesh)
+                return;
+            addMesh(*mesh, meshWorld(clip, ancestors(clip), held, canvas, unitOf(canvas)));
+        } else {
+            Clip flat = clip;
+            for (const char *key : {"layer3D", "transform", "blend", "motionBlur", "matteClipID", "fx", "stylize", "mask",
+                                    "dropShadow", "grade", "hueSaturation", "levels"})
+                flat.raw.remove(QLatin1String(key));
+            QJsonObject anim = flat.raw.value(QLatin1String("anim")).toObject();
+            QJsonObject tracks = anim.value(QLatin1String("tracks")).toObject();
+            for (const char *key : {"x", "y", "scale", "rotation", "opacity"})
+                tracks.remove(QLatin1String(key));
+            anim.insert(QLatin1String("tracks"), tracks);
+            if (flat.raw.contains(QLatin1String("anim")))
+                flat.raw.insert(QLatin1String("anim"), anim);
+            flat.fadeIn = flat.fadeOut = 0;
+            // The edge of a shadow is soft: 720 lines of outline are plenty.
+            const QSize size = canvas.height() > 720 ? canvas.scaled(1 << 20, 720, Qt::KeepAspectRatio) : canvas;
+            caster.coverage = QImage(size, QImage::Format_ARGB32_Premultiplied);
+            caster.coverage.fill(Qt::transparent);
+            drawClip(project, flat, {}, held, caster.coverage, depth);
+            const l3d::Mat4 world = worldModel(clip, ancestors(clip), held, canvas, unitOf(canvas));
+            const double hw = canvas.width() / 2.0, hh = canvas.height() / 2.0;
+            const auto addPlane = [&](double z) {
+                const shadow3d::Caster::Vertex tl{l3d::point(world, {-hw, -hh, z}), 0, 0}, tr{l3d::point(world, {hw, -hh, z}), 1, 0},
+                    bl{l3d::point(world, {-hw, hh, z}), 0, 1}, br{l3d::point(world, {hw, hh, z}), 1, 1};
+                for (const auto &v : {tl, tr, br, tl, br, bl})
+                    caster.triangles.push_back(v);
+            };
+            addPlane(0);
+            const double thick = clip.kind == QLatin1String("image")
+                ? layer.value(QLatin1String("extrusionDepth")).toDouble() : 0;
+            if (thick > 0.5) {
+                addPlane(thick * unitOf(canvas));
+                // The sides are opaque: a caster of their own, with the same number.
+                shadow3d::Caster sides;
+                sides.id = caster.id;
+                sides.strength = caster.strength;
+                std::swap(sides, caster);
+                addMesh(wallMesh(sides.coverage, canvas, thick * unitOf(canvas)), world);
+                casters.push_back(sides);
+            }
+        }
+        casterIds.insert(clip.id, caster.id);
+        casters.push_back(std::move(caster));
+    }
+
     // The clip's vector masks with the animated numbers (vmask.<i>.feather|expansion|opacity|offsetX|offsetY).
     static QJsonArray animatedMasks(const Clip &clip, double u)
     {
@@ -962,12 +1165,38 @@ struct FrameRenderer::Impl {
         return masks;
     }
 
+    // The outline of `placed` (a layer's picture on its plane, at any size) pushed back `depth` canvas pixels.
+    static primitives::Mesh wallMesh(const QImage &placed, QSize canvas, double depth)
+    {
+        primitives::Mesh mesh;
+        const auto loops = primitives::outline(placed, 320);
+        // Walls: every outline pushed back along the layer's Z (front at z = 0, back at z = depth),
+        // in the layer's local plane pixels around the frame's centre (as l3d::projection does).
+        const double hw = canvas.width() / 2.0, hh = canvas.height() / 2.0;
+        const double sx = double(canvas.width()) / placed.width(), sy = double(canvas.height()) / placed.height();
+        for (const auto &loop : loops) {
+            const int base = int(mesh.vertices.size());
+            for (const QPointF &pt : loop) // front ring
+                mesh.vertices.push_back({pt.x() * sx - hw, pt.y() * sy - hh, 0});
+            for (const QPointF &pt : loop) // back ring
+                mesh.vertices.push_back({pt.x() * sx - hw, pt.y() * sy - hh, depth});
+            const int n = int(loop.size());
+            for (int i = 0; i < n; ++i) {
+                const int j = (i + 1) % n;
+                const int a = base + i, b = base + j, c = base + n + j, d = base + n + i;
+                mesh.triangles.push_back({a, b, c});
+                mesh.triangles.push_back({a, c, d});
+            }
+        }
+        return mesh;
+    }
+
     // The sides of an extruded image layer (Mac Silhouette + Model3DRenderer.extrudedImage): the
     // outline of the picture's opaque part pushed back by `depth` canvas pixels along the layer's own
     // Z, in the picture's average colour a little darker (the Mac's 0.72). The front face is the
     // layer's own picture, which the normal path draws over this.
     QImage extrudeWalls(const QImage &source, const QRectF &rect, QSize canvas, double depth, const l3d::Mat4 &model,
-                        const l3d::Camera &cam, const std::vector<l3d::Light> &lights, const l3d::Material &material)
+                        const l3d::Camera &cam, const std::vector<l3d::Light> &lights, const l3d::Material &material, int self)
     {
         QImage walls(canvas, QImage::Format_ARGB32_Premultiplied);
         walls.fill(Qt::transparent);
@@ -981,8 +1210,8 @@ struct FrameRenderer::Impl {
             painter.setRenderHint(QPainter::SmoothPixmapTransform);
             painter.drawImage(rect, source);
         }
-        const auto loops = primitives::outline(placed, 320);
-        if (loops.empty())
+        primitives::Mesh mesh = wallMesh(placed, canvas, depth);
+        if (mesh.triangles.empty())
             return walls;
         // The sides' colour: the average of what is opaque, a little darker (Mac Silhouette: 0.72).
         qint64 sr = 0, sg = 0, sb = 0, sa = 0;
@@ -998,31 +1227,70 @@ struct FrameRenderer::Impl {
                 sa += a;
             }
         }
-        primitives::Mesh mesh;
         mesh.color = sa > 0
             ? QColor(int(std::min(255.0, double(sr) * 255.0 / double(sa) * 0.72)),
                      int(std::min(255.0, double(sg) * 255.0 / double(sa) * 0.72)),
                      int(std::min(255.0, double(sb) * 255.0 / double(sa) * 0.72)))
             : QColor(128, 128, 128);
-        // Walls: every outline pushed back along the layer's Z (front at z = 0, back at z = depth),
-        // in the layer's local plane pixels around the frame's centre (as l3d::projection does).
-        const double hw = canvas.width() / 2.0, hh = canvas.height() / 2.0;
-        for (const auto &loop : loops) {
-            const int base = int(mesh.vertices.size());
-            for (const QPointF &pt : loop) // front ring
-                mesh.vertices.push_back({pt.x() - hw, pt.y() - hh, 0});
-            for (const QPointF &pt : loop) // back ring
-                mesh.vertices.push_back({pt.x() - hw, pt.y() - hh, depth});
-            const int n = int(loop.size());
-            for (int i = 0; i < n; ++i) {
-                const int j = (i + 1) % n;
-                const int a = base + i, b = base + j, c = base + n + j, d = base + n + i;
-                mesh.triangles.push_back({a, b, c});
-                mesh.triangles.push_back({a, c, d});
+        primitives::rasterize(walls, mesh, model, cam, lights, material, 0.0, shadows, self);
+        return walls;
+    }
+
+    // The part of a layer in front of the camera, when its plane passes through the camera's own: each canvas
+    // pixel looks for its place in the layer. Null when nothing of it is in front.
+    static QImage inFront(const QImage &source, const QColor &solid, const QRectF &rect, const l3d::Mat4 &model,
+                          const l3d::Camera &cam, QSize canvas)
+    {
+        const double w = canvas.width(), h = canvas.height(), lens = (h / 2) / std::tan(cam.fovY * 0.5 * l3d::kDeg);
+        const l3d::Vec3 u = l3d::direction(model, {1, 0, 0}), v = l3d::direction(model, {0, 1, 0});
+        const l3d::Vec3 origin = l3d::point(model, {0, 0, 0}), normal = l3d::cross(u, v);
+        const double offset = l3d::dot(origin - cam.position, normal);
+        const double uu = l3d::dot(u, u), vv = l3d::dot(v, v);
+        if (std::abs(offset) < 1e-9 || uu < 1e-12 || vv < 1e-12) // seen exactly edge-on
+            return {};
+        QImage out(canvas, QImage::Format_ARGB32_Premultiplied);
+        out.fill(Qt::transparent);
+        const QImage picture = solid.isValid() || source.format() == QImage::Format_ARGB32_Premultiplied
+            ? source : source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        const QRgb plain = solid.isValid() ? qPremultiply(solid.rgba()) : 0;
+        const auto sample = [&](double x, double y) -> QRgb { // bilinear, transparent outside
+            const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+            const double fx = x - x0, fy = y - y0;
+            double sum[4] = {};
+            for (int j = 0; j < 2; ++j)
+                for (int i = 0; i < 2; ++i) {
+                    const int px = std::clamp(x0 + i, 0, picture.width() - 1), py = std::clamp(y0 + j, 0, picture.height() - 1);
+                    const QRgb c = reinterpret_cast<const QRgb *>(picture.constScanLine(py))[px];
+                    const double k = (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+                    sum[0] += k * qRed(c);
+                    sum[1] += k * qGreen(c);
+                    sum[2] += k * qBlue(c);
+                    sum[3] += k * qAlpha(c);
+                }
+            return qRgba(int(sum[0] + 0.5), int(sum[1] + 0.5), int(sum[2] + 0.5), int(sum[3] + 0.5));
+        };
+        bool any = false;
+        for (int y = 0; y < canvas.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(out.scanLine(y));
+            for (int x = 0; x < canvas.width(); ++x) {
+                // The ray's depth grows by one per unit, so `t` is the depth where it meets the layer.
+                const l3d::Vec3 ray = cam.forward + cam.right * ((x + 0.5 - w / 2) / lens) + cam.down * ((y + 0.5 - h / 2) / lens);
+                const double along = l3d::dot(ray, normal);
+                if (std::abs(along) < 1e-12)
+                    continue;
+                const double t = offset / along;
+                if (t < 1.0)
+                    continue;
+                const l3d::Vec3 hit = cam.position + ray * t - origin;
+                const double px = l3d::dot(hit, u) / uu + w / 2 - rect.x(), py = l3d::dot(hit, v) / vv + h / 2 - rect.y();
+                if (px < 0 || py < 0 || px >= rect.width() || py >= rect.height())
+                    continue;
+                line[x] = solid.isValid() ? plain
+                                          : sample(px / rect.width() * picture.width() - 0.5, py / rect.height() * picture.height() - 0.5);
+                any = true;
             }
         }
-        primitives::rasterize(walls, mesh, model, cam, lights, material);
-        return walls;
+        return any ? out : QImage();
     }
 
     // Camera bloom (Mac Model3DRenderer: SceneKit camera bloomIntensity = bloom/100*1.5, threshold =
@@ -1082,10 +1350,12 @@ struct FrameRenderer::Impl {
         QImage layer(canvas, QImage::Format_ARGB32_Premultiplied);
         layer.fill(Qt::transparent);
         const l3d::Camera cam = cameraFor(*comp, held, canvas);
-        primitives::rasterize(layer, *mesh, meshWorld(clip, ancestors(clip), held, canvas), cam, lightsAt(*comp, held),
-                              l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()), cam.ambientOcclusion);
+        primitives::rasterize(layer, *mesh, meshWorld(clip, ancestors(clip), held, canvas, unitOf(canvas)), cam, lightsAt(*comp, held, canvas),
+                              l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()), cam.ambientOcclusion,
+                              shadows, casterIds.value(clip.id, -1));
         applyBloom(layer, cam, canvas.height() / 1080.0);
-        double opacity = timeline::fadeGain(clip, held);
+        double opacity = timeline::fadeGain(clip, held)
+            * std::clamp(timeline::animValue(clip, QStringLiteral("opacity"), held - clip.start).value_or(1), 0.0, 1.0);
         // A dissolve (or a transition without its own routine) fades the solid in, like the layers.
         if (plan.reveal && time < plan.reveal->end
             && (plan.reveal->kind == QLatin1String("dissolve") || !transitions::supports(plan.reveal->kind)))
@@ -1233,18 +1503,26 @@ struct FrameRenderer::Impl {
 
         // Lights shade a 3D layer by the way it faces them.
         if (threeD && comp) {
-            const std::vector<l3d::Light> lights = lightsAt(*comp, held);
+            const std::vector<l3d::Light> lights = lightsAt(*comp, held, canvas);
             if (!lights.empty()
                 && clip.raw.value(QLatin1String("layer3D")).toObject().value("acceptsLights").toBool(true)) {
                 const l3d::Camera cam = cameraFor(*comp, held, canvas);
-                const l3d::Shading s = l3d::shade(lights, worldModel(clip, parents, held, canvas), cam.position,
-                                                  l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()));
+                const l3d::Mat4 world = worldModel(clip, parents, held, canvas, unitOf(canvas));
+                const l3d::Vec3 normal = l3d::normalized(l3d::cross(l3d::direction(world, {1, 0, 0}), l3d::direction(world, {0, 1, 0})));
+                const shadow3d::Lit lit = shadow3d::shade(lights, shadows, normal, l3d::point(world, {0, 0, 0}), cam.position,
+                                                          l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()));
+                const l3d::Shading &s = lit.base;
+                if (solid.isValid() && !lit.parts.empty()) { // a plain colour with a shadow on it is a picture
+                    source = QImage(canvas, QImage::Format_ARGB32_Premultiplied);
+                    source.fill(solid);
+                    solid = QColor();
+                }
                 if (solid.isValid()) {
                     solid = QColor::fromRgbF(std::clamp(solid.redF() * s.dr + s.sr, 0.0, 1.0),
                                              std::clamp(solid.greenF() * s.dg + s.sg, 0.0, 1.0),
                                              std::clamp(solid.blueF() * s.db + s.sb, 0.0, 1.0), solid.alphaF());
                 } else {
-                    light(source, s);
+                    light(source, lit, world, rect, canvas, casterIds.value(clip.id, -1));
                 }
             }
         }
@@ -1279,7 +1557,7 @@ struct FrameRenderer::Impl {
         const auto placeAt = [&](double tt) {
             if (threeD && comp) {
                 // The layer's plane through the camera: a perspective quad (a homography).
-                const auto t = l3d::projection(worldModel(clip, parents, tt, canvas), cameraFor(*comp, tt, canvas),
+                const auto t = l3d::projection(worldModel(clip, parents, tt, canvas, unitOf(canvas)), cameraFor(*comp, tt, canvas),
                                                QSizeF(canvas), rect);
                 if (!t) {
                     behindCamera = true;
@@ -1300,16 +1578,28 @@ struct FrameRenderer::Impl {
                 t *= QTransform::fromTranslate((1 - slideAt) * canvas.width(), 0);
             return t;
         };
-        const QTransform transform = placeAt(held);
-        if (behindCamera)
-            return;
+        QTransform transform = placeAt(held);
+        // A layer that crosses the camera's plane has no whole quad to draw: the part in front is painted ray by
+        // ray, and from here on the layer is that picture of the canvas.
+        const QImage ownPicture = source;
+        const QRectF ownRect = rect;
+        const bool crossing = behindCamera;
+        if (crossing) {
+            source = inFront(source, solid, rect, worldModel(clip, parents, held, canvas, unitOf(canvas)),
+                             cameraFor(*comp, held, canvas), canvas);
+            if (source.isNull())
+                return;
+            solid = QColor();
+            rect = QRectF(QPointF(0, 0), QSizeF(canvas));
+            transform = slideAt >= 0 ? QTransform::fromTranslate((1 - slideAt) * canvas.width(), 0) : QTransform();
+        }
         // Depth of field (the Mac's TimelineCompositor after the projection): with the camera's DoF
         // on, the layer is blurred by half the circle of confusion of its depth, measured on the
         // canvas and scaled into the layer's own pixels (its picture is blurred before it is placed).
         if (threeD && comp && !solid.isValid() && !source.isNull()) {
             const l3d::Camera dofCam = cameraFor(*comp, held, canvas);
             if (dofCam.active && dofCam.dofEnabled) {
-                const double z = l3d::depthOf(dofCam, l3d::point(worldModel(clip, parents, held, canvas), {0, 0, 0}));
+                const double z = l3d::depthOf(dofCam, l3d::point(worldModel(clip, parents, held, canvas, unitOf(canvas)), {0, 0, 0}));
                 const double radius = dofCam.circleOfConfusion(z) / 2;
                 if (radius > 0.2) {
                     const double sx = std::hypot(transform.m11(), transform.m12());
@@ -1323,18 +1613,19 @@ struct FrameRenderer::Impl {
         // picture's outline is pushed back as the solid's sides; the picture stays on the front face.
         QImage walls;
         if (clip.kind == QLatin1String("image") && threeD && comp && !solid.isValid() && !source.isNull()) {
-            const double depth = clip.raw.value(QLatin1String("layer3D")).toObject()
+            const double extrusion = clip.raw.value(QLatin1String("layer3D")).toObject()
                 .value(QLatin1String("extrusionDepth")).toDouble(0);
-            if (depth > 0.5)
-                walls = extrudeWalls(source, rect, canvas, depth, worldModel(clip, parents, held, canvas),
-                                     cameraFor(*comp, held, canvas), lightsAt(*comp, held),
-                                     l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()));
+            if (extrusion > 0.5)
+                walls = extrudeWalls(crossing ? ownPicture : source, crossing ? ownRect : rect, canvas, extrusion * unitOf(canvas), worldModel(clip, parents, held, canvas, unitOf(canvas)),
+                                     cameraFor(*comp, held, canvas), lightsAt(*comp, held, canvas),
+                                     l3d::materialOf(clip.raw.value(QLatin1String("layer3D")).toObject()),
+                                     casterIds.value(clip.id, -1));
         }
         const bool rotated = f.rotation != 0 || !parents.isEmpty() || (threeD && transform.type() > QTransform::TxScale);
 
         // Motion blur: the shutter's samples of the layer's movement.
         std::vector<QTransform> shutter;
-        if (comp && clip.raw.value(QLatin1String("motionBlur")).toBool() && mblur::canBlur(clip.kind)) {
+        if (comp && !crossing && clip.raw.value(QLatin1String("motionBlur")).toBool() && mblur::canBlur(clip.kind)) {
             const auto settings = mblur::parse(comp->raw.value(QLatin1String("motionBlur")).toObject(),
                                                comp->raw.value(QLatin1String("motionBlur")).isObject());
             if (settings && comp->fps > 0) {
@@ -1488,10 +1779,12 @@ std::optional<AxisGizmo> FrameRenderer::gizmo(const Composition &comp, const QSt
             out.position[i] = timeline::animValue(*clip, QStringLiteral("light.") + QLatin1String(keys[i]), u)
                                   .value_or(o.value(QLatin1String(keys[i])).toDouble(fallback[i]));
         world = l3d::translation(out.position[0], out.position[1], out.position[2]);
+        if (const auto parent = Impl::parentWorld(comp, o, time, canvas))
+            world = *parent * world;
     } else {
         Impl impl;
         impl.current = &comp;
-        world = Impl::worldModel(*clip, impl.ancestors(*clip), time, canvas);
+        world = Impl::worldModel(*clip, impl.ancestors(*clip), time, canvas, 1);
         if (clip->kind == QLatin1String("text")) {
             const QJsonObject style = clip->raw.value(QLatin1String("text")).toObject();
             centre = {(style.value("x").toDouble(0.5) - 0.5) * canvas.width(),
@@ -1571,18 +1864,15 @@ QStringList unsupportedFeatures(const Project &project)
     const auto scan = [&](const QList<Clip> &clips) {
         for (const Clip &c : clips) {
             const QJsonObject &o = c.raw;
-            const auto has = [&o](const char *key) { return o.value(QLatin1String(key)).isObject(); };
             if (c.kind == QLatin1String("model3D")) {
-                // .moga3d primitives and .obj/.stl/.glb/.gltf models are drawn; .usdz and .dae are not yet.
+                // .moga3d primitives and .obj/.stl/.glb/.gltf/.dae and .usdz models are drawn.
                 const MediaAsset *a = c.assetId ? project.asset(*c.assetId) : nullptr;
                 const QString suffix = a ? QFileInfo(a->resolvedPath).suffix().toLower() : QString();
                 static const QStringList drawn{QStringLiteral("moga3d"), QStringLiteral("obj"), QStringLiteral("stl"),
-                                               QStringLiteral("glb"), QStringLiteral("gltf")};
+                                               QStringLiteral("glb"), QStringLiteral("gltf"), QStringLiteral("dae"), QStringLiteral("usdz")};
                 if (!drawn.contains(suffix))
-                    add(QStringLiteral("3D models (.usdz, .dae)"));
+                    add(QStringLiteral("3D models (.%1)").arg(suffix));
             }
-            if (o.value(QLatin1String("light3D")).toObject().value("castsShadows").toBool())
-                add(QStringLiteral("3D shadows"));
             if (isOn(o.value(QLatin1String("voiceIsolation"))))
                 add(QStringLiteral("Voice isolation"));
             for (const auto &item:o.value("fx").toArray()) {

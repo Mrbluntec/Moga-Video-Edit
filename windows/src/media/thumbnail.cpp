@@ -5,6 +5,8 @@
 
 #include <QImageReader>
 #include <QMutex>
+#include <QPainter>
+#include <QPainterPath>
 
 #include <algorithm>
 #include <atomic>
@@ -13,6 +15,41 @@
 #include <vector>
 
 namespace moga {
+
+QList<double> lumaHistogram(const QImage &image)
+{
+    if (image.isNull())
+        return {};
+    const int w = 96, h = std::max(1, int(double(w) * image.height() / std::max(1, image.width())));
+    const QImage small = image.scaled(w, h, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .convertToFormat(QImage::Format_RGB32);
+    QList<double> bins(64, 0.0);
+    for (int y = 0; y < small.height(); ++y) {
+        const QRgb *row = reinterpret_cast<const QRgb *>(small.constScanLine(y));
+        for (int x = 0; x < small.width(); ++x)
+            bins[std::min(63, int((0.2126 * qRed(row[x]) + 0.7152 * qGreen(row[x]) + 0.0722 * qBlue(row[x])) / 4))] += 1;
+    }
+    return bins;
+}
+
+QImage histogramImage(const QList<double> &bins, QSize size, const QColor &ink)
+{
+    QImage out(size, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::transparent);
+    const double top = bins.isEmpty() ? 0 : *std::max_element(bins.cbegin(), bins.cend());
+    if (!(top > 0) || bins.size() < 2)
+        return out;
+    const double w = size.width(), h = size.height();
+    QPainterPath path(QPointF(0, h));
+    for (qsizetype i = 0; i < bins.size(); ++i)
+        path.lineTo(w * double(i) / double(bins.size() - 1), h - h * 0.92 * std::sqrt(bins[i] / top));
+    path.lineTo(w, h);
+    path.closeSubpath();
+    QPainter p(&out);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.fillPath(path, ink);
+    return out;
+}
 
 QImage mediaThumbnail(const QString &path, const QString &kind, double duration)
 {

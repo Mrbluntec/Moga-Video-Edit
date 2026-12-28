@@ -54,7 +54,7 @@ analyze::MusicAnalysis musicAnalysis()
 struct Fixture {
     Project project;
     MediaAsset a, b, songAsset;
-    QString v1, a1;
+    QString v1, v2, v3, a1;
 
     Fixture()
     {
@@ -74,18 +74,20 @@ struct Fixture {
         songAsset.duration = 60;
         songAsset.hasAudio = true;
 
-        Track v0, v2, v3, t;
-        v0.kind = v2.kind = v3.kind = "video";
+        Track v0, up, top, t;
+        v0.kind = up.kind = top.kind = "video";
         t.kind = "audio";
         v0.id = "video-main";
-        v2.id = "video-upper";
-        v3.id = "video-top";
+        up.id = "video-upper";
+        top.id = "video-top";
         t.id = "audio-main";
         project.width = 1920;
         project.height = 1080;
         project.fps = 30;
-        project.videoTracks << v0 << v2 << v3;
+        project.videoTracks << v0 << up << top;
         project.audioTracks << t;
+        v2 = up.id;
+        v3 = top.id;
         project.assets << a << b << songAsset;
         v1 = v0.id;
         a1 = t.id;
@@ -198,7 +200,7 @@ private slots:
         for (const Clip &c : q.clips)
             texts += c.kind == QLatin1String("text");
         const double end = kept.last().end();
-        const double onBar = std::round(end / 2) / 2;
+        const double onBar = std::round(end / 2) * 2;
         // Gaps closed, cuts on beats, the edit ending on a bar, one of the two A shots out, every shot
         // no longer than its best-60% trim, the song cut to fit and faded, one title left.
         QVERIFY(gapless(kept));
@@ -216,10 +218,10 @@ private slots:
         // 4 seconds, fast, Mono, no music, vertical.
         localimprove::Recipe recipe;
         recipe.seconds = 4;
-        recipe.pace = localimprove::Recipe::Pace::Fast;
+        recipe.pace = localimprove::Pace::Fast;
         recipe.look = QStringLiteral("Mono");
-        recipe.music = localimprove::Recipe::Music::Off;
-        recipe.frame = localimprove::Recipe::Frame::Vertical;
+        recipe.music = localimprove::Music::Off;
+        recipe.frame = localimprove::Frame::Vertical;
         const auto fast = localimprove::plan(fx.project, analyses, {}, recipe);
         QVERIFY(fast.has_value());
         Project r = fx.project;

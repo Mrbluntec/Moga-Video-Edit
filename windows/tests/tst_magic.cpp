@@ -265,7 +265,7 @@ private slots:
             c->session().recordMagicPrompt(QStringLiteral("prompt %1").arg(i), QStringLiteral("claude"));
         // The same prompt again only stays once (the last is a repeat of the first's text? no: 25
         // distinct prompts -> 20 kept, and the undo state is untouched).
-        QCOMPARE(c->session().undoName(), QStringLiteral("Add marker"));
+        QCOMPARE(c->session().undoName(), QStringLiteral("Add Marker"));
         QVERIFY(c->session().project().magicHistory.has_value());
         QCOMPARE(c->session().project().magicHistory->size(), 20);
         QCOMPARE(c->session().project().magicHistory->first().value("text").toString(),

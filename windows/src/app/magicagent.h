@@ -18,8 +18,8 @@ namespace moga {
 namespace mcp {
 class Server;
 }
-class Document;
-class Project;
+struct Document;
+struct Project;
 }
 
 // Magic with an external agent (Mac Magic/MagicAgent.swift): Claude (Claude Code), Codex (ChatGPT)

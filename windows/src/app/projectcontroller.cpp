@@ -12,6 +12,7 @@
 
 #include "captions.h"
 #include "adjustments.h"
+#include "motionmove.h"
 #include "looks.h"
 #include "fxcatalog.h"
 
@@ -76,34 +77,17 @@ ProjectController::ProjectController(QObject *parent) : QObject(parent)
     m_agent = std::make_unique<MagicAgent>(*this);
     connect(m_agent.get(), &MagicAgent::stateChanged, this, &ProjectController::magicChanged);
     // Linked folders are followed on disk: a change in one of them (a new file, a renamed
-    // subfolder) reloads it after a short pause (Mac syncFolders).
-    m_folderWatcher = new QFileSystemWatcher(this);
+    // subfolder) reloads it after a short pause (Mac syncFolders). Polled signatures instead of
+    // QFileSystemWatcher: the Windows watcher holds directory handles open and blocks renaming or
+    // moving the linked folder (Explorer reports access denied).
     m_folderDebounce.setSingleShot(true);
     m_folderDebounce.setInterval(300);
-    connect(m_folderWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &path) {
-        const QString changed = QDir::cleanPath(QDir::fromNativeSeparators(path));
-        for (const QVariant &entry : linkedFolders()) {
-            const QVariantMap folder = entry.toMap();
-            if (folder.value("missing").toBool())
-                continue;
-            const QString original = folder.value("path").toString();
-            const QString root = QDir::cleanPath(QDir::fromNativeSeparators(original));
-            if (root.isEmpty())
-                continue;
-            // The folder itself or any of its subfolders changed: the whole folder is reloaded.
-            if (changed.compare(root, Qt::CaseInsensitive) == 0
-                || changed.startsWith(root + QLatin1Char('/'), Qt::CaseInsensitive)) {
-                m_folderDirty.insert(original);
-                break;
-            }
-        }
-        if (!m_folderDirty.isEmpty())
-            m_folderDebounce.start();
-    });
+    m_folderPoll.setInterval(800);
+    connect(&m_folderPoll, &QTimer::timeout, this, &ProjectController::pollFolderWatch);
+    m_folderPoll.start();
     connect(&m_folderDebounce, &QTimer::timeout, this, [this] {
         const QList<QString> roots(m_folderDirty.cbegin(), m_folderDirty.cend());
         m_folderDirty.clear();
-        m_watchKey.clear(); // a subfolder may be new: the watched list is built again
         for (const QString &root : roots)
             reloadFolder(root);
     });
@@ -702,6 +686,8 @@ QVariantMap ProjectController::composition() const
             {"motionBlur", m_session.sequenceMotionBlur().toVariantMap()},
             {"cameraOn", m_session.cameraData({}).value("enabled").toBool()},
             {"lightOn", m_session.lightData({}).value("enabled").toBool()},
+            {"camera", m_session.cameraData({}).toVariantMap()},
+            {"light", m_session.lightData({}).toVariantMap()},
             {"hdr", project.hdr.value_or(false)},
             {"blendModes", moga::EditSession::blendModes()},
             {"name", m_view.name}};
@@ -1141,6 +1127,36 @@ QSizeF ProjectController::fitSize(const Clip &c) const
     return own > frame ? QSizeF(1, frame / own) : QSizeF(own / frame, 1);
 }
 
+namespace {
+
+// Stylize.presets of the Mac: vignette, grain, aberration, pixelate, glitch, mirror.
+struct StylizePreset {
+    const char *name;
+    double values[5];
+    const char *mirror;
+};
+constexpr StylizePreset kStylizePresets[] = {
+    {"VHS", {20, 35, 35, 0, 15}, "none"},       {"Old film", {55, 60, 0, 0, 0}, "none"},
+    {"Camcorder", {35, 25, 20, 0, 0}, "none"},  {"Glitch", {0, 0, 50, 0, 70}, "none"},
+    {"Retro pixels", {25, 0, 0, 40, 0}, "none"}, {"Mirror", {20, 0, 0, 0, 0}, "left"},
+};
+constexpr const char *kStylizeFields[] = {"vignette", "grain", "aberration", "pixelate", "glitch"};
+
+QString presetOf(const QJsonObject &stylize)
+{
+    for (const StylizePreset &preset : kStylizePresets) {
+        bool same = !stylize.isEmpty()
+            && stylize.value("mirror").toString(QStringLiteral("none")) == QLatin1String(preset.mirror);
+        for (int i = 0; same && i < 5; ++i)
+            same = stylize.value(QLatin1String(kStylizeFields[i])).toDouble() == preset.values[i];
+        if (same)
+            return QString::fromLatin1(preset.name);
+    }
+    return {};
+}
+
+} // namespace
+
 QVariantMap ProjectController::selected() const
 {
     const Clip *c = clip(primary());
@@ -1192,6 +1208,15 @@ QVariantMap ProjectController::selected() const
                                            {"mid", c->speed}});
         }
     }
+    if (c->kind == QLatin1String("video") || c->kind == QLatin1String("image")) {
+        // The frame Levels' histogram is of: the clip's file at the playhead, or its middle.
+        const moga::MediaAsset *asset = c->assetId ? m_session.project().asset(*c->assetId) : nullptr;
+        if (asset && !asset->resolvedPath.isEmpty()) {
+            const double at = m_playhead >= c->start && m_playhead < c->end() ? m_playhead : (c->start + c->end()) / 2;
+            map.insert("histogramUrl", QUrl::fromLocalFile(asset->resolvedPath));
+            map.insert("histogramTime", c->kind == QLatin1String("image") ? -1.0 : std::max(0.0, timeline::sourceTime(*c, at)));
+        }
+    }
     // The track matte, with the clips earlier video tracks offer to cut with.
     if (isVisual(*c)) {
         if (c->raw.value(QLatin1String("particles")).isObject())
@@ -1227,6 +1252,24 @@ QVariantMap ProjectController::selected() const
             map.insert(it.key(), c->raw.value(it.key()).toObject().toVariantMap());
         for (const auto &track : moga::adjust::tracks().keys())
             map.insert(track,m_session.trackValue(c->id,track,m_playhead));
+        {
+            // Zoom and X/Y moves, with the plain (not keyframed) Scale, X and Y they go to.
+            const QJsonObject t = c->raw.value("transform").toObject();
+            const double scale = moga::moves::scaleOf(t);
+            for (const char *which : {"zoom", "xMove", "yMove"})
+                if (t.value(QLatin1String(which)).isObject())
+                    map.insert(QLatin1String(which), t.value(QLatin1String(which)).toObject().toVariantMap());
+            map.insert("moveScale", scale);
+            map.insert("moveX", moga::moves::clampedAxis(scale, t.value("x").toDouble()));
+            map.insert("moveY", moga::moves::clampedAxis(scale, t.value("y").toDouble()));
+            map.insert("moveReach", moga::moves::axisReach(scale));
+            map.insert("startTime", c->start);
+            map.insert("length", c->duration);
+            const QJsonObject levels = c->raw.value("levels").toObject();
+            const double black = levels.value("black").toDouble(0), white = levels.value("white").toDouble(255);
+            map.insert("levelsMid", black + (white - black) * std::pow(0.5, levels.value("midtones").toDouble(1)));
+            map.insert("stylizePreset", presetOf(c->raw.value("stylize").toObject()));
+        }
         map.insert("blend", c->raw.value("blend").toString("normal"));
         map.insert("blendModes", moga::EditSession::blendModes());
         map.insert("motionBlur", c->raw.value("motionBlur").toBool());
@@ -1571,32 +1614,89 @@ QVariantList ProjectController::mediaSubfolders(const QString &rootPath) const
     return out;
 }
 
+namespace {
+
+// A cheap signature of a folder and its subfolders (names, sizes, mtimes; up to 512 folders), enough
+// to notice a new, renamed or removed file without keeping any handle open on Windows.
+QString folderSignature(const QString &root)
+{
+    QStringList parts;
+    const QFileInfo rootInfo(root);
+    if (!rootInfo.exists() || !rootInfo.isDir()) {
+        parts << QStringLiteral("missing");
+        return parts.join(QLatin1Char('\n'));
+    }
+    QList<QString> stack{root};
+    int budget = 512;
+    while (!stack.isEmpty() && budget-- > 0) {
+        const QString dir = stack.takeLast();
+        parts << dir;
+        const QFileInfoList entries = QDir(dir).entryInfoList(
+            QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
+        for (const QFileInfo &e : entries) {
+            parts << QStringLiteral("%1|%2|%3|%4")
+                         .arg(e.fileName())
+                         .arg(e.size())
+                         .arg(e.lastModified().toMSecsSinceEpoch())
+                         .arg(e.isDir() ? QLatin1String("d") : QLatin1String("f"));
+            if (e.isDir() && !e.isSymLink())
+                stack << e.absoluteFilePath();
+        }
+    }
+    return parts.join(QLatin1Char('\n'));
+}
+
+} // namespace
+
 void ProjectController::updateFolderWatch()
 {
-    if (!m_folderWatcher)
-        return;
-    QStringList roots;
+    // After a reload (or any refresh) the current linked folders are the new baseline.
+    QHash<QString, QString> fresh;
     for (const QVariant &entry : linkedFolders()) {
         const QVariantMap folder = entry.toMap();
-        if (!folder.value("missing").toBool())
-            roots << folder.value("path").toString();
+        if (folder.value("missing").toBool())
+            continue;
+        const QString original = folder.value("path").toString();
+        if (!original.isEmpty())
+            fresh.insert(original, folderSignature(original));
     }
-    const QString key = roots.join(QLatin1Char('\n'));
-    if (key == m_watchKey)
+    m_folderSig = fresh;
+}
+
+void ProjectController::pollFolderWatch()
+{
+    if (exporting())
         return;
-    m_watchKey = key;
-    const QStringList watched = m_folderWatcher->directories();
-    if (!watched.isEmpty())
-        m_folderWatcher->removePaths(watched);
-    QStringList dirs;
-    for (const QString &root : roots) {
-        dirs << root;
-        QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories);
-        while (it.hasNext() && dirs.size() < 512)
-            dirs << it.next();
+    bool changed = false;
+    QSet<QString> alive;
+    for (const QVariant &entry : linkedFolders()) {
+        const QVariantMap folder = entry.toMap();
+        if (folder.value("missing").toBool())
+            continue;
+        const QString original = folder.value("path").toString();
+        if (original.isEmpty())
+            continue;
+        alive.insert(original);
+        const QString sig = folderSignature(original);
+        const auto it = m_folderSig.constFind(original);
+        if (it == m_folderSig.constEnd()) {
+            // A linked folder the baseline did not know (e.g. a subfolder appeared in the menu): keep it.
+            m_folderSig.insert(original, sig);
+        } else if (it.value() != sig) {
+            m_folderSig.insert(original, sig);
+            m_folderDirty.insert(original);
+            changed = true;
+        }
     }
-    if (!dirs.isEmpty())
-        m_folderWatcher->addPaths(dirs);
+    // Forget folders that are no longer linked.
+    for (auto it = m_folderSig.begin(); it != m_folderSig.end();) {
+        if (!alive.contains(it.key()))
+            it = m_folderSig.erase(it);
+        else
+            ++it;
+    }
+    if (changed)
+        m_folderDebounce.start();
 }
 
 bool ProjectController::linkFolder(const QUrl &folder)
@@ -1768,7 +1868,7 @@ void ProjectController::importUrls(const QList<QUrl> &urls)
         }
         QString error;
         // 3D model files are not media FFmpeg can probe: they enter the library as 3D model items
-        // (.moga3d primitives and .obj/.stl/.glb models are drawn; .gltf/.usdz/.dae are kept only).
+        // (.moga3d primitives and .obj/.stl/.glb/.gltf/.dae/.usdz models are drawn).
         static const QStringList modelSuffixes{"moga3d", "obj", "stl", "glb", "gltf", "usdz", "dae"};
         std::optional<MediaInfo> info;
         if (modelSuffixes.contains(file.suffix().toLower())) {
@@ -2921,6 +3021,21 @@ void ProjectController::setClipValue(const QString &key, const QVariant &value)
         {"y", ClipProperty::Y},             {"rotation", ClipProperty::Rotation}, {"fadeIn", ClipProperty::FadeIn},
         {"fadeOut", ClipProperty::FadeOut}, {"gain", ClipProperty::GainDB},     {"speed", ClipProperty::Speed},
         {"text", ClipProperty::Text},       {"anchorX", ClipProperty::AnchorX}, {"anchorY", ClipProperty::AnchorY}};
+    if (key == "levels.mid") {
+        // The middle line on Black and White's own 0...255 scale (Levels.midtones(at:)), kept inside both.
+        bool ok = false;
+        const double typed = value.toDouble(&ok);
+        if (!ok || !std::isfinite(typed))
+            return;
+        const QJsonObject levels = c->raw.value("levels").toObject();
+        const double black = levels.value("black").toDouble(0), white = levels.value("white").toDouble(255);
+        const double gap = std::min(2.0, (white - black) / 4), x = std::clamp(typed, black + gap, white - gap);
+        const double gamma = std::abs(x - (black + white) / 2) <= 0.5
+            ? 1.0 : std::log((x - black) / std::max(white - black, 1e-6)) / std::log(0.5);
+        m_session.setAdjustment(c->id, QStringLiteral("levels.midtones"), std::clamp(gamma, 0.01, 9.99));
+        refresh();
+        return;
+    }
     const auto &tracks = moga::adjust::tracks();
     if (tracks.contains(key) || key.contains('.') || key.endsWith("Curve")) {
         bool ok = false;
@@ -2954,6 +3069,21 @@ void ProjectController::setSolidColor(const QColor &color)
     m_session.setClipProperty(primary(), ClipProperty::Color,
                               QVariantList{color.redF(), color.greenF(), color.blueF(), color.alphaF()});
     refresh();
+}
+
+bool ProjectController::magicRunning() const
+{
+    return m_magicRunning || (m_agent && m_agent->running());
+}
+
+QString ProjectController::magicStatus() const
+{
+    return !m_magicStatus.isEmpty() ? m_magicStatus : (m_agent ? m_agent->status() : QString());
+}
+
+MagicAgent *ProjectController::magic() const
+{
+    return m_agent.get();
 }
 
 void ProjectController::startMagic()
@@ -3223,6 +3353,34 @@ void ProjectController::setTransitionKind(const QString &kind)
     refresh();
 }
 
+QVariantMap ProjectController::transitionEnds() const
+{
+    QVariantMap out;
+    const Clip *c = clip(primary());
+    if (!c)
+        return out;
+    const auto end = [&](const char *name, const Clip *into) {
+        if (into)
+            out.insert(QLatin1String(name), QVariantMap{{"clip", into->id}, {"kind", into->transitionIn ? into->transitionIn->kind : QString()}});
+    };
+    if (!m_session.touchingBefore(c->id).isEmpty())
+        end("in", c);
+    end("out", clip(m_session.touchingAfter(c->id)));
+    return out;
+}
+
+void ProjectController::setTransitionInto(const QString &clipId, const QString &kind)
+{
+    const Clip *c = clip(clipId);
+    if (!c)
+        return;
+    if (kind.isEmpty())
+        m_session.removeTransition(c->id);
+    else
+        m_session.setTransition(c->id, kind, c->transitionIn ? c->transitionIn->duration : 0.5);
+    refresh();
+}
+
 void ProjectController::setTransitionDuration(double seconds)
 {
     const Clip *c = clip(primary());
@@ -3243,6 +3401,118 @@ void ProjectController::setTextStyle(const QString &key, const QVariant &value)
     }
     m_session.setTitleStyle(primary(), {{key, stored}});
     refresh();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zoom and X/Y moves, section menus, Stylize presets
+
+void ProjectController::toggleMove(const QString &which)
+{
+    if (!m_session.toggleMoves(m_selection, which))
+        return;
+    refresh();
+    showMoveTarget(which);
+}
+
+void ProjectController::setMove(const QString &which, const QVariantMap &move, const QVariant &target)
+{
+    const Clip *first = clip(primary());
+    if (!first)
+        return;
+    QStringList ids;
+    for (const QString &id : std::as_const(m_selection))
+        if (const Clip *c = clip(id); c && c->raw.value("transform").toObject().value(which).isObject())
+            ids << id;
+    bool ok = false;
+    const double to = target.toDouble(&ok);
+    if (m_session.setMove(ids, which, QJsonObject::fromVariantMap(move), first->duration,
+                          ok ? std::optional<double>(to) : std::nullopt))
+        refresh();
+}
+
+void ProjectController::showMoveTarget(const QString &which)
+{
+    const Clip *c = clip(primary());
+    if (!c || playing())
+        return;
+    const QJsonObject move = c->raw.value("transform").toObject().value(which).toObject();
+    if (!move.isEmpty())
+        setPlayhead(c->start + moga::moves::targetTime(move, c->duration));
+}
+
+void ProjectController::copySection(const QString &section)
+{
+    const Clip *c = clip(primary());
+    if (!c)
+        return;
+    if (section == QLatin1String("playback")) {
+        const QVariantMap now = selected();
+        m_sectionCopies.insert(section, {{"speed", now.value("speed").toDouble()}, {"gain", now.value("gain").toDouble()}});
+    } else if (moga::EditSession::sections().contains(section)) {
+        m_sectionCopies.insert(section, moga::EditSession::sectionValues(*c, section));
+    }
+    emit selectedChanged();
+}
+
+void ProjectController::pasteSection(const QString &section)
+{
+    const auto copy = m_sectionCopies.constFind(section);
+    if (copy == m_sectionCopies.constEnd())
+        return;
+    if (section == QLatin1String("playback"))
+        applyPlayback(copy->value("speed").toDouble(1), copy->value("gain").toDouble());
+    else if (m_session.pasteSection(m_selection, section, *copy))
+        refresh();
+}
+
+void ProjectController::resetSection(const QString &section)
+{
+    if (section == QLatin1String("playback"))
+        applyPlayback(1, 0);
+    else if (m_session.pasteSection(m_selection, section, {}))
+        refresh();
+}
+
+// A speed ramp belongs to its own clip's footage, so the speed goes on as a steady one.
+void ProjectController::applyPlayback(double speed, double gainDB)
+{
+    QStringList ids;
+    for (const QString &id : std::as_const(m_selection))
+        for (const QString &one : withLinked(id))
+            if (!ids.contains(one))
+                ids << one;
+    beginEdit(QStringLiteral("Playback"));
+    for (const QString &id : std::as_const(ids)) {
+        const Clip *c = clip(id);
+        const bool sound = c && c->kind == QLatin1String("audio");
+        m_session.removeRamp(id);
+        m_session.setClipProperty(id, ClipProperty::Speed, speed);
+        if (sound)
+            m_session.setClipProperty(id, ClipProperty::GainDB, gainDB);
+    }
+    endEdit();
+}
+
+QStringList ProjectController::stylizePresets() const
+{
+    QStringList names;
+    for (const StylizePreset &preset : kStylizePresets)
+        names << QString::fromLatin1(preset.name);
+    return names;
+}
+
+void ProjectController::setStylizePreset(const QString &name)
+{
+    for (const StylizePreset &preset : kStylizePresets) {
+        if (name != QLatin1String(preset.name))
+            continue;
+        QJsonObject look{{"on", true}, {"mirror", QLatin1String(preset.mirror)}};
+        for (int i = 0; i < 5; ++i)
+            look.insert(QLatin1String(kStylizeFields[i]), preset.values[i]);
+        if (m_session.pasteSection(m_selection, QStringLiteral("stylize"), look))
+            refresh();
+        return;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4165,6 +4435,13 @@ void ProjectController::setSequenceLight(const QString &field, const QVariant &v
     m_drag.reset();
     m_session.commitGesture();
     if (m_session.setLight({}, field, value))
+        refresh();
+}
+
+// While its number is dragged: part of the gesture beginEdit opened, one undo step in all.
+void ProjectController::dragSequence(const QString &of, const QString &field, double value)
+{
+    if (of == QLatin1String("camera") ? m_session.setCamera({}, field, value) : m_session.setLight({}, field, value))
         refresh();
 }
 

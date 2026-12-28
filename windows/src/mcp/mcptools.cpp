@@ -350,6 +350,24 @@ QJsonObject clipJson(Context &ctx, const Composition &comp, const Clip &clip)
         for (const auto &[key, property] : {std::pair{"anchor_x", ClipProperty::AnchorX}, {"anchor_y", ClipProperty::AnchorY}})
             if (const double v = s.clipProperty(clip.id, property).toDouble(); v != 0)
                 o.insert(key, v);
+        const QJsonObject transform = clip.raw.value("transform").toObject();
+        for (const auto &[key, which] : {std::pair{"zoom", "zoom"}, {"x_move", "xMove"}, {"y_move", "yMove"}}) {
+            const QJsonObject move = transform.value(QLatin1String(which)).toObject();
+            if (move.isEmpty())
+                continue;
+            const auto at = [&move](const char *p) { return std::round(move.value(QLatin1String(p)).toDouble() * 1000) / 1000; };
+            const QString mode = move.value("mode").toString();
+            QJsonObject told{{"mode", mode == QLatin1String("inOut") ? QStringLiteral("in_out") : mode},
+                             {"from", move.value("from").toDouble(QLatin1String(which) == QLatin1String("zoom") ? 1 : 0)},
+                             {"smooth", move.value("smooth").toBool(true)}};
+            if (mode != QLatin1String("out"))
+                told.insert("in", QJsonArray{at("p1"), at("p2")});
+            if (mode != QLatin1String("in"))
+                told.insert("out", QJsonArray{at("p3"), at("p4")});
+            o.insert(key, told);
+        }
+        if (clip.raw.value("motionBlur").toBool())
+            o.insert("motion_blur", true);
         const QString blend = clip.raw.value("blend").toString();
         if (!blend.isEmpty())
             o.insert("blend", blend);

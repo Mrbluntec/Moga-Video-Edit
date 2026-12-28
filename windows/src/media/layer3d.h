@@ -239,6 +239,39 @@ inline Camera inspectionCamera(const InspectState &s, double canvasHeight)
     return c;
 }
 
+// Positions, depths and lens distances are stored in project pixels; a smaller canvas (the preview) draws
+// the same view with all of them `k` times as large (Mac unitScale).
+inline Camera scaled(Camera c, double k)
+{
+    c.position = c.position * k;
+    c.dofFocus *= k;
+    c.dofAperture *= k;
+    c.focusDistance *= k;
+    return c;
+}
+
+// A triangle cut by a plane: what is left on the side where `distance` is positive, as a fan of up to
+// four corners. `between(a, b, t)` interpolates two corners.
+template <class V>
+struct Clipped {
+    std::array<V, 4> v;
+    int count = 0;
+};
+template <class V, class Distance, class Between>
+Clipped<V> clipNear(const V (&tri)[3], const Distance &distance, const Between &between)
+{
+    Clipped<V> out;
+    for (int i = 0; i < 3; ++i) {
+        const V &a = tri[i], &b = tri[(i + 1) % 3];
+        const double da = distance(a), db = distance(b);
+        if (da >= 0)
+            out.v[size_t(out.count++)] = a;
+        if ((da >= 0) != (db >= 0))
+            out.v[size_t(out.count++)] = between(a, b, da / (da - db));
+    }
+    return out;
+}
+
 // Distance of a world point along the camera's view direction (what orders layers: larger = farther).
 inline double depthOf(const Camera &cam, Vec3 p) { return dot(p - cam.position, cam.forward); }
 
@@ -283,6 +316,7 @@ inline std::optional<QTransform> projection(const Mat4 &model, const Camera &cam
 // ---- Lights -----------------------------------------------------------------------------------------
 
 struct Light {
+    QString id;                             // the light layer's id; empty for the composition's own light
     QString kind = QStringLiteral("point"); // point, spot, directional, ambient
     Vec3 position{400, -400, -800}, target;
     double r = 1, g = 1, b = 1;
@@ -290,6 +324,8 @@ struct Light {
     double cone = 60, feather = 50;
     QString falloff = QStringLiteral("none");
     double falloffRadius = 500, falloffDistance = 1000;
+    bool castsShadows = false; // spot and directional only (media/shadow3d)
+    double darkness = 0.85;    // how much of this light a shadow takes away, 0...1
 };
 
 struct Shading {
@@ -329,8 +365,9 @@ inline Material materialOf(const QJsonObject &layer3D)
 // ambient, diffuse and specular terms, `shininess` multiplies the exponent, and with the PBR pair
 // set the metalness lowers the diffuse light (an environment floor keeps metal from going black) and
 // the roughness spreads the highlight (exponent 2/rough^4 - 2).
+// `hidden` is a light that does not reach the point (it only keeps its ambient part); -1 is none.
 inline Shading shadeAt(const std::vector<Light> &lights, Vec3 n, Vec3 p, Vec3 eye,
-                       const Material &mat = Material{})
+                       const Material &mat = Material{}, int hidden = -1)
 {
     Shading out;
     if (lights.empty() || !mat.acceptsLights)
@@ -353,6 +390,8 @@ inline Shading shadeAt(const std::vector<Light> &lights, Vec3 n, Vec3 p, Vec3 ey
             continue;
         }
         dr += l.r * amb * 0.5 * mat.ambient; dg += l.g * amb * 0.5 * mat.ambient; db += l.b * amb * 0.5 * mat.ambient;
+        if (hidden >= 0 && &l == &lights[size_t(hidden)])
+            continue;
         Vec3 to = l.kind == QLatin1String("directional") ? l.position - l.target : l.position - p;
         const double dist = length(to);
         to = normalized(to);

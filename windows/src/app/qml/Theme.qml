@@ -5,6 +5,10 @@ import QtQuick
 // which is Light or Dark as the system is). `appearance` is the one the person picked (Settings >
 // Appearance, saved in the preferences as "appearance"); every colour below follows it.
 QtObject {
+    // The transitions every menu offers, in the Mac's order (dipToWhite is left out: the Mac cannot reopen it).
+    readonly property var transitionKinds: ["dissolve", "dipToBlack", "wipe", "linearWipe", "blinds", "flash", "blur", "slide", "push", "drop", "color_push", "zoom", "cross_zoom", "vertigo", "whip_pan", "spin", "page_peel", "curtain", "kaleidoscope", "heart", "mosaic", "star", "roll", "neon", "shatter", "wave_curtain", "glitch", "iris", "burn", "pixel_dissolve", "pinwheel", "diamond", "blinds_h", "checker", "spiral", "clock", "stripes", "bricks", "aperture", "box", "zigzag", "noise"]
+    readonly property var transitionNames: ["Dissolve", "Dip to Black", "Wipe", "Diagonal Wipe", "Blinds (Vertical)", "Flash", "Blur", "Slide", "Push", "Drop", "Color Push", "Zoom", "Cross Zoom", "Vertigo", "Whip Pan", "Spin", "Page Peel", "Curtain", "Kaleidoscope", "Heart", "Mosaic", "Star", "Roll", "Neon", "Shatter", "Wave Curtain", "Glitch", "Iris", "Burn", "Pixel Dissolve", "Pinwheel", "Diamond", "Blinds (Horizontal)", "Checkerboard", "Spiral", "Clock", "Stripes", "Bricks", "Aperture", "Box", "Zigzag", "Noise"]
+
     id: theme
 
     // Menu shortcut labels the person has rebound: default key -> the key shown (set by Main.qml).

@@ -188,9 +188,9 @@ public:
     void replaceSession(const moga::Document &document, const QString &filePath = {});
     // Magic: the local cut runs itself (startMagic); with it, or instead, an external agent (Magic in
     // the tab of Claude, ChatGPT or Antigravity, part B) runs the request over a hidden draft.
-    bool magicRunning() const { return m_magicRunning || (m_agent && m_agent->running()); }
-    QString magicStatus() const { return !m_magicStatus.isEmpty() ? m_magicStatus : (m_agent ? m_agent->status() : QString()); }
-    MagicAgent *magic() const { return m_agent.get(); }
+    bool magicRunning() const;
+    QString magicStatus() const;
+    MagicAgent *magic() const;
     Q_INVOKABLE void startMagic();
     Q_INVOKABLE void stopMagic(); // stops the local cut and, when one runs, the agent
     Q_INVOKABLE bool magicAgentStart(const QString &agentId, const QString &request,
@@ -399,6 +399,9 @@ public:
     std::optional<QString> parkGesture();
     void resumeGesture(const QString &name);
     Q_INVOKABLE void setTransitionKind(const QString &kind); // "" removes it
+    // The cuts at both ends of the picked clip, {in|out: {clip, kind}}: a transition belongs to the clip it leads into.
+    Q_INVOKABLE QVariantMap transitionEnds() const;
+    Q_INVOKABLE void setTransitionInto(const QString &clipId, const QString &kind);
     Q_INVOKABLE void setTransitionDuration(double seconds);
 
     // Title style of the selected title; see EditSession::setTitleStyle. Colours may be a QColor.
@@ -411,6 +414,27 @@ public:
                              double startSpeed, double midSpeed, double endSpeed);
     Q_INVOKABLE void toggleRamp();
     Q_INVOKABLE void removeRamp();
+
+    // The animated Zoom and X/Y moves (Mac ZoomMove.swift) of the selected clips; which: zoom, xMove or yMove.
+    // toggleMove puts it on or takes it off; setMove gives the first clip's move (measured on its length) and,
+    // when `target` is a number, the Scale / X / Y it goes to. showMoveTarget puts the playhead where the move
+    // is all the way in, so what's being set is what's seen.
+    Q_INVOKABLE void toggleMove(const QString &which);
+    Q_INVOKABLE void setMove(const QString &which, const QVariantMap &move, const QVariant &target = {});
+    Q_INVOKABLE void showMoveTarget(const QString &which);
+
+    // A section's ⋯ menu (Mac SectionMenu), over the selected clips; section is one of
+    // EditSession::sections() or "playback" (speed and volume).
+    Q_PROPERTY(QStringList copiedSections READ copiedSections NOTIFY selectedChanged) // what can be pasted
+    QStringList copiedSections() const { return m_sectionCopies.keys(); }
+    Q_INVOKABLE void copySection(const QString &section);
+    Q_INVOKABLE void pasteSection(const QString &section);
+    Q_INVOKABLE void resetSection(const QString &section);
+
+    // The Mac's one-click Stylize looks (Stylize.presets); stylizePreset is the one the clip matches, or "".
+    Q_PROPERTY(QStringList stylizePresets READ stylizePresets CONSTANT)
+    QStringList stylizePresets() const;
+    Q_INVOKABLE void setStylizePreset(const QString &name);
 
     // Track matte of the selected clip: the other clip (id) cuts it; empty id takes it out.
     Q_INVOKABLE void setMatte(const QString &matteClipId, const QString &mode);
@@ -544,6 +568,7 @@ public:
     Q_INVOKABLE void setSequenceFps(double fps);
     Q_INVOKABLE void setSequenceCamera(const QString &field, const QVariant &value);
     Q_INVOKABLE void setSequenceLight(const QString &field, const QVariant &value);
+    Q_INVOKABLE void dragSequence(const QString &of, const QString &field, double value); // camera or light
 
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
@@ -609,7 +634,8 @@ private:
     void documentReplaced(); // after new, open or recover
     void requestFrame();
     void applyInspect(); // hands the inspection camera to the Player and redraws the playhead
-    void updateFolderWatch(); // keeps the QFileSystemWatcher on every linked folder and its subfolders
+    void updateFolderWatch(); // refreshes the polled signatures of every linked folder
+    void pollFolderWatch();   // compares the linked folders on disk with their last signature
     QSize previewSize() const;
     const moga::Clip *clip(const QString &id) const;
     void jumpTo(double seconds); // the playhead at an exact time, without frame rounding
@@ -682,16 +708,20 @@ private:
     QVariantList m_compositions;
     QStringList m_warnings;
     QStringList m_selection; // primary first
+    QMap<QString, QJsonObject> m_sectionCopies; // an Inspector section's values, copied from a clip
+    void applyPlayback(double speed, double gainDB);
     QHash<QString, QString> m_reveal; // video track id -> reveal mode
     QVariantList propRows(const moga::Track &track, const QString &mode) const;
     double m_playhead = 0;
     double m_playStart = 0;
     moga::l3d::InspectState m_inspect{};
     // Linked folders are followed on disk (Mac syncFolders): a change reloads the folder, debounced.
-    QFileSystemWatcher *m_folderWatcher = nullptr;
+    // Polled signatures instead of QFileSystemWatcher: on Windows the watcher keeps directory handles
+    // open and blocks renaming or moving a linked folder (Explorer rename fails with access denied).
     QTimer m_folderDebounce;
+    QTimer m_folderPoll;
     QSet<QString> m_folderDirty;
-    QString m_watchKey;
+    QHash<QString, QString> m_folderSig; // original folder path -> last on-disk signature
     QImage m_frame;
     double m_frameTime = -1;
     int m_divisor = 2;

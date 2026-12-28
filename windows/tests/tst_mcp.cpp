@@ -447,15 +447,44 @@ private slots:
         QVERIFY(withFx.value("text").toString().contains("not an effect"));
         const QJsonObject transformed = call("set_transform", {{"clip_id", clip}, {"scale", 1.5}, {"x", 0.1}, {"zoom", "in"}});
         QVERIFY(transformed.value("ok").toBool());
-        QVERIFY(!transformed.value("not_applied").toArray().isEmpty()); // zoom is not supported: said, not hidden
+        QVERIFY(transformed.value("not_applied").toArray().isEmpty());
+        // Animated zoom and X/Y moves, with the Mac tool's defaults; the clip says them back.
+        const auto told = [&](const QJsonObject &args) {
+            QJsonObject all{{"clip_id", clip}};
+            for (auto it = args.begin(); it != args.end(); ++it)
+                all.insert(it.key(), it.value());
+            const QJsonObject answer = call("set_transform", all);
+            return answer.value("ok").toBool() && answer.value("not_applied").toArray().isEmpty()
+                ? answer.value("clips").toArray().first().toObject() : QJsonObject();
+        };
+        const double length = told({}).value("duration").toDouble();
+        QCOMPARE(told({}).value("zoom").toObject().value("mode").toString(), QStringLiteral("in"));
+        QJsonObject moved_ = told({{"zoom", "out"}, {"zoom_seconds", 0.2}, {"zoom_from", 1.2}, {"zoom_smooth", false}});
+        const QJsonObject zoomed = moved_.value("zoom").toObject();
+        QCOMPARE(zoomed.value("mode").toString(), QStringLiteral("out"));
+        QCOMPARE(zoomed.value("from").toDouble(), 1.2);
+        QVERIFY(!zoomed.value("smooth").toBool());
+        QVERIFY(std::abs(zoomed.value("out").toArray().at(0).toDouble() - (length - 0.2)) < 0.002);
+        moved_ = told({{"zoom", "off"}, {"x_from", -0.2}, {"motion_blur", true}});
+        QVERIFY(!moved_.contains("zoom"));
+        QVERIFY(moved_.value("motion_blur").toBool());
+        const QJsonArray pan = moved_.value("x_move").toObject().value("in").toArray();
+        QVERIFY(std::abs(pan.at(1).toDouble() - length) < 0.002); // a starting offset alone pans the whole clip
+        moved_ = told({{"focus_x", 0.6}});
+        QVERIFY(std::abs(moved_.value("x").toDouble() + 0.15) < 1e-6);
+        bool badMode = false;
+        call("set_transform", {{"clip_id", clip}, {"y_move", "sideways"}}, &badMode);
+        QVERIFY(badMode);
+        moved_ = told({{"x_move", "off"}, {"x", 0.1}, {"motion_blur", false}});
+        QVERIFY(!moved_.contains("x_move") && !moved_.contains("motion_blur"));
         const QJsonObject keyed = call("set_keyframes", {{"clip_id", clip}, {"keyframes", QJsonArray{
             QJsonObject{{"property", "opacity"}, {"time", now.value("start").toDouble() + 0.2}, {"value", 0.2}},
             QJsonObject{{"property", "opacity"}, {"time", now.value("start").toDouble() + 0.8}, {"value", 1.0}, {"ease", "easeOut"}},
-            QJsonObject{{"property", "posZ"}, {"time", 1}, {"value", 1}}}}});
+            QJsonObject{{"property", "anchorZ"}, {"time", 1}, {"value", 1}}}}});
         const QJsonArray results = keyed.value("results").toArray();
         QVERIFY(results.at(0).toObject().value("ok").toBool());
         QVERIFY(results.at(1).toObject().value("ok").toBool());
-        QVERIFY(!results.at(2).toObject().value("ok").toBool()); // 3D is reported, not ignored
+        QVERIFY(!results.at(2).toObject().value("ok").toBool()); // a property that can't be animated is reported, not ignored
 
         // Anchor point: set_transform writes it raw; motion_anchor keeps the picture where it was.
         QVERIFY(call("set_transform", {{"clip_id", clip}, {"anchor_x", 0.25}}).value("ok").toBool());
@@ -517,8 +546,11 @@ private slots:
         QCOMPARE(call("get_project", {}).value("clips").toArray(), beforeMagic);
 
         const QJsonObject cut = call("auto_edit", {});
-        QVERIFY2(cut.value("shots").toInt() >= 1, qPrintable(QString::fromUtf8(QJsonDocument(cut).toJson())));
-        QVERIFY(cut.value("duration").toDouble() > 0);
+        // A loaded edit is improved (Magic — Improve the Edit); an empty timeline is cut fresh.
+        QVERIFY2(cut.value("applied").toBool() || cut.value("shots").toInt() >= 1,
+                 qPrintable(QString::fromUtf8(QJsonDocument(cut).toJson())));
+        QVERIFY(cut.value("mode").toString() == QLatin1String("improve") ? cut.value("length_after").toDouble() > 0
+                                                                          : cut.value("duration").toDouble() > 0);
         QVERIFY(call("history", {{"action", "undo"}}).value("ok").toBool());
         QCOMPARE(call("get_project", {}).value("clips").toArray(), beforeMagic);
 

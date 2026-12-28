@@ -452,9 +452,11 @@ PanelFrame {
                     }
                 }
                 // The 3D inspection view of the viewer (Mac PreviewView's 3D Viewport Camera View menu).
+                // Hidden on the compact transport so it never collides with the timecode.
                 MogaButton {
                     id: view3dButton
                     objectName: "view3dButton"
+                    visible: transport.width >= 320
                     anchors.verticalCenter: parent.verticalCenter
                     text: "3D"
                     checkable: true

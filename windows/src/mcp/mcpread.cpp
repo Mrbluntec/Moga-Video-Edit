@@ -2,6 +2,7 @@
 #include "mcpinternal.h"
 
 #include "fxcatalog.h"
+#include "gpu.h"
 #include "looks.h"
 #include "particles.h"
 #include "renderer.h"
@@ -334,6 +335,9 @@ void registerRead(Registry &r, Context &ctx)
                            {"composition", x->s().activeCompositionId()},
                            {"exporting", x->c.exporting()},
                            {"tracking", QJsonObject{{"running", x->c.tracking()}, {"progress", x->c.trackingProgress()}}},
+                           {"gpu", QJsonObject{{"available", moga::gpu::available()},
+                                               {"enabled", moga::gpu::enabled()},
+                                               {"adapter", moga::gpu::adapterName()}}},
                            {"status", x->c.status()}};
     });
 

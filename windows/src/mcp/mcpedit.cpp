@@ -2,6 +2,7 @@
 #include "motiontools.h"
 #include "exporter.h"
 #include "mcpinternal.h"
+#include "motionmove.h"
 
 #include "adjustments.h"
 #include "editsession.h"
@@ -38,6 +39,128 @@ QStringList withLinked(const Composition &comp, const QString &id)
             if (o.linkId == c->linkId && !ids.contains(o.id))
                 ids << o.id;
     return ids;
+}
+
+// set_transform's animated framing: the zoom, a point to frame (focus_x / focus_y) and the X / Y moves, with the
+// Mac tool's defaults (MCPTools.swift, "set_transform").
+void setMoves(Context &x, const QString &id, const QJsonObject &a, QJsonArray &notApplied)
+{
+    EditSession &m = mut(x);
+    const double length = findClip(x.view(), id)->duration;
+    const auto transform = [&] { return findClip(x.view(), id)->raw.value("transform").toObject(); };
+    const auto put = [&](const char *key, const QString &which, const QJsonObject &move) {
+        if (!m.setMove({id}, which, move, length) && transform().value(which).toObject() != move)
+            notApplied.append(QStringLiteral("%1: not changed (this clip has no picture to move, or its track is locked)")
+                                  .arg(QLatin1String(key)));
+    };
+    const auto modeOf = [](const char *key, const QString &word) {
+        if (word == QLatin1String("in") || word == QLatin1String("out") || word == QLatin1String("off"))
+            return word;
+        if (word == QLatin1String("in_out"))
+            return QStringLiteral("inOut");
+        throw ToolError{QStringLiteral("%1 is in, in_out, out or off.").arg(QLatin1String(key))};
+    };
+    // Where a move of `span` seconds sits in the clip; `start` is where it starts moving.
+    const auto place = [length](QJsonObject move, double span, std::optional<double> start) {
+        const QString mode = move.value("mode").toString();
+        const bool out = mode == QLatin1String("out"), both = mode == QLatin1String("inOut");
+        const double p1 = out ? 0 : start.value_or(0), p2 = out ? 0 : p1 + span;
+        const double p3 = out ? start.value_or(length - span) : both ? std::max(p2, length - span) : length;
+        move.insert("p1", p1);
+        move.insert("p2", p2);
+        move.insert("p3", p3);
+        move.insert("p4", out ? p3 + span : length);
+        return moves::fit(move, length);
+    };
+    const auto spanOf = [](const QJsonObject &move) {
+        return move.value("mode").toString() == QLatin1String("out")
+            ? move.value("p4").toDouble() - move.value("p3").toDouble()
+            : move.value("p2").toDouble() - move.value("p1").toDouble();
+    };
+    const auto seconds = [&](const char *key, const QString &mode) -> std::optional<double> {
+        if (const auto v = optNumber(a, key))
+            return std::min(std::max(*v, 0.05), mode == QLatin1String("inOut") ? length / 2 : length);
+        return std::nullopt;
+    };
+
+    const auto zoomFrom = optNumber(a, "zoom_from");
+    const auto zoomSmooth = optBool(a, "zoom_smooth");
+    if (const auto word = optString(a, "zoom")) {
+        const QString mode = modeOf("zoom", *word);
+        if (mode == QLatin1String("off")) {
+            put("zoom", QStringLiteral("zoom"), {});
+        } else {
+            if (!a.contains(QLatin1String("scale")) && moves::scaleOf(transform()) <= 1.01)
+                m.setClipProperty(id, ClipProperty::Scale, 2.0);
+            QJsonObject move = moves::starter(mode, length);
+            move = place(move, seconds("zoom_seconds", mode).value_or(spanOf(move)), optNumber(a, "zoom_start"));
+            move.insert("smooth", zoomSmooth.value_or(true));
+            if (zoomFrom && std::abs(*zoomFrom - 1) >= 1e-4)
+                move.insert("from", std::clamp(*zoomFrom, 0.05, 10.0));
+            put("zoom", QStringLiteral("zoom"), move);
+        }
+    } else if (QJsonObject move = transform().value("zoom").toObject(); !move.isEmpty() && (zoomFrom || zoomSmooth)) {
+        if (zoomSmooth)
+            move.insert("smooth", *zoomSmooth);
+        if (zoomFrom && std::abs(*zoomFrom - 1) < 1e-4)
+            move.remove("from");
+        else if (zoomFrom)
+            move.insert("from", std::clamp(*zoomFrom, 0.05, 10.0));
+        put("zoom", QStringLiteral("zoom"), move);
+    }
+
+    // The offset that centres a point of the picture (0...1 across or down it).
+    const auto focused = [&](double f) {
+        return std::clamp(-(std::clamp(f, 0.0, 1.0) - 0.5) * moves::scaleOf(transform()), -5.0, 5.0);
+    };
+    for (const auto &[key, property] : {std::pair{"focus_x", ClipProperty::X}, {"focus_y", ClipProperty::Y}})
+        if (const auto f = optNumber(a, key))
+            if (!m.setClipProperty(id, property, focused(*f)) && m.clipProperty(id, property).toDouble() != focused(*f))
+                notApplied.append(QStringLiteral("%1: not changed (animated: use set_keyframes)").arg(QLatin1String(key)));
+
+    for (const QString &axis : {QStringLiteral("x"), QStringLiteral("y")}) {
+        const QByteArray moveKey = axis.toLatin1() + "_move", fromKey = axis.toLatin1() + "_from",
+                         focusKey = "from_focus_" + axis.toLatin1(), secondsKey = axis.toLatin1() + "_seconds",
+                         startKey = axis.toLatin1() + "_start", smoothKey = axis.toLatin1() + "_smooth";
+        const QString which = axis + QStringLiteral("Move");
+        const QJsonObject existing = transform().value(which).toObject();
+        std::optional<double> from = optNumber(a, fromKey.constData());
+        if (const auto f = optNumber(a, focusKey.constData()))
+            from = focused(*f);
+        if (from)
+            from = std::clamp(*from, -5.0, 5.0);
+        const auto word = optString(a, moveKey.constData());
+        const auto smooth = optBool(a, smoothKey.constData());
+        const auto start = optNumber(a, startKey.constData());
+        if (word || (from && existing.isEmpty())) {
+            const QString mode = word ? modeOf(moveKey.constData(), *word) : QStringLiteral("in");
+            if (mode == QLatin1String("off")) {
+                put(moveKey.constData(), which, {});
+                continue;
+            }
+            QJsonObject move = moves::starter(mode, length);
+            // A starting offset on its own is a pan over the whole clip.
+            move = place(move, seconds(secondsKey.constData(), mode).value_or(word ? spanOf(move) : length), start);
+            move.insert("from", from.value_or(existing.value("from").toDouble()));
+            move.insert("smooth", smooth.value_or(existing.value("smooth").toBool(true)));
+            put(moveKey.constData(), which, move);
+            continue;
+        }
+        const auto span = seconds(secondsKey.constData(), existing.value("mode").toString());
+        if (existing.isEmpty() || !(from || smooth || start || span))
+            continue;
+        QJsonObject move = existing;
+        if (span || start) {
+            const bool out = move.value("mode").toString() == QLatin1String("out");
+            move = place(move, span.value_or(spanOf(move)),
+                         start || out ? start : std::optional<double>(move.value("p1").toDouble()));
+        }
+        if (from)
+            move.insert("from", *from);
+        if (smooth)
+            move.insert("smooth", *smooth);
+        put(moveKey.constData(), which, move);
+    }
 }
 
 QStringList requireClips(Context &x, const QStringList &ids, const char *what = "clip_ids")
@@ -978,6 +1101,8 @@ void registerEdit(Registry &r, Context &ctx)
             for (const auto &[p, v] : {std::pair{ClipProperty::Scale, 1.0}, {ClipProperty::X, 0.0}, {ClipProperty::Y, 0.0}, {ClipProperty::Rotation, 0.0},
                                       {ClipProperty::AnchorX, 0.0}, {ClipProperty::AnchorY, 0.0}})
                 m.setClipProperty(id, p, v);
+            for (const char *which : {"zoom", "xMove", "yMove"})
+                m.setMove({id}, QLatin1String(which), {}, 1);
         }
         put("scale", ClipProperty::Scale, 0.05, 10);
         put("x", ClipProperty::X, -10, 10);
@@ -1011,12 +1136,10 @@ void registerEdit(Registry &r, Context &ctx)
             if (const auto v = optNumber(a, key, lo, hi))
                 if (!m.setLayer3D(id, QLatin1String(field), *v))
                     notApplied.append(QStringLiteral("%1: not changed").arg(QLatin1String(key)));
-        static const QStringList other{"focus_x", "focus_y", "zoom", "zoom_from", "zoom_seconds", "zoom_start",
-                                       "zoom_smooth", "x_move", "x_from", "from_focus_x", "x_seconds", "x_start", "x_smooth", "y_move",
-                                       "y_from", "from_focus_y", "y_seconds", "y_start", "y_smooth", "motion_blur"};
-        for (const QString &k : other)
-            if (a.contains(k))
-                notApplied.append(QStringLiteral("%1: not supported on Windows yet").arg(k));
+        setMoves(*x, id, a, notApplied);
+        if (const auto blur = optBool(a, "motion_blur"))
+            if (!m.setMotionBlur({id}, *blur) && findClip(x->view(), id)->raw.value("motionBlur").toBool() != *blur)
+                notApplied.append(QStringLiteral("motion_blur: not changed (this layer can't blur, or its track is locked)"));
         refresh(*x);
         return clipsResult(*x, {id}, notApplied);
     });

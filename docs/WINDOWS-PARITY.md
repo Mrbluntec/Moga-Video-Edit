@@ -80,7 +80,7 @@ Inventario con evidencia en código (revisado el 2026-12-15, sustituye a la prim
 - Keyframes de x/y en títulos: el render los suma a `text.x/y`, pero la edición toma como base
   `text.x-0.5`, y el desplazamiento parece duplicarse. Windows renderiza igual que Mac (aditivo).
 - Exposure/contrast/saturation animados parecen aplicarse dos veces si el grade estático no es cero.
-- Exposición: Windows usa `2^(EV/2.2)`; Mac probablemente `2^EV`. Falta comparar píxeles.
+- Exposición: ambas usan `2^EV` (revisado en el código el 28-12-2026). Falta comparar píxeles.
 
 ## Reservas de Opus (2026-12-15)
 
@@ -104,8 +104,8 @@ Trabajo aprobado con reservas (sin commit en `windows/` hasta esta fecha). Pendi
 16. **Tracking (point/planar):** `trackPoint`/`trackPlanar` son funciones libres, no métodos de la sesión; `track_point` mide el clip completo y no compensa el `transform` del clip.
 17. **Pitch granular:** desvía hasta ~1,5 semitonos respecto al tono objetivo; no es paridad con Mac.
 18. **Tracking planar sin detección de cortes:** un corte de plano dentro del rango rastreado no reinicia la referencia ni se marca.
-19. **3D (CPU):** una capa que cruza el plano de la cámara se omite entera, no se recorta.
-20. **3D (CPU):** cámara y luz con `parentID` no aplican su padre en el renderer.
+19. **3D (CPU):** resuelto el 28-12-2026: una capa o un modelo que cruza el plano de la cámara se recorta. Esa capa no lleva motion blur mientras cruza.
+20. **3D (CPU):** resuelto el 28-12-2026: cámara y luz siguen a su padre y a sus ancestros. Los `.dae` respetan su `up_axis`; no está comparado con Mac.
 21. **Lottie:** el importador crea una pista por capa y no omite paths Bézier, trazos ni gradientes; avisa, pero no reproduce esos elementos. El exportador no escribe vídeo, audio, imágenes, pre-comps, partículas, 3D ni FX, y también avisa; su salida sólo se ha validado con el importador propio, no con un reproductor Lottie real.
 22. **3D:** el sentido de giro de rotX/rotY/rotZ no está comparado con After Effects ni con la versión de Mac.
 

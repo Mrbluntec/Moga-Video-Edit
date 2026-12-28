@@ -77,7 +77,7 @@ QList<Typed> typedTimesSorted(const QString &text, double fps)
     const double rate = std::max(1.0, fps);
     QList<Typed> out;
     for (int index = 0; index < patterns.size(); ++index) {
-        const QRegularExpressionMatchIterator it = patterns.at(index).re.globalMatch(text);
+        QRegularExpressionMatchIterator it = patterns.at(index).re.globalMatch(text);
         while (it.hasNext()) {
             const QRegularExpressionMatch match = it.next();
             const qsizetype start = match.capturedStart(0);
@@ -261,7 +261,10 @@ QList<FolderLabel> folderLabels(const Project &p)
             QStringList chain;
             while (!dir.isEmpty()) {
                 chain.prepend(dir);
-                dir = dir.left(dir.lastIndexOf(QLatin1Char('/')));
+                const qsizetype slash = dir.lastIndexOf(QLatin1Char('/'));
+                if (slash < 0)
+                    break;
+                dir = dir.left(slash);
             }
             for (const QString &step : chain)
                 rels.insert(step);
@@ -286,6 +289,14 @@ QList<FolderLabel> folderLabels(const Project &p)
             for (const QString &step : node.rel.split(QLatin1Char('/')))
                 f.label.label += QStringLiteral(" / ") + step;
         for (const MediaAsset &asset : p.assets) {
+            // dirUnderRoot returns empty both for a file directly inside the root and for one
+            // outside it; tell them apart by the file's own path.
+            const QString file = QDir::fromNativeSeparators(
+                asset.resolvedPath.isEmpty() ? asset.path : asset.resolvedPath);
+            const QString base = QDir::fromNativeSeparators(node.root);
+            const QString prefix = base.endsWith(QLatin1Char('/')) ? base : base + QLatin1Char('/');
+            if (file.isEmpty() || !file.startsWith(prefix, Qt::CaseInsensitive))
+                continue;
             const QString dir = dirUnderRoot(node.root, asset);
             const bool under = node.rel.isEmpty()
                 || dir.compare(node.rel, Qt::CaseInsensitive) == 0
@@ -575,13 +586,12 @@ std::optional<Span> spanOf(const QString &text, double fps)
         if (!isConnector(gap))
             continue;
         const QString before = gapText(text, std::max<qsizetype>(0, a.location - 12), a.location);
-        const bool introduced = before.endsWith(QStringLiteral("between "))
-            || before.endsWith(QStringLiteral("from "));
+        const bool between = before.endsWith(QStringLiteral("between"));
+        const bool introduced = between || before.endsWith(QStringLiteral("from"));
         // Without "between" or "from", only two clock times ("0:05 to 0:06") make a span.
         if (!(introduced || (!a.unitOnly && !b.unitOnly)) || !(b.seconds > a.seconds))
             continue;
-        const qsizetype head = introduced ? (before.endsWith(QStringLiteral("between ")) ? qsizetype(8) : qsizetype(5))
-                                          : qsizetype(0);
+        const qsizetype head = introduced ? (between ? qsizetype(7) : qsizetype(4)) : qsizetype(0);
         const qsizetype from = std::max<qsizetype>(0, a.location - head);
         Span span;
         span.start = a.seconds;

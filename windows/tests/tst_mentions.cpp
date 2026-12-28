@@ -1,10 +1,11 @@
 // The @ mentions of a Magic request: the self-test cases of the Mac app, replicated one to one
 // (App/SelfTest.swift: MARKER MENTIONS, MENTION FOLDER and the mentions block of the long local
 // brief test, adapted to this port's model).
-#include "magic/mentions.h"
+#include "mentions.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QSet>
 #include <QTest>
 #include <QUuid>
 
@@ -91,12 +92,15 @@ private slots:
     {
         Project p = projectWithTracks();
         Marker jump;
+        jump.id = QStringLiteral("m-jump");
         jump.time = 12.4;
         jump.name = QStringLiteral("Jump");
         Marker green;
+        green.id = QStringLiteral("m-green");
         green.time = 20;
         green.tint = QStringLiteral("green");
         Marker big;
+        big.id = QStringLiteral("m-big");
         big.time = 25;
         big.name = QStringLiteral("Big drop");
         p.markers = QList<Marker>{jump, green, big};
@@ -198,9 +202,10 @@ private slots:
         QSet<QString> names;
         for (const FolderLabel &f : labels)
             names.insert(f.name);
-        QCOMPARE(names, QSet<QString>{QStringLiteral("er-shoot"), QStringLiteral("er-shoot / Drone"),
-                                      QStringLiteral("Day 2"), QStringLiteral("er-other"),
-                                      QStringLiteral("er-other / Drone")});
+        const QSet<QString> expectedNames{QStringLiteral("er-shoot"), QStringLiteral("er-shoot / Drone"),
+                                          QStringLiteral("Day 2"), QStringLiteral("er-other"),
+                                          QStringLiteral("er-other / Drone")};
+        QCOMPARE(names, expectedNames);
 
         const FolderLabel *drone = nullptr, *root = nullptr;
         for (const FolderLabel &f : labels) {
@@ -214,7 +219,7 @@ private slots:
         QVERIFY(root->files.contains(a.id) && root->files.contains(b.id) && root->files.contains(c.id));
         QCOMPARE(root->direct, QStringList{c.id});
         QVERIFY(root->hasSubfolders());
-        QVERIFY(!drone->hasSubfolders());
+        QVERIFY(drone->hasSubfolders()); // a sits in Drone itself, b in Day 2 under it
 
         const QList<Hit> found = findIn(QStringLiteral("cut a promo from @folder:er-shoot / Drone please"), p);
         QCOMPARE(found.size(), 1);
@@ -244,7 +249,7 @@ private slots:
         QSet<QString> all;
         for (const QString &id : root->filesFor(QStringLiteral("make a promo from @folder:er-shoot")))
             all.insert(id);
-        QCOMPARE(all, QSet<QString>{a.id, b.id, c.id});
+        QCOMPARE(all, (QSet<QString>{a.id, b.id, c.id}));
 
         // The phrases of the request that say "only what is directly in this folder" (test46 asks).
         for (const char *ask : {"directly in", "top level", "only this folder", "no subfolder",

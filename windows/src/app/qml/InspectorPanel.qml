@@ -69,6 +69,7 @@ PanelFrame {
     component Section: Column {
         id: section
         property string title
+        property string key // its values can be copied, pasted and reset from the ⋯ menu; "" has no menu
         default property alias content: body.data
         readonly property bool open: panel.collapsed[title] !== true
         width: parent ? parent.width : 0
@@ -105,6 +106,27 @@ PanelFrame {
                     panel.collapsed = next
                 }
             }
+            AbstractButton {
+                objectName: "sectionMenu_" + section.key
+                visible: section.key !== ""
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 3
+                width: 24
+                height: 20
+                focusPolicy: Qt.NoFocus
+                contentItem: Text {
+                    text: "⋯"
+                    color: parent.hovered ? Theme.text : Theme.dim
+                    font.pixelSize: 14
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                onClicked: {
+                    sectionMenu.key = section.key
+                    sectionMenu.popup(this, 0, height)
+                }
+            }
         }
         Column {
             id: body
@@ -112,6 +134,24 @@ PanelFrame {
             visible: section.open
             spacing: 2
             bottomPadding: 4
+        }
+    }
+
+    // What a section's ⋯ offers (Mac SectionMenu); Paste and Reset act on every selected clip, as one undo step.
+    MogaMenu {
+        id: sectionMenu
+        objectName: "sectionMenu"
+        property string key
+        MogaMenuItem { text: "Copy"; onTriggered: panel.controller.copySection(sectionMenu.key) }
+        MogaMenuItem {
+            text: "Paste"
+            enabled: panel.controller.copiedSections.indexOf(sectionMenu.key) >= 0
+            onTriggered: panel.controller.pasteSection(sectionMenu.key)
+        }
+        MogaMenuItem {
+            text: "Reset"
+            enabled: sectionMenu.key !== "titleText" // a title always has a font, a size and a colour
+            onTriggered: panel.controller.resetSection(sectionMenu.key)
         }
     }
 
@@ -250,6 +290,8 @@ PanelFrame {
         id: prop
         property string label
         property string key
+        property string move // zoom, xMove or yMove: the value can move over the clip (the ∿ button)
+        readonly property bool moving: move !== "" && panel.clip[move] !== undefined
         property bool animatable: false
         property alias value: scrub.value
         property alias step: scrub.step
@@ -271,10 +313,24 @@ PanelFrame {
                 objectName: "scrub_" + prop.key
                 x: 84
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - x - (prop.animatable ? 49 : 0)
-                onStarted: panel.controller.beginEdit(prop.label)
+                width: parent.width - x - (prop.animatable ? 49 : 0) - (prop.move !== "" ? 20 : 0)
+                onStarted: {
+                    if (prop.moving)
+                        panel.controller.showMoveTarget(prop.move) // what's being set is what's seen
+                    panel.controller.beginEdit(prop.label)
+                }
                 onMoved: next => panel.controller.setClipValue(prop.key, next)
                 onFinished: panel.controller.endEdit()
+            }
+            Glyph {
+                objectName: "move_" + prop.key
+                visible: prop.move !== ""
+                x: scrub.x + scrub.width + 4
+                anchors.verticalCenter: parent.verticalCenter
+                text: "∿"
+                font.pixelSize: 14
+                color: prop.moving ? Theme.accent : Theme.dim
+                onTapped: panel.controller.toggleMove(prop.move)
             }
             Row {
                 visible: prop.animatable
@@ -338,6 +394,34 @@ PanelFrame {
             width: parent.width - x
             onStarted: panel.controller.beginEdit(style.label)
             onMoved: next => panel.controller.setTextStyle(style.key, next)
+            onFinished: panel.controller.endEdit()
+        }
+    }
+
+    // A number of the sequence's own camera or light.
+    component SequenceValue: Item {
+        id: own
+        property string label
+        property string of // camera or light
+        property string field
+        property alias value: ownScrub.value
+        property alias step: ownScrub.step
+        property alias from: ownScrub.from
+        property alias to: ownScrub.to
+        property alias factor: ownScrub.factor
+        property alias decimals: ownScrub.decimals
+        property alias suffix: ownScrub.suffix
+        width: parent ? parent.width : 0
+        height: 26
+        Label { text: own.label }
+        ScrubValue {
+            id: ownScrub
+            objectName: "scrub_sequence_" + own.of + "_" + own.field
+            x: 84
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - x
+            onStarted: panel.controller.beginEdit(own.of === "camera" ? "Camera" : "Light")
+            onMoved: next => panel.controller.dragSequence(own.of, own.field, next)
             onFinished: panel.controller.endEdit()
         }
     }
@@ -696,6 +780,49 @@ PanelFrame {
                         on: panel.comp.cameraOn === true
                         onToggled: next => panel.controller.setSequenceCamera("enabled", next)
                     }
+                    SequenceValue {
+                        visible: panel.comp.cameraOn === true
+                        label: "Position X"; of: "camera"; field: "posX"; value: panel.comp.camera?.posX ?? 0
+                        step: 2; from: -panel.comp.width; to: panel.comp.width
+                        decimals: 0; suffix: " px"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.cameraOn === true
+                        label: "Position Y"; of: "camera"; field: "posY"; value: panel.comp.camera?.posY ?? 0
+                        step: 2; from: -panel.comp.height; to: panel.comp.height
+                        decimals: 0; suffix: " px"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.cameraOn === true
+                        label: "Depth"; of: "camera"; field: "posZ"; value: panel.comp.camera?.posZ ?? -1000
+                        step: 4; from: -4000; to: 4000
+                        decimals: 0; suffix: " px"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.cameraOn === true
+                        label: "Field of view"; of: "camera"; field: "fov"; value: panel.comp.camera?.fov ?? 50
+                        step: 0.5; from: 5; to: 160
+                        decimals: 0; suffix: "°"
+                    }
+                    SwitchRow {
+                        objectName: "seqCameraDof"
+                        visible: panel.comp.cameraOn === true
+                        label: "Depth of field"
+                        on: panel.comp.camera?.dofEnabled === true
+                        onToggled: next => panel.controller.setSequenceCamera("dofEnabled", next)
+                    }
+                    SequenceValue {
+                        visible: panel.comp.cameraOn === true && panel.comp.camera?.dofEnabled === true
+                        label: "Focus"; of: "camera"; field: "dofFocus"; value: panel.comp.camera?.dofFocus ?? 1000
+                        step: 4; from: 1; to: 4000
+                        decimals: 0; suffix: " px"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.cameraOn === true && panel.comp.camera?.dofEnabled === true
+                        label: "Aperture"; of: "camera"; field: "dofAperture"; value: panel.comp.camera?.dofAperture ?? 25
+                        step: 0.5; from: 0; to: 200
+                        decimals: 0; suffix: " px"
+                    }
                     AddLayerButton {
                         objectName: "addCameraLayer"
                         text: "Add Animatable Camera Layer"
@@ -710,6 +837,48 @@ PanelFrame {
                         label: "On"
                         on: panel.comp.lightOn === true
                         onToggled: next => panel.controller.setSequenceLight("enabled", next)
+                    }
+                    SequenceValue {
+                        visible: panel.comp.lightOn === true
+                        label: "Position X"; of: "light"; field: "posX"; value: panel.comp.light?.posX ?? 400
+                        step: 2; from: -panel.comp.width; to: panel.comp.width
+                        decimals: 0; suffix: " px"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.lightOn === true
+                        label: "Position Y"; of: "light"; field: "posY"; value: panel.comp.light?.posY ?? -400
+                        step: 2; from: -panel.comp.height; to: panel.comp.height
+                        decimals: 0; suffix: " px"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.lightOn === true
+                        label: "Depth"; of: "light"; field: "posZ"; value: panel.comp.light?.posZ ?? -800
+                        step: 4; from: -4000; to: 4000
+                        decimals: 0; suffix: " px"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.lightOn === true
+                        label: "Intensity"; of: "light"; field: "intensity"; value: panel.comp.light?.intensity ?? 1
+                        step: 0.01; from: 0; to: 2
+                        factor: 100; decimals: 0; suffix: " %"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.lightOn === true
+                        label: "Ambient"; of: "light"; field: "ambient"; value: panel.comp.light?.ambient ?? 0.35
+                        step: 0.005; from: 0; to: 1
+                        factor: 100; decimals: 0; suffix: " %"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.lightOn === true
+                        label: "Specular"; of: "light"; field: "specular"; value: panel.comp.light?.specular ?? 0.25
+                        step: 0.01; from: 0; to: 2
+                        factor: 100; decimals: 0; suffix: " %"
+                    }
+                    SequenceValue {
+                        visible: panel.comp.lightOn === true
+                        label: "Shininess"; of: "light"; field: "shininess"; value: panel.comp.light?.shininess ?? 32
+                        step: 1; from: 1; to: 256
+                        decimals: 0
                     }
                     AddLayerButton {
                         objectName: "addLightLayer"
@@ -798,6 +967,7 @@ PanelFrame {
 
                 Section {
                     title: "Text"
+                    key: "titleText"
                     visible: panel.clip.isText === true
                     ScrollView {
                         width: parent.width
@@ -852,6 +1022,25 @@ PanelFrame {
                             model: ["System"].concat(panel.controller.fontFamilies)
                             readonly property string name: panel.clip.fontName ?? ""
                             currentIndex: name === "" ? 0 : model.indexOf(name)
+                            // Every name in its own letters (Mac FontPicker).
+                            delegate: ItemDelegate {
+                                id: fontRow
+                                required property string modelData
+                                required property int index
+                                width: ListView.view ? ListView.view.width : 200
+                                height: 26
+                                highlighted: fontFamily.highlightedIndex === index
+                                contentItem: Text {
+                                    text: fontRow.modelData
+                                    textFormat: Text.PlainText
+                                    color: Theme.text
+                                    font.pixelSize: 14
+                                    font.family: fontRow.index === 0 ? Qt.application.font.family : fontRow.modelData
+                                    elide: Text.ElideRight
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle { color: fontRow.highlighted ? Theme.buttonHover : Theme.sheet }
+                            }
                             // A font of the authoring Mac that is not installed keeps its name.
                             displayText: currentIndex < 0 ? name : currentText
                             onActivated: index => panel.controller.setTextStyle("fontName", index === 0 ? "" : model[index])
@@ -883,10 +1072,16 @@ PanelFrame {
                             TapHandler { onTapped: panel.pickColor("color", parent.color) }
                         }
                     }
+                }
+
+                Section {
+                    title: "Animate"
+                    key: "titleAnimation"
+                    visible: panel.clip.isText === true
                     Item {
                         width: parent.width
                         height: 28
-                        Label { text: "Animation" }
+                        Label { text: "Preset" }
                         MogaCombo {
                             id: textPreset
                             objectName: "titleAnimationPreset"
@@ -936,6 +1131,12 @@ PanelFrame {
                             onClicked: panel.controller.setTextStyle("anim.animateOut", !checked)
                         }
                     }
+                }
+
+                Section {
+                    title: "Outline"
+                    key: "titleOutline"
+                    visible: panel.clip.isText === true
                     StyleSwitch {
                         label: "Outline"; key: "outline"
                         on: panel.clip.outlineOn === true
@@ -946,6 +1147,12 @@ PanelFrame {
                         label: "Width"; key: "outlineWidth"; value: panel.clip.outlineWidth ?? 6
                         step: 0.2; from: 1; to: 40; decimals: 1
                     }
+                }
+
+                Section {
+                    title: "Shadow"
+                    key: "titleShadow"
+                    visible: panel.clip.isText === true
                     StyleSwitch {
                         label: "Shadow"; key: "shadow"
                         on: panel.clip.shadowOn === true
@@ -1155,6 +1362,7 @@ PanelFrame {
                 }
                 Section {
                     title: "Playback"
+                    key: "playback"
                     visible: panel.clip.hasSound === true || panel.clip.retimable === true
                     Property {
                         visible: panel.clip.hasSound === true
@@ -1333,6 +1541,7 @@ PanelFrame {
 
                 Section {
                     title: "Transform"
+                    key: panel.clip.isText === true ? "titlePosition" : "transform"
                     visible: panel.clip.visual === true
                     Item {
                         width: parent.width
@@ -1354,15 +1563,21 @@ PanelFrame {
                     Property {
                         label: "Scale"; key: "scale"; animatable: true; value: panel.clip.scale ?? 1
                         step: 0.005; from: 0.05; to: 10; factor: 100; decimals: 1; suffix: " %"
+                        move: panel.clip.canAnchor === true ? "zoom" : ""
                     }
+                    MoveGraph { controller: panel.controller; selected: panel.clip; which: "zoom" }
                     Property {
                         label: "Position X"; key: "x"; animatable: true; value: panel.clip.x ?? 0
                         step: 0.002; from: -10; to: 10; factor: 100; decimals: 1; suffix: " %"
+                        move: panel.clip.canAnchor === true ? "xMove" : ""
                     }
+                    MoveGraph { controller: panel.controller; selected: panel.clip; which: "xMove" }
                     Property {
                         label: "Position Y"; key: "y"; animatable: true; value: panel.clip.y ?? 0
                         step: 0.002; from: -10; to: 10; factor: 100; decimals: 1; suffix: " %"
+                        move: panel.clip.canAnchor === true ? "yMove" : ""
                     }
+                    MoveGraph { controller: panel.controller; selected: panel.clip; which: "yMove" }
                     Property {
                         label: "Rotation"; key: "rotation"; animatable: true; value: panel.clip.rotation ?? 0
                         step: 0.5; from: -720; to: 720; decimals: 1; suffix: "°"
@@ -1433,6 +1648,7 @@ PanelFrame {
                 Section {
                     id: layer3DSection
                     title: "3D Layer"
+                    key: "layer3D"
                     visible: panel.clip.visual === true && panel.clip.kind !== "audio"
                     Item {
                         width: parent.width
@@ -1705,8 +1921,8 @@ PanelFrame {
                     }
                     Property {
                         visible: lightSection.data.castsShadows === true
-                        label: "Shadow Darkness"; key: "light.shadowDarkness"; value: lightSection.data.shadowDarkness ?? 0.6
-                        step: 0.01; from: 0; to: 1; factor: 100; decimals: 0; suffix: " %"
+                        label: "Shadow Darkness"; key: "light.shadowDarkness"; value: lightSection.data.shadowDarkness ?? 85
+                        step: 0.5; from: 0; to: 100; decimals: 0; suffix: " %"
                     }
                 }
 
@@ -1943,6 +2159,7 @@ PanelFrame {
                 Section {
                     id: maskSection
                     title: "Masks"
+                    key: "vectorMasks"
                     visible: panel.clip.visual === true && panel.clip.kind !== "audio"
                     Row {
                         spacing: 4
@@ -2240,8 +2457,17 @@ PanelFrame {
                 }
                 Section {
                     title: "Stylize"
+                    key: "stylize"
                     visible: panel.clip.visual === true
                     EffectRow { group: "stylize" }
+                    MogaCombo {
+                        objectName: "stylizePreset"
+                        width: parent.width
+                        model: panel.controller.stylizePresets
+                        currentIndex: panel.controller.stylizePresets.indexOf(panel.clip.stylizePreset ?? "")
+                        displayText: currentIndex < 0 ? "Preset" : currentText
+                        onActivated: index => panel.controller.setStylizePreset(panel.controller.stylizePresets[index])
+                    }
                     MogaCombo {
                         width: parent.width
                         model: ["No mirror","Left to right","Top to bottom"]
@@ -2261,6 +2487,7 @@ PanelFrame {
                 }
                 Section {
                     title: "Color"
+                    key: "grade"
                     visible: panel.clip.footage === true
                     EffectRow { group: "grade" }
                     MogaButton {
@@ -2361,6 +2588,7 @@ PanelFrame {
                 }
                 Section {
                     title: "Hue / Saturation"
+                    key: "hueSaturation"
                     visible: panel.clip.footage === true
                     EffectRow { group: "hueSaturation" }
                     MogaCombo {
@@ -2385,16 +2613,19 @@ PanelFrame {
                 }
                 Section {
                     title: "Levels"
+                    key: "levels"
                     visible: panel.clip.footage === true
                     EffectRow { group: "levels" }
+                    LevelsHistogram { controller: panel.controller; selected: panel.clip }
 
                     Property {
                         label: "Black"; key: "levels.black"
                         value: panel.clip.levels?.black ?? 0; from: 0; to: 254; step: 0.5; factor: 1; animatable: false
                     }
                     Property {
-                        label: "Midtones"; key: "levels.midtones"
-                        value: panel.clip.levels?.midtones ?? 1; from: 0.01; to: 9.99; step: 0.01; factor: 1; animatable: false
+                        // Where the middle line is, on Black and White's own scale (as the Mac shows it).
+                        label: "Midtones"; key: "levels.mid"
+                        value: panel.clip.levelsMid ?? 127.5; from: 0; to: 255; step: 0.5; factor: 1; decimals: 0; animatable: false
                     }
                     Property {
                         label: "White"; key: "levels.white"
@@ -2403,6 +2634,7 @@ PanelFrame {
                 }
                 Section {
                     title: "Chroma Key"
+                    key: "greenScreen"
                     visible: panel.clip.footage === true
                     EffectRow { group: "greenScreen" }
                     MogaButton {
@@ -2420,6 +2652,7 @@ PanelFrame {
                 }
                 Section {
                     title: "Mask"
+                    key: "mask"
                     visible: panel.clip.visual === true
                     EffectRow { group: "mask" }
                     MogaButton {
@@ -2461,6 +2694,7 @@ PanelFrame {
                 }
                 Section {
                     title: "Drop Shadow"
+                    key: "dropShadow"
                     visible: panel.clip.visual === true
                     EffectRow { group: "dropShadow" }
 
@@ -2494,9 +2728,9 @@ PanelFrame {
                     visible: panel.clip.visual === true
                     MogaCombo {
                         id: transitions
-                        readonly property var kinds: ["", "dissolve", "dipToBlack", "wipe", "linearWipe", "blinds", "flash", "blur", "slide", "push", "drop", "color_push", "zoom", "cross_zoom", "vertigo", "whip_pan", "spin", "page_peel", "curtain", "kaleidoscope", "heart", "mosaic", "star", "roll", "neon", "shatter", "wave_curtain", "glitch", "iris", "burn", "pixel_dissolve", "pinwheel", "diamond", "blinds_h", "checker", "spiral", "clock", "stripes", "bricks", "aperture", "box", "zigzag", "noise"]
+                        readonly property var kinds: [""].concat(Theme.transitionKinds)
                         width: parent.width
-                        model: ["None", "Dissolve", "Dip to Black", "Wipe", "Diagonal Wipe", "Blinds (Vertical)", "Flash", "Blur", "Slide", "Push", "Drop", "Color Push", "Zoom", "Cross Zoom", "Vertigo", "Whip Pan", "Spin", "Page Peel", "Curtain", "Kaleidoscope", "Heart", "Mosaic", "Star", "Roll", "Neon", "Shatter", "Wave Curtain", "Glitch", "Iris", "Burn", "Pixel Dissolve", "Pinwheel", "Diamond", "Blinds (Horizontal)", "Checkerboard", "Spiral", "Clock", "Stripes", "Bricks", "Aperture", "Box", "Zigzag", "Noise"]
+                        model: ["None"].concat(Theme.transitionNames)
                         currentIndex: kinds.indexOf(panel.clip.transitionKind ?? "")
                         displayText: currentIndex < 0 ? panel.clip.transitionKind ?? "" : currentText
                         onActivated: index => panel.controller.setTransitionKind(kinds[index])

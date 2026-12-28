@@ -35,6 +35,7 @@ struct Recipe {
     QSet<QString> takeOut;         // library ids named: not those
     bool onlyAsked = false;        // a specific request: do just that, not the general clean-up too
     bool soundEffects = false;     // library sound files under 10 seconds, on the cuts
+    bool clearRest = false;        // "nothing else on the timeline": titles and overlays above go too
 
     bool focused() const { return !keepOnly.isEmpty() || !takeOut.isEmpty() || onlyAsked; }
 };
@@ -63,6 +64,7 @@ struct Step {
     QString name;            // SetLook
     double width = 0, height = 0;
     double value = 0;        // gain (dB), fade (seconds), exposure
+    double from = 0;         // where a trim or move starts (timeline seconds)
     double to = 0;           // trim and move destination, timeline seconds
 };
 

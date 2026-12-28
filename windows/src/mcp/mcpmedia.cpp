@@ -127,7 +127,7 @@ void registerMedia(Registry &r, Context &ctx)
         // agent (its state, its model, its effort, its seconds), as the Mac says it.
         if (args.value("action").toString() == QLatin1String("stop"))
             x->c.stopMagic();
-        return x->c.magicState();
+        return QJsonObject::fromVariantMap(x->c.magicState());
     });
 
     r.async.insert("analyze_media", [x](const QJsonObject &a, const Tools::Reply &reply) {

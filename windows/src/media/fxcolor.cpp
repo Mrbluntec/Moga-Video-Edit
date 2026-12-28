@@ -1,4 +1,5 @@
 ﻿#include "fxkernels.h"
+#include "gpu.h"
 #include "looks.h"
 
 #include <QColor>
@@ -79,6 +80,9 @@ bool color(QImage &image, const QString &kind, const Values &v, double)
         image.convertTo(QImage::Format_ARGB32_Premultiplied);
         return true;
     }
+    // The pixel kernels below run on the GPU when one is available (media/gpu.cpp, Direct3D 11).
+    if (gpu::color(image, kind, v))
+        return true;
     const auto pct = [&](const char *key) { return float(v.value(QLatin1String(key)) * .01); };
     const float w = float(image.width()), h = float(image.height()), side = std::min(w, h);
     if (kind == "channelShuffle") {
