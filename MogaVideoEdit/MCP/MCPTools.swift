@@ -2702,7 +2702,7 @@ extension MCPTools {
             if let v = double(args["falloff_radius"]) { luz.falloffRadius = max(1, v) }
             if let v = double(args["falloff_distance"]) { luz.falloffDistance = max(1, v) }
             if let b = args["casts_shadows"] as? Bool { luz.castsShadows = b }
-            if let v = double(args["shadow_darkness"]) { luz.shadowDarkness = (v / 100).clamped(to: 0...1) }
+            if let v = double(args["shadow_darkness"]) { luz.shadowDarkness = v.clamped(to: 0...100) }
             if let pid = args["parent_id"] as? String {
                 luz.parentID = pid.isEmpty ? nil : UUID(uuidString: pid)
             }
