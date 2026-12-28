@@ -8,6 +8,8 @@
 #include <cstring>
 #include <memory>
 #include <numbers>
+#include <span>
+#include <vector>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -483,10 +485,13 @@ struct Engine {
         ok = true;
     }
 
-    // Runs `passes` full-screen shader passes from `source` and leaves the last result in `dest`.
-    bool run(const QImage &source, QImage &dest, Constants c, int passes, bool alternateVertical,
+    // Runs one full-screen shader pass per entry of `steps`, each on the result of the previous one,
+    // and leaves the last result in `dest`. The picture stays on the card between passes: one
+    // upload and one download however many there are.
+    bool run(const QImage &source, QImage &dest, std::span<const Constants> steps,
              const QImage *aux = nullptr)
     {
+        const int passes = int(steps.size());
         if (!ok || source.isNull() || passes < 1)
             return false;
         const int w = source.width(), h = source.height();
@@ -498,10 +503,6 @@ struct Engine {
         if (qint64(w) * qint64(h) < 32768)
             return false;
         const int pitch = w * 4;
-        QImage input(w, h, format);
-        // Copy row by row: QImage's own scanlines may be padded (they are not for ARGB32, but be safe).
-        for (int y = 0; y < h; ++y)
-            std::memcpy(input.scanLine(y), source.constScanLine(y), size_t(pitch));
 
         D3D11_TEXTURE2D_DESC td{};
         td.Width = UINT(w);
@@ -513,8 +514,8 @@ struct Engine {
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         D3D11_SUBRESOURCE_DATA init{};
-        init.pSysMem = input.constBits();
-        init.SysMemPitch = UINT(input.bytesPerLine());
+        init.pSysMem = source.constBits(); // copied by CreateTexture2D
+        init.SysMemPitch = UINT(source.bytesPerLine());
         ID3D11Texture2D *texA = nullptr;
         ID3D11Texture2D *texB = nullptr;
         if (FAILED(device->CreateTexture2D(&td, &init, &texA)))
@@ -541,12 +542,9 @@ struct Engine {
                 || (aux->format() != QImage::Format_ARGB32 && aux->format() != QImage::Format_ARGB32_Premultiplied)) {
                 good = false;
             } else {
-                QImage auxCopy(w, h, aux->format());
-                for (int y = 0; y < h; ++y)
-                    std::memcpy(auxCopy.scanLine(y), aux->constScanLine(y), size_t(pitch));
                 D3D11_SUBRESOURCE_DATA initAux{};
-                initAux.pSysMem = auxCopy.constBits();
-                initAux.SysMemPitch = UINT(auxCopy.bytesPerLine());
+                initAux.pSysMem = aux->constBits();
+                initAux.SysMemPitch = UINT(aux->bytesPerLine());
                 if (FAILED(device->CreateTexture2D(&td, &initAux, &texC))
                     || FAILED(device->CreateShaderResourceView(texC, nullptr, &srvC)))
                     good = false;
@@ -559,13 +557,10 @@ struct Engine {
         vp.MaxDepth = 1.0f;
         ID3D11ShaderResourceView *nullSrvs[2] = {nullptr, nullptr};
         for (int pass = 0; good && pass < passes; ++pass) {
-            Constants cc = c;
-            cc.meta[0] = c.meta[0];
+            Constants cc = steps[size_t(pass)];
             cc.meta[1] = w;
             cc.meta[2] = h;
             cc.meta[3] = 0;
-            if (alternateVertical)
-                cc.p[1][0] = float(pass % 2); // horizontal first, then vertical
             context->UpdateSubresource(cb, 0, nullptr, &cc, 0, 0);
             ID3D11RenderTargetView *rtv = (pass % 2 == 0) ? rtvB : rtvA;
             ID3D11ShaderResourceView *srv = (pass % 2 == 0) ? srvA : srvB;
@@ -687,29 +682,44 @@ bool grade(QImage &image, const GradeParams &params)
         c.p[4][i] = float(params.range[2][i]);
     }
     QImage out;
-    if (!engine()->run(image, out, c, 1, false))
+    if (!engine()->run(image, out, {&c, 1}))
         return false;
     image = out;
     return true;
 }
 
-bool boxPass(QImage &image, QImage &result, int radius, bool vertical, bool roundMode)
+namespace {
+
+Constants boxStep(int radius, bool vertical, bool roundMode)
 {
-    if (!available() || image.isNull())
-        return false;
-    // The shader sums 2r+1 taps per pixel; wide kernels are linear-time on the CPU's sliding window,
-    // so only the small radii (the ones inside FX chains) go to the card.
-    if (radius < 1 || radius > 16)
-        return false;
     Constants c{};
     c.meta[0] = 1;
     c.p[0][0] = float(radius);
     c.p[1][0] = vertical ? 1.0f : 0.0f;
     c.p[1][1] = roundMode ? 1.0f : 0.0f;
-    QImage out;
-    if (!engine()->run(image, out, c, 1, false))
+    return c;
+}
+
+} // namespace
+
+bool boxPasses(QImage &image, std::span<const BoxStep> boxes)
+{
+    if (!available() || image.isNull())
         return false;
-    result = out;
+    std::vector<Constants> steps;
+    steps.reserve(boxes.size());
+    for (const BoxStep &box : boxes) {
+        if (box.radius > 16)
+            return false; // the CPU's sliding window does not care about the radius; this does
+        if (box.radius > 0)
+            steps.push_back(boxStep(box.radius, box.vertical, true));
+    }
+    if (steps.empty())
+        return true;
+    QImage out;
+    if (!engine()->run(image, out, steps))
+        return false;
+    image = out;
     return true;
 }
 
@@ -717,12 +727,11 @@ bool blurBox(QImage &blurred, int radius)
 {
     if (!available() || blurred.isNull() || radius < 1 || radius > 16)
         return false;
-    Constants c{};
-    c.meta[0] = 1;
-    c.p[0][0] = float(std::clamp(radius, 1, 400));
-    c.p[1][1] = 0.0f; // integer division, like blurRGBA
+    std::vector<Constants> steps;
+    for (int pass = 0; pass < 6; ++pass) // horizontal first; integer division, like blurRGBA
+        steps.push_back(boxStep(radius, pass % 2 == 1, false));
     QImage out;
-    if (!engine()->run(blurred, out, c, 6, true))
+    if (!engine()->run(blurred, out, steps))
         return false;
     blurred = out;
     return true;
@@ -868,7 +877,7 @@ bool color(QImage &image, const QString &kind, const fx::Values &v)
         return false; // recipes (looks) and anything else: CPU
     }
     QImage out;
-    if (!engine()->run(image, out, c, 1, false))
+    if (!engine()->run(image, out, {&c, 1}))
         return false;
     image = out;
     return true;
@@ -881,7 +890,7 @@ bool runOne(QImage &image, Constants c, const QImage *aux = nullptr)
     if (!available() || image.isNull())
         return false;
     QImage out;
-    if (!engine()->run(image, out, c, 1, false, aux))
+    if (!engine()->run(image, out, {&c, 1}, aux))
         return false;
     image = out;
     return true;
@@ -1076,7 +1085,7 @@ bool available() { return false; }
 QString adapterName() { return {}; }
 QString initError() { return {}; }
 bool grade(QImage &, const GradeParams &) { return false; }
-bool boxPass(QImage &, QImage &, int, bool, bool) { return false; }
+bool boxPasses(QImage &, std::span<const BoxStep>) { return false; }
 bool blurBox(QImage &, int) { return false; }
 bool color(QImage &, const QString &, const fx::Values &) { return false; }
 bool bloomScreen(QImage &, const QImage &, double, int) { return false; }

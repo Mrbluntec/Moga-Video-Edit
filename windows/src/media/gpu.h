@@ -16,6 +16,7 @@
 #include <QImage>
 #include <QString>
 #include <QStringList>
+#include <span>
 
 namespace moga::gpu {
 
@@ -37,9 +38,14 @@ struct GradeParams {
 };
 bool grade(QImage &image, const GradeParams &params);
 
-// One separable box pass. roundMode = true mirrors fxlight's Pixel::rgba rounding (channels clamped
-// to the alpha, +0.5); false mirrors blurRGBA's integer division. Returns false on CPU fallback.
-bool boxPass(QImage &image, QImage &result, int radius, bool vertical, bool roundMode);
+// A chain of separable box passes in one trip to the card, with fxlight's Pixel::rgba rounding
+// (channels clamped to the alpha, +0.5). Zero radii are skipped. Returns false on CPU fallback,
+// leaving the image untouched.
+struct BoxStep {
+    int radius = 0;
+    bool vertical = false;
+};
+bool boxPasses(QImage &image, std::span<const BoxStep> boxes);
 
 // Three box passes each way, the Gaussian approximation of renderer.cpp blurRGBA, in place.
 bool blurBox(QImage &blurred, int radius);

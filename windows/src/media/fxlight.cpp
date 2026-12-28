@@ -40,11 +40,6 @@ template<class F> void map(QImage &im, F fn)
 void box(QImage &im, QImage &tmp, int radius, bool vertical)
 {
     if (!radius) return;
-    // One separable box pass on the GPU (media/gpu.cpp) when a Direct3D 11 device is alive.
-    if (gpu::boxPass(im, tmp, radius, vertical, true)) {
-        im.swap(tmp);
-        return;
-    }
     const int w = im.width(), h = im.height();
     const int length = vertical ? h : w;
     const int stride = vertical ? w : 1;
@@ -72,20 +67,26 @@ QImage blur(const QImage &input, double sx, double sy = -1)
     if (sy < 0) sy = sx;
     if (std::max(sx,sy) < 0.35) return input;
     const int scale = std::clamp(int(std::min(sx,sy) / 3),1,16);
-    QImage work = input.scaled(std::max(1,input.width()/scale), std::max(1,input.height()/scale),
-                               Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32_Premultiplied);
-    if (scale == 1) work = input.copy();
-    QImage tmp(work.size(),work.format());
-    if (tmp.isNull()) return input;
+    QImage work = scale == 1 ? input.copy()
+        : input.scaled(std::max(1,input.width()/scale), std::max(1,input.height()/scale),
+                       Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    std::array<gpu::BoxStep,6> steps;
     auto axis = [&](double sigma, bool vertical) {
         const double variance = std::pow(sigma / scale,2);
         const int lo = std::max(0,int(std::sqrt(variance + 0.25) - 0.5));
         const int extra = int(std::round(3*(variance - lo*(lo+1))/(2*(lo+1))));
         for (int pass = 0; pass < 3; ++pass)
-            box(work,tmp,lo + int(pass < extra),vertical);
+            steps[size_t(pass + (vertical ? 3 : 0))] = {lo + int(pass < extra),vertical};
     };
     axis(sx,false);
     axis(sy,true);
+    // All six passes in one trip to the card (media/gpu.cpp), or on the CPU.
+    if (!gpu::boxPasses(work,steps)) {
+        QImage tmp(work.size(),work.format());
+        if (tmp.isNull()) return input;
+        for (const auto &step : steps)
+            box(work,tmp,step.radius,step.vertical);
+    }
     return work.scaled(input.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
 }
 
