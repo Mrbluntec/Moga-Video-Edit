@@ -61,12 +61,13 @@ float4 rgbaOut(float3 c, float a) {
 }
 float4 auxAt(int2 xy) { return tex1.Load(int3(clamp(xy, int2(0, 0), int2(meta.y - 1, meta.z - 1)), 0)); }
 float4 mainAt(int2 xy) { return tex0.Load(int3(clamp(xy, int2(0, 0), int2(meta.y - 1, meta.z - 1)), 0)); }
-// fxlight screen pixel: x + (1 - x/255) * clamp(y, 0, 255); alpha becomes the light coverage.
-float4 screenOut(float3 p, float3 light) {
+// fxlight screen pixel: x + (1 - x/255) * clamp(y, 0, 255). The light's coverage is screened over
+// the pixel's own alpha `a`, so light can spread past a matte without eating it.
+float4 screenOut(float3 p, float a, float3 light) {
     float3 l = clamp(light, 0.0, 255.0);
     float3 c = p + (1.0 - p / 255.0) * l;
-    float cov = max(light.r, max(light.g, light.b));
-    return rgbaOut(c, cov);
+    float cov = max(l.r, max(l.g, l.b));
+    return rgbaOut(c, a + (1.0 - a / 255.0) * cov);
 }
 float4 PSMain(VSOut i) : SV_Target {
     int2 xy = int2(i.uv * float2(float(meta.y), float(meta.z)));
@@ -120,7 +121,9 @@ float4 PSMain(VSOut i) : SV_Target {
         int2 s = int2(clamp(ix, 0.0, float(meta.y - 1)), clamp(iy, 0.0, float(meta.z - 1)));
         return tex0.Load(int3(s, 0));
     }
-    if (src.a <= 0.0) return src;
+    // Colour effects leave transparent pixels alone. The fxlight kernels (30+) must not: halos, blurs
+    // and shadows land outside the matte.
+    if (mode < 30 && src.a <= 0.0) return src;
     if (mode == 10) {
         bool rev = p0.x >= 0.5;
         float3 c3 = rev ? float3(src.b, src.r, src.g) : float3(src.g, src.b, src.r);
@@ -221,7 +224,7 @@ float4 PSMain(VSOut i) : SV_Target {
     }
     // --- fxlight pixel kernels (they run on premultiplied bytes, whatever the alpha) ------------
     if (mode == 30) { // bloom / screen with a halo (tex1), optional chroma shift
-        float3 h = rgbB(auxAt(xy));
+        float3 h = pb(auxAt(xy));
         int shift = int(rnd(p0.y));
         if (shift != 0) {
             float4 hr = auxAt(int2(xy.x - shift, xy.y));
@@ -229,7 +232,7 @@ float4 PSMain(VSOut i) : SV_Target {
             h.r = floor(hr.r * 255.0 + 0.5);
             h.b = floor(hb.b * 255.0 + 0.5);
         }
-        return screenOut(src.rgb * 255.0, h * p0.x);
+        return screenOut(pb(src), ab(src), h * p0.x);
     }
     if (mode == 31) { // highlights
         float3 p = floor(src.rgb * 255.0 + 0.5);
@@ -253,7 +256,7 @@ float4 PSMain(VSOut i) : SV_Target {
         float4 s4 = auxAt(xy);
         float3 b = floor(s4.rgb * 255.0 + 0.5);
         float3 pp = p * 0.45 + b * 0.55;
-        return screenOut(pp, b * p0.x);
+        return screenOut(pp, ab(src) * 0.45 + ab(s4) * 0.55, b * p0.x);
     }
     if (mode == 35) { // lensBlur combine
         float3 p = floor(src.rgb * 255.0 + 0.5);
@@ -301,7 +304,7 @@ float4 PSMain(VSOut i) : SV_Target {
         float ang = atan2(z, u);
         float ray = pow(abs(cos(8.0 * ang)), 16.0);
         float energy = 1.4 / (1.0 + d2 * d2) + 0.65 * p0.w * ray / (1.0 + 0.2 * d2);
-        return screenOut(p, p1.xyz * (p0.w * 1.15 * energy));
+        return screenOut(p, a, p1.xyz * (p0.w * 1.15 * energy));
     }
     if (mode == 40) { // sharpen / unsharp / brush
         float3 p = floor(src.rgb * 255.0 + 0.5);
@@ -321,16 +324,16 @@ float4 PSMain(VSOut i) : SV_Target {
         float a = floor(src.a * 255.0 + 0.5);
         int l = max(0, xy.x - 1), r = min(meta.y - 1, xy.x + 1);
         int u = max(0, xy.y - 1), dn = min(meta.z - 1, xy.y + 1);
-        float3 lineR = rgbB(tex0.Load(int3(r, xy.y, 0)));
-        float3 lineL = rgbB(tex0.Load(int3(l, xy.y, 0)));
-        float3 nextP = rgbB(tex0.Load(int3(xy.x, dn, 0)));
-        float3 prevP = rgbB(tex0.Load(int3(xy.x, u, 0)));
+        float3 lineR = pb(tex0.Load(int3(r, xy.y, 0)));
+        float3 lineL = pb(tex0.Load(int3(l, xy.y, 0)));
+        float3 nextP = pb(tex0.Load(int3(xy.x, dn, 0)));
+        float3 prevP = pb(tex0.Load(int3(xy.x, u, 0)));
         float3 gx = lineR - lineL;
         float3 gy = nextP - prevP;
         int variant = int(rnd(p0.x));
         if (variant == 0) {
-            float3 nextR = rgbB(tex0.Load(int3(r, dn, 0)));
-            float3 prevL = rgbB(tex0.Load(int3(l, u, 0)));
+            float3 nextR = pb(tex0.Load(int3(r, dn, 0)));
+            float3 prevL = pb(tex0.Load(int3(l, u, 0)));
             float3 delta = (nextR - prevL) + (gx + gy) * 0.5;
             return rgbaOut(p + delta * (3.0 * p0.z), a);
         }
@@ -350,8 +353,8 @@ float4 PSMain(VSOut i) : SV_Target {
     if (mode == 43) { // directional / radial blur / light rays
         int n = int(rnd(p2.x));
         float k = p1.w / float(n);
-        float ux = k * (p0.x > 0.5 ? p0.y : (p1.x - px) * 2.0 / p1.z);
-        float uy = k * (p0.x > 0.5 ? p0.z : (p1.y - py) * 2.0 / p1.z);
+        float ux = k * (p0.x > 0.5 ? p0.y : (p1.x - float(xy.x)) * 2.0 / p1.z);
+        float uy = k * (p0.x > 0.5 ? p0.z : (p1.y - float(xy.y)) * 2.0 / p1.z);
         float3 sum = 0.0;
         float sa = 0.0;
         for (int i = -n; i <= n; ++i) {
@@ -364,7 +367,7 @@ float4 PSMain(VSOut i) : SV_Target {
         float inv = 1.0 / float(2 * n + 1);
         float3 result = sum * inv;
         if (p2.z > 0.5)
-            return screenOut(src.rgb * 255.0, result * (p2.y * 1.15));
+            return screenOut(pb(src), ab(src), result * (p2.y * 1.15));
         return rgbaOut(result, sa * inv);
     }
     return src;
@@ -387,6 +390,7 @@ struct Engine {
     ID3D11RasterizerState *rs = nullptr;
     bool ok = false;
     QString adapter;
+    QString error; // set when the card is there but the pipeline could not be built
 
     Engine() { init(); }
     ~Engine() { release(); }
@@ -405,6 +409,19 @@ struct Engine {
         drop(vs);
         drop(context);
         drop(device);
+    }
+
+    // A device without a working pipeline is a bug, not a missing card: say so instead of quietly
+    // falling back to the CPU.
+    void fail(const char *step, ID3DBlob *log = nullptr)
+    {
+        error = QString::fromLatin1(step);
+        if (log)
+            error += QStringLiteral(": ")
+                     + QString::fromLocal8Bit(static_cast<const char *>(log->GetBufferPointer())).trimmed();
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true))
+            qWarning("GPU effects disabled, %s", qPrintable(error));
     }
 
     void init()
@@ -426,6 +443,8 @@ struct Engine {
         ID3DBlob *psb = nullptr;
         ID3DBlob *err = nullptr;
         hr = D3DCompile(kHlsl, std::strlen(kHlsl), "moga_gpu", nullptr, nullptr, "VSMain", "vs_5_0", 0, 0, &vsb, &err);
+        if (FAILED(hr) || !vsb)
+            fail("vertex shader", err);
         if (err) {
             err->Release();
             err = nullptr;
@@ -433,6 +452,8 @@ struct Engine {
         if (FAILED(hr) || !vsb)
             return;
         hr = D3DCompile(kHlsl, std::strlen(kHlsl), "moga_gpu", nullptr, nullptr, "PSMain", "ps_5_0", 0, 0, &psb, &err);
+        if (FAILED(hr) || !psb)
+            fail("pixel shader", err);
         if (err) {
             err->Release();
             err = nullptr;
@@ -446,19 +467,19 @@ struct Engine {
         vsb->Release();
         psb->Release();
         if (!madeVs || !madePs)
-            return;
+            return fail("shader creation");
         D3D11_BUFFER_DESC bd{};
         bd.ByteWidth = sizeof(Constants);
         bd.Usage = D3D11_USAGE_DEFAULT;
         bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (FAILED(device->CreateBuffer(&bd, nullptr, &cb)))
-            return;
+            return fail("constant buffer");
         D3D11_RASTERIZER_DESC rd{};
         rd.FillMode = D3D11_FILL_SOLID;
         rd.CullMode = D3D11_CULL_NONE;
         rd.DepthClipEnable = TRUE;
         if (FAILED(device->CreateRasterizerState(&rd, &rs)))
-            return;
+            return fail("rasterizer state");
         ok = true;
     }
 
@@ -637,6 +658,11 @@ void setEnabled(bool on)
 bool available()
 {
     return enabled() && engine() && engine()->ok;
+}
+
+QString initError()
+{
+    return engine() ? engine()->error : QString();
 }
 
 QString adapterName()
@@ -1048,6 +1074,7 @@ bool enabled() { return false; }
 void setEnabled(bool) {}
 bool available() { return false; }
 QString adapterName() { return {}; }
+QString initError() { return {}; }
 bool grade(QImage &, const GradeParams &) { return false; }
 bool boxPass(QImage &, QImage &, int, bool, bool) { return false; }
 bool blurBox(QImage &, int) { return false; }

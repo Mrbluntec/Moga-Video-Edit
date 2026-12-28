@@ -48,6 +48,13 @@ Clip effectClip(const QString &kind)
 class GpuTest : public QObject {
     Q_OBJECT
 private slots:
+    // Without a card the comparisons skip; a card whose shaders do not build must fail, not skip.
+    void pipelineBuildsWhenThereIsACard()
+    {
+        gpu::available();
+        QVERIFY2(gpu::initError().isEmpty(), qPrintable(gpu::initError()));
+    }
+
     void gradeMatchesCpu()
     {
         if (!gpu::available())

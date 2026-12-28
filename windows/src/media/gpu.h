@@ -23,6 +23,8 @@ namespace moga::gpu {
 bool available();
 // Hardware adapter in use (for the Info panel / MCP); empty when CPU only.
 QString adapterName();
+// Why the pipeline could not be built although the card is there; empty when it works or there is no card.
+QString initError();
 // Force CPU (MOGA_GPU=0 in the environment, or a manual switch); passing true re-enables when possible.
 void setEnabled(bool on);
 bool enabled();
